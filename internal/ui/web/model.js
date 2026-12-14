@@ -83,6 +83,16 @@ export function buildModel(view, idle) {
   const report = view.report;
   const subjects = report.subjects || [];
   const subjectBy = new Map(subjects.map(s => [subjectKey(s.subject), s]));
+  // subject -> binding -> { whole, note }: a binding nothing of which the subject used. Whole: no subject used it,
+  // so it can be deleted; otherwise only the subject leaves it.
+  const removable = new Map();
+  for (const r of report.removableBindings || []) {
+    for (const s of r.subjects || []) {
+      const k = subjectKey(s);
+      if (!removable.has(k)) removable.set(k, new Map());
+      removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding, note: r.note || '' });
+    }
+  }
   const nodes = [], byId = new Map(), running = new Set();
   const add = (node, ...ids) => {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
@@ -91,6 +101,12 @@ export function buildModel(view, idle) {
     // what "Hide system identities" hides: a system identity with nothing to remove, every never-used permission
     // of it managed by Kubernetes or excepted, or none at all
     node.quiet = node.system && !node.stats.unused;
+    // the bindings to delete or leave, those Kubernetes maintains along with their role aside: it restores them
+    const mine = removable.get(node.skey);
+    node.removals = bindingsOf(node.subject).flatMap(b => {
+      const r = mine && mine.get(bindingKey(b.binding));
+      return r && !managedBinding(b) ? [{ ...r, binding: b }] : [];
+    });
     byId.set(node.id, node);
     nodes.push(node);
   };
@@ -121,20 +137,10 @@ export function buildModel(view, idle) {
     if (!shares.has(k)) shares.set(k, new Set());
     shares.get(k).add(n.id);
   }
-  // subject -> bindings that can be deleted whole
-  const removable = new Map();
-  for (const r of report.removableBindings || []) {
-    if (!r.wholeBinding) continue;
-    for (const s of r.subjects || []) {
-      const k = subjectKey(s);
-      if (!removable.has(k)) removable.set(k, new Map());
-      removable.get(k).set(bindingKey(r.binding), r.note || '');
-    }
-  }
   idle = report.window && report.window.observedFrom ? idle : '';
   const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000 }));
   return {
-    report, nodes, byId, shares, removable, quiet: nodes.filter(n => n.quiet).length,
+    report, nodes, byId, shares, quiet: nodes.filter(n => n.quiet).length,
     idlePresets: seconds(view.idlePresets), exceptionDurations: seconds(view.exceptionDurations),
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
     idle, unusedLabel: idle ? `not used in ${idle}` : 'never used', within: idle ? ` in the last ${idle}` : '',

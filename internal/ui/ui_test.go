@@ -647,3 +647,69 @@ func TestHealth(t *testing.T) {
 		t.Fatalf("healthz: %d", w.Code)
 	}
 }
+
+// The page's removal advice and narrowed copies need, in the view, the
+// bindings a subject alone can leave, and for a rule an aggregated
+// ClusterRole copies, the child role to edit.
+func TestViewCarriesRemovalsAndEditTargets(t *testing.T) {
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: agg}
+  aggregationRule: {clusterRoleSelectors: [{matchLabels: {agg: "true"}}]}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: child, labels: {agg: "true"}}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: both, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: agg}
+  subjects: [{kind: ServiceAccount, name: user, namespace: demo}, {kind: ServiceAccount, name: idle, namespace: demo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "user"}
+	in := inputsWith(2)
+	in.Snapshot, in.Usage = snap, []rbac.Usage{use(user, "get", "pods", "demo")}
+	body, err := json.Marshal(in.View(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Report struct {
+			RemovableBindings []struct {
+				Binding      rbac.ObjectRef
+				WholeBinding bool
+				Subjects     []rbac.Subject
+			}
+			Subjects []struct {
+				Subject  rbac.Subject
+				Bindings []struct {
+					Rules []struct {
+						AggregatedFrom []rbac.RuleRef
+						Suggestion     struct{ Targets []rbac.RuleRef }
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatal(err)
+	}
+	rm := v.Report.RemovableBindings
+	if len(rm) != 1 || rm[0].Binding.Name != "both" || rm[0].WholeBinding || len(rm[0].Subjects) != 1 || rm[0].Subjects[0].Name != "idle" {
+		t.Errorf("removable bindings %+v, want idle to leave both", rm)
+	}
+	for _, s := range v.Report.Subjects {
+		r := s.Bindings[0].Rules[0]
+		if len(r.AggregatedFrom) != 1 || len(r.Suggestion.Targets) != 1 || r.Suggestion.Targets[0].Role.Name != "child" {
+			t.Errorf("%s: aggregatedFrom %+v, targets %+v, want the child", s.Subject, r.AggregatedFrom, r.Suggestion.Targets)
+		}
+	}
+}

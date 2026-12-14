@@ -1,7 +1,7 @@
 /* The pinned panel: the chain in text, a resources by verbs grid per rule, the narrowed rule as YAML, and the
    exceptions that keep never-used permissions, with the actions that add and remove them. */
 import {
-  CLUSTER, MANAGED_TIP, bindingsOf, bindingKey, roleKey, subjectKey, staysInRole, verbOrder, observedWindow, verdictClass, roleManaged,
+  CLUSTER, MANAGED_TIP, bindingsOf, roleKey, subjectKey, staysInRole, verbOrder, observedWindow, verdictClass, roleManaged,
   managedBinding, exceptedTip, untilText, scopeText,
 } from './model.js';
 import { esc, plural, fmt, span, iconHtml, markHtml } from './util.js';
@@ -15,20 +15,28 @@ function yamlRule(rule) {
   for (const key of ['apiGroups', 'resources', 'resourceNames', 'nonResourceURLs', 'verbs']) if (rule[key]) lines.push(`${key}:${yamlList(rule[key])}`);
   return '- ' + lines.join('\n  ');
 }
-/* The whole role with every suggestion applied: unused rules dropped, partly used rules narrowed. */
-function narrowedRole(b) {
-  const out = ['apiVersion: rbac.authorization.k8s.io/v1', `kind: ${b.role.kind}`, 'metadata:', `  name: ${b.role.name}`];
-  const namespace = b.role.kind === 'Role' && (b.role.namespace || b.binding.namespace);
-  if (namespace) out.push(`  namespace: ${namespace}`);
+/* The role's rules with every suggestion applied: unused rules dropped, partly used rules narrowed. Only the rules, as a
+   merge patch, so that applying it keeps the role's labels, annotations and the rest of its metadata. */
+function narrowedRules(b) {
+  const namespace = b.role.kind === 'Role' ? b.role.namespace || b.binding.namespace : '';
   const rules = [];
   for (const r of b.rules || []) {
     const action = !staysInRole(r) && r.suggestion && r.suggestion.action;
     if (action === 'RemoveRule') continue;
     for (const rule of action === 'NarrowRule' ? r.suggestion.rules : [r.rule]) rules.push(yamlRule(rule).replace(/^/gm, '  '));
   }
-  out.push(rules.length ? 'rules:' : 'rules: []', ...rules);
-  return out.join('\n');
+  return [`# ${b.role.kind} ${namespace ? namespace + '/' : ''}${b.role.name} with every suggestion applied. Only its rules change: save this`,
+    '# as narrowed.yaml and patch the role, which keeps its labels, annotations and the rest of its metadata:',
+    `#   kubectl patch ${b.role.kind.toLowerCase()} ${b.role.name}${namespace ? ' -n ' + namespace : ''} --type merge --patch-file narrowed.yaml`,
+    rules.length ? 'rules:' : 'rules: []', ...rules].join('\n');
 }
+/* Where a rule's edit goes: the rule itself, or for a rule an aggregated ClusterRole copies, the roles it copies it from. */
+const sameRule = (t, b, r) => t.ruleIndex === r.ruleIndex && t.role.kind === b.role.kind && t.role.name === b.role.name
+  && (t.role.namespace || '') === (b.role.kind === 'Role' ? b.role.namespace || b.binding.namespace || '' : '');
+const elsewhere = (b, r) => r.suggestion.targets.some(t => !sameRule(t, b, r));
+const targetsText = sg => sg.targets.map(t => `${t.role.kind} ${t.role.namespace ? t.role.namespace + '/' : ''}${t.role.name}, rules[${t.ruleIndex}]`).join('; ');
+// the aggregation controller rebuilds such a role's rules from the roles it selects, overwriting any edit
+const aggregated = b => (b.rules || []).some(r => (r.aggregatedFrom || []).length);
 const yamlBlock = yaml => `<pre class="yaml">${esc(yaml).replace(/^(\s*#.*)$/gm, '<span class="cm">$1</span>').replace(/^(\s*(?:- )?)(\w+):/gm, '$1<span class="key">$2</span>:')}</pre>`;
 
 /* ---------- pieces ---------- */
@@ -107,9 +115,12 @@ function ruleSection(b, r, model, bi, ri) {
   if (roleManaged(b)) return h + (r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + `</section>`;
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
   else if (sg && sg.action === 'NarrowRule') {
+    const head = elsewhere(b, r) ? `# Replace ${targetsText(sg)} with:` : `# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]`;
     h += `<p class="advice has-copy"><span><b>Narrow it</b> to what was observed${exceptedIn(r) ? ' and what is excepted' : ''}:</span><button class="copy" type="button">Copy YAML</button></p>`
-      + yamlBlock(`# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]\n` + sg.rules.map(yamlRule).join('\n'));
-  } else if (sg && sg.action === 'RemoveRule') h += `<p class="advice"><b>Remove this rule.</b> No request matched it${model.within}.</p>`;
+      + yamlBlock(head + '\n' + sg.rules.map(yamlRule).join('\n'));
+  } else if (sg && sg.action === 'RemoveRule') {
+    h += `<p class="advice"><b>Remove this rule${elsewhere(b, r) ? ` from ${esc(targetsText(sg))}` : ''}.</b> No request matched it${model.within}.</p>`;
+  }
   else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> Its use never shows up in the audit log.</p>`;
   else if (r.verdict === 'Excepted') h += `<p class="advice"><b>Keep.</b> An exception says it is used rarely.</p>`;
   const why = [...new Set([r.reason, r.note, sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
@@ -117,20 +128,35 @@ function ruleSection(b, r, model, bi, ri) {
   return h + `</section>`;
 }
 
+/* A binding nothing of which this identity used: delete it when no subject used it, or take the identity out of it. */
+function removalAdvice(node, removal, within) {
+  const b = removal.binding.binding, kind = b.kind.toLowerCase(), where = b.namespace ? ` -n ${b.namespace}` : '';
+  const note = removal.note ? `<p class="note">${esc(sentence(removal.note))}.</p>` : '';
+  if (removal.whole) {
+    return `<p class="advice has-copy"><span><b>Delete the binding.</b> Nothing it grants was used${within}.</span><button class="copy" type="button">Copy command</button></p>`
+      + `<pre class="yaml">kubectl delete ${esc(kind)} ${esc(b.name)}${esc(where)}</pre>` + note;
+  }
+  const s = node.subject.subject;
+  const entry = [`- kind: ${s.kind}`, ...(s.kind === 'ServiceAccount' ? [] : ['  apiGroup: rbac.authorization.k8s.io']), `  name: ${s.name}`, ...(s.namespace ? [`  namespace: ${s.namespace}`] : [])];
+  return `<p class="advice has-copy"><span><b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of the binding.</b> It used nothing the binding grants${within}; other subjects of it did.</span>`
+    + `<button class="copy" type="button">Copy</button></p>`
+    + yamlBlock([`# kubectl edit ${kind} ${b.name}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')) + note;
+}
+
 function roleSection(node, model, b, index) {
   const rules = b.rules || [];
   const offer = !model.readOnly && !managedBinding(b) && rules.filter(r => unusedIn(r)).length > 1;
   const others = model.shares.get(roleKey(b)).size - 1;
-  const canNarrow = !roleManaged(b) && (b.rules || []).some(r => r.suggestion && !staysInRole(r));
-  const removable = model.removable.get(node.skey);
-  const whole = removable && removable.has(bindingKey(b.binding)) && !managedBinding(b);
+  const canNarrow = !roleManaged(b) && !aggregated(b) && rules.some(r => r.suggestion && !staysInRole(r));
+  const removal = node.removals.find(r => r.binding === b);
   let h = `<section class="role" data-b="${index}"><div class="role-head">${iconHtml(b.role.kind)}<h4>${esc(b.role.name)}</h4>${roleManaged(b) ? '<span class="badge">managed</span>' : ''}</div>`
     + `<p class="via">${esc(b.role.kind)} via ${esc(b.binding.kind)} ${esc(b.binding.name)}${others > 0 ? ` · also granted to ${plural(others, 'other identity', 'other identities')}` : ''}</p>`
-    + (canNarrow ? `<p class="via"><button class="copy" type="button" data-binding="${index}">Copy narrowed ${esc(b.role.kind)}</button></p>` : '');
+    + (canNarrow ? `<p class="via"><button class="copy" type="button" data-binding="${index}">Copy narrowed rules</button></p>` : '');
+  if (aggregated(b) && !roleManaged(b)) h += `<p class="advice"><b>Aggregated ClusterRole.</b> Kubernetes rebuilds its rules from the roles it selects and overwrites any edit, so each rule below names the role to edit instead.</p>`;
   if (managedBinding(b)) h += `<p class="advice"><b>Managed by Kubernetes.</b> The API server restores this role and its binding on restart, so edits are reverted. Their unused permissions are not removal candidates.</p>`;
   else if (roleManaged(b)) h += `<p class="advice"><b>${esc(b.role.name)} is managed by Kubernetes.</b> The API server restores it on restart, so it cannot be narrowed. The binding is yours: remove it, or bind a role of your own that grants only what was used.</p>`;
   if (roleManaged(b)) h += `<p class="note">To edit anyway, first set the annotation rbac.authorization.kubernetes.io/autoupdate to false.</p>`;
-  if (whole) h += `<p class="advice"><b>The whole binding can go.</b> Nothing it grants was used${model.within}.</p>` + (removable.get(bindingKey(b.binding)) ? `<p class="note">${esc(removable.get(bindingKey(b.binding)))}</p>` : '');
+  if (removal) h += removalAdvice(node, removal, model.within);
   if (offer) h += `<p class="actions"><button class="link" type="button" data-except="binding" data-b="${index}">Except everything never used in ${esc(b.role.name)}…</button></p>`;
   return h + `<div class="slot"></div>` + rules.map((r, ri) => ruleSection(b, r, model, index, ri)).join('') + `</section>`;
 }
@@ -231,7 +257,7 @@ async function copyText(text) {
 /* Answers a click on a copy button inside the panel; node is the one the panel shows. */
 export function handleCopy(button, node) {
   const text = button.dataset.binding != null
-    ? narrowedRole(bindingsOf(node.subject)[+button.dataset.binding])
+    ? narrowedRules(bindingsOf(node.subject)[+button.dataset.binding])
     : button.closest('.advice').nextElementSibling.textContent;
   const label = button.textContent;
   const done = ok => { button.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(() => { button.textContent = label; }, 1300); };

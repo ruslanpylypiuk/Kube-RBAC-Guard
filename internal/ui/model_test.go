@@ -277,3 +277,17 @@ out({ quiet: m.quiet, hidden: m.nodes.filter(n => n.quiet).map(n => n.id) });`, 
 		t.Errorf("hidden %d %v, want only kube-system/ctrl", got.Quiet, got.Hidden)
 	}
 }
+
+// Each identity knows the bindings it can be taken out of, and which of them
+// no subject used, so they can be deleted whole.
+func TestModelRemovals(t *testing.T) {
+	var got map[string][]string
+	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
+out(Object.fromEntries(m.nodes.map(n => [n.id, n.removals.map(r => (r.whole ? 'delete ' : 'leave ') + r.binding.binding.name)])));`, &got)
+	want := map[string]string{"kube-system/ctrl": "", "kube-system/helm": "delete helm-admin", "demo/app": "", "demo/old": "delete old,leave shared", "ci/runner": ""}
+	for id, w := range want {
+		if g := strings.Join(got[id], ","); g != w {
+			t.Errorf("%s: removals %q, want %q", id, g, w)
+		}
+	}
+}
