@@ -1,9 +1,16 @@
 KubeRBACGuard is collecting in {{ .Values.mode }} mode for cluster "{{ .Values.cluster }}".
 {{- if eq .Values.mode "webhook" }}
+{{- if .Values.webhook.insecureHTTP }}
+
+Point the API server at the webhook (--audit-webhook-config-file) with a
+kubeconfig whose server is http://127.0.0.1:{{ .Values.webhook.service.nodePort }}/.
+The webhook serves plain HTTP, so audit events cross the network unencrypted.
+{{- else }}
 
 Point the API server at the webhook (--audit-webhook-config-file) with a
 kubeconfig whose server is https://127.0.0.1:{{ .Values.webhook.service.nodePort }}/ and whose
-certificate-authority-data signs the certificate in Secret {{ .Values.webhook.tls.secretName | default "(insecure HTTP)" }}.
+certificate-authority-data signs the certificate in Secret {{ .Values.webhook.tls.secretName }}.
+{{- end }}
 {{- end }}
 
 Write the report from inside the collector pod:

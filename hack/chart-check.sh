@@ -51,6 +51,30 @@ check "webhook without TLS or insecureHTTP is refused" \
 	bash -c "! helm template kbg '$CHART' --set mode=webhook >/dev/null 2>&1"
 check "an unknown mode is refused" bash -c "! helm template kbg '$CHART' --set mode=both >/dev/null 2>&1"
 
+# Values: a size with a unit is refused, not rendered as 0.
+check "webhook.maxBodyBytes=16Mi is refused" \
+	bash -c "! helm template kbg '$CHART' --set mode=webhook --set webhook.insecureHTTP=true --set webhook.maxBodyBytes=16Mi >/dev/null 2>&1"
+check "webhook.maxConcurrentBatches=0 is refused" \
+	bash -c "! helm template kbg '$CHART' --set mode=webhook --set webhook.insecureHTTP=true --set webhook.maxConcurrentBatches=0 >/dev/null 2>&1"
+check "webhook.maxBodyBytes=16777216 renders" \
+	test "$(helm template kbg "$CHART" --set mode=webhook --set webhook.insecureHTTP=true --set webhook.maxBodyBytes=16777216 |
+		yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(. == "--max-body-bytes=*")')" = --max-body-bytes=16777216
+
+# Args stay strings whatever the values contain.
+args=$(helm template kbg "$CHART" --set mode=file --set 'cluster=eu: prod' --set 'extraArgs[0]=--note=a: b' |
+	yq -o=json -I=0 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].args')
+check "every arg renders as a string" test "$(yq -o=json -I=0 '[.[] | type] | unique' <<<"$args")" = '["!!str"]'
+check "cluster and extraArgs keep ': '" test "$(yq -o=json -I=0 '[.[] | select(. == "--cluster=eu: prod" or . == "--note=a: b")]' <<<"$args")" = '["--cluster=eu: prod","--note=a: b"]'
+
+# NOTES print the scheme the webhook serves.
+notes() { KUBECONFIG=/dev/null helm install kbg "$CHART" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }
+http_notes=$(notes --set mode=webhook --set webhook.insecureHTTP=true)
+check "NOTES for insecureHTTP say http:// and no CA" \
+	bash -c 'grep -q "http://127.0.0.1:30443/" <<<"$1" && ! grep -qi "https://\|certificate" <<<"$1"' _ "$http_notes"
+check "NOTES for TLS say https:// and the CA" \
+	bash -c 'grep -q "https://127.0.0.1:30443/" <<<"$1" && grep -q "certificate-authority-data" <<<"$1"' _ \
+	"$(notes --set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls)"
+
 if [[ $failures -ne 0 ]]; then
 	echo "chart-check: $failures check(s) failed"
 	exit 1

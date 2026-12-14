@@ -49,30 +49,30 @@ kuberbacguard.io/mode: {{ .Values.mode }}
   image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
   imagePullPolicy: {{ .Values.image.pullPolicy }}
   args:
-    - collect
-    - --mode={{ .Values.mode }}
-    - --cluster={{ .Values.cluster }}
-    - --db=/data/kuberbacguard.db
-    - --flush-interval={{ .Values.flushInterval }}
-    - --snapshot-refresh={{ .Values.snapshotRefresh }}
-    - --metrics-listen=:{{ .Values.metrics.port }}
+    - "collect"
+    - {{ printf "--mode=%s" .Values.mode | quote }}
+    - {{ printf "--cluster=%s" .Values.cluster | quote }}
+    - "--db=/data/kuberbacguard.db"
+    - {{ printf "--flush-interval=%s" .Values.flushInterval | quote }}
+    - {{ printf "--snapshot-refresh=%s" .Values.snapshotRefresh | quote }}
+    - {{ printf "--metrics-listen=:%v" .Values.metrics.port | quote }}
     {{- if eq .Values.mode "file" }}
-    - --audit-log={{ trimSuffix "/" .Values.file.auditLogDir }}/{{ .Values.file.auditLogFile }}
-    - --start={{ .Values.file.start }}
-    - --poll-interval={{ .Values.file.pollInterval }}
+    - {{ printf "--audit-log=%s/%s" (trimSuffix "/" .Values.file.auditLogDir) .Values.file.auditLogFile | quote }}
+    - {{ printf "--start=%s" .Values.file.start | quote }}
+    - {{ printf "--poll-interval=%s" .Values.file.pollInterval | quote }}
     {{- else }}
-    - --listen=:{{ .Values.webhook.port }}
-    - --max-body-bytes={{ int64 .Values.webhook.maxBodyBytes }}
-    - --max-concurrent-batches={{ int64 .Values.webhook.maxConcurrentBatches }}
+    - {{ printf "--listen=:%v" .Values.webhook.port | quote }}
+    - {{ printf "--max-body-bytes=%d" (int64 .Values.webhook.maxBodyBytes) | quote }}
+    - {{ printf "--max-concurrent-batches=%d" (int64 .Values.webhook.maxConcurrentBatches) | quote }}
     {{- if .Values.webhook.insecureHTTP }}
-    - --insecure-http
+    - "--insecure-http"
     {{- else }}
-    - --tls-cert-file=/etc/kuberbacguard/tls/tls.crt
-    - --tls-key-file=/etc/kuberbacguard/tls/tls.key
+    - "--tls-cert-file=/etc/kuberbacguard/tls/tls.crt"
+    - "--tls-key-file=/etc/kuberbacguard/tls/tls.key"
     {{- end }}
     {{- end }}
     {{- range .Values.extraArgs }}
-    - {{ . }}
+    - {{ . | quote }}
     {{- end }}
   {{- with .Values.goMemLimit }}
   env:
