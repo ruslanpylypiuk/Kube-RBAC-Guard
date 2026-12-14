@@ -19,8 +19,9 @@ function nodeMarkup(it, bx, by) {
   const aria = c.total ? `${what}, ${c.unused} of ${c.total} permissions unused` : `${what}, no RBAC grants`;
   const width = !workload ? 1.6 : it.compact ? 2.2 : Math.max(2.6, it.r * .15);
   const iconSize = (it.r - width / 2 - (it.compact || !workload ? 1.8 : 3.2)) * 2;
-  return `<g class="node ${n.type}${c.total ? '' : ' empty'}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(aria)}" transform="translate(${f1(bx + it.x)},${f1(by + it.y)})">`
-    + `<circle class="hit" r="${f1(it.r + 12)}"/><circle class="halo" r="${f1(it.r + 6)}"/><circle class="core" r="${f1(it.r)}"/>`
+  // one map item at a time is in the tab order (app.js moves it); the arrow keys move between them
+  return `<g class="node ${n.type}${c.total ? '' : ' empty'}" data-id="${esc(n.id)}" tabindex="-1" role="button" aria-label="${esc(aria)}" transform="translate(${f1(bx + it.x)},${f1(by + it.y)})">`
+    + (it.label === n.name ? '' : `<title>${esc(n.name)}</title>`) + `<circle class="hit" r="${f1(it.r + 12)}"/><circle class="halo" r="${f1(it.r + 6)}"/><circle class="core" r="${f1(it.r)}"/>`
     + (c.total ? ring(it.r, pct, width) : `<circle class="bare" r="${f1(it.r)}" stroke-width="1.3"/>`)
     + (iconSize >= MIN_ICON ? iconSvg(n.kind, 0, 0, iconSize) : '')
     + (it.label ? `<text y="${f1(it.r + (workload ? 18 : 15))}">${esc(it.label)}</text>` : '')
@@ -38,7 +39,7 @@ function bubbleMarkup(b) {
   }
   const pct = region.stats.total ? region.stats.unused / region.stats.total * 100 : 0;
   const sub = region.workloads.length ? plural(region.workloads.length, 'workload') : plural(region.identities.length, 'identity', 'identities');
-  return `<g class="bubble${region.workloads.length ? '' : ' secondary'}" data-ns="${esc(region.ns)}" tabindex="0" role="button" aria-label="Open ${esc(region.title)}, ${sub}" transform="translate(${f1(cx)},${f1(cy)})">`
+  return `<g class="bubble${region.workloads.length ? '' : ' secondary'}" data-ns="${esc(region.ns)}" tabindex="-1" role="button" aria-label="Open ${esc(region.title)}, ${sub}" transform="translate(${f1(cx)},${f1(cy)})">`
     + `<circle class="disc" r="${f1(R)}"/>${dots}` + (region.workloads.length ? ring(R + 6, pct, 3) : '')
     + `<text y="${f1(R + 28)}">${esc(region.title)}</text><text class="sub" y="${f1(R + 44)}">${sub}</text></g>`;
 }

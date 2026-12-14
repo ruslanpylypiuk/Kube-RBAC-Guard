@@ -71,7 +71,8 @@ function resourceLabel(row, max) {
     if (tw(text, F_RES) <= room) break;
   }
   if (k < 1) text = fit(row.names[0], F_RES, room - (row.names.length > 1 ? 26 : 0)) + (row.names.length > 1 ? ` +${row.names.length - 1}` : '');
-  return { group, groupW, text, w: groupW + tw(text, F_RES) };
+  const full = row.names.join(', ');
+  return { group, groupW, text, full: text === full ? '' : full, w: groupW + tw(text, F_RES) };
 }
 
 function chipsFor(row, max) {
@@ -130,9 +131,10 @@ function plan(node, room, limits, unusedLabel) {
     take += extra; spare -= extra;
     if (all[i].length > take && take > 1) take -= 1;
     const name = fit(b.role.name, F_PILL, limits.role), badge = roleManaged(b);
+    const title = [name === b.role.name ? '' : b.role.name, badge ? MANAGED_TIP : ''].filter(Boolean).join('. ');
     const scope = b.binding.kind === 'ClusterRoleBinding' ? 'cluster-wide' : `in ${b.binding.namespace || node.ns}`;
     return {
-      b, key: roleKey(b), name, badge, pillW: PILL_ICON + tw(name, F_PILL) + 12 + (badge ? BADGE_W() + 4 : 0), via: `${b.binding.kind} · ${scope}`,
+      b, key: roleKey(b), name, badge, title, pillW: PILL_ICON + tw(name, F_PILL) + 12 + (badge ? BADGE_W() + 4 : 0), via: `${b.binding.kind} · ${scope}`,
       rows: all[i].slice(0, take).map(row => ({ label: resourceLabel(row, limits.resources), ...chipsFor(row, limits.chips) })), more: all[i].length - take,
     };
   });
@@ -140,9 +142,10 @@ function plan(node, room, limits, unusedLabel) {
   alignVerbs(roles.flatMap(r => r.rows));
 
   const workload = node.type === 'workload';
+  const saName = workload ? node.sa : node.name;
   const sa = {
     kind: workload ? 'ServiceAccount' : node.kind,
-    name: fit(workload ? node.sa : node.name, F_PILL, 190),
+    name: fit(saName, F_PILL, 190), full: saName,
     cap: workload ? 'ServiceAccount' : node.kind === 'ServiceAccount' ? 'ServiceAccount · no running pod' : node.kind,
   };
   sa.w = PILL_ICON + tw(sa.name, F_PILL) + 12;
@@ -249,7 +252,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   const stage = inner => { const g = `<g class="stage ${delay()}${rtl ? ' rtl' : ''}">${inner}</g>`; step++; return g; };
   const link = d => { links += `<path class="link ${delay()}" pathLength="1" d="${d}"/>`; };
   const cap = (text, px, pw, y, attrs = '') => `<text class="cap" ${attrs} x="${f1(rtl ? px + pw - 4 : px + 4)}" y="${f1(y)}"${rtl ? ' text-anchor="end"' : ''}>${esc(text)}</text>`;
-  const pill = (cls, px, py, pw, kind, name, attrs = '', badge = false) => `<g class="pill ${cls}" ${attrs}>${badge ? `<title>${esc(MANAGED_TIP)}</title>` : ''}<rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
+  const pill = (cls, px, py, pw, kind, name, attrs = '', badge = false, title = '') => `<g class="pill ${cls}" ${attrs}>${title ? `<title>${esc(title)}</title>` : ''}<rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
     + iconSvg(kind, px + 16, py, 18) + `<text x="${f1(px + PILL_ICON)}" y="${f1(py + 4)}">${esc(name)}</text>`
     + (badge ? `<rect class="badge" x="${f1(px + pw - 8 - BADGE_W())}" y="${f1(py - 8.5)}" width="${f1(BADGE_W())}" height="17" rx="8.5"/>`
       + `<text class="badge" x="${f1(px + pw - 8 - BADGE_W() / 2)}" y="${f1(py + 3.6)}" text-anchor="middle">${BADGE}</text>` : '') + `</g>`;
@@ -265,7 +268,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   else if (rtl) link(line(sp.x - sp.r - 8, sp.y, sx + c.sa.w, saY));
   else if (mode === 'above') link(curveV(sp.x, sp.y - sp.r - 8, sx + c.sa.w / 2, saY + 14));
   else link(curveV(sp.x, sp.y + labelH, sx + c.sa.w / 2, saY - 32));
-  out += stage(cap(c.sa.cap, sx, c.sa.w, saY - 21) + pill('', sx, saY, c.sa.w, c.sa.kind, c.sa.name));
+  out += stage(cap(c.sa.cap, sx, c.sa.w, saY - 21) + pill(c.sa.name === c.sa.full ? '' : 'trunc', sx, saY, c.sa.w, c.sa.kind, c.sa.name, '', false, c.sa.name === c.sa.full ? '' : c.sa.full));
 
   if (!c.roles.length) {
     const tx = x0 + (rtl ? 0 : c.sa.colW + LINK);
@@ -297,7 +300,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
     link(line(roleOut, py, cardEdge, py));
     const b = r.b.binding;
     out += stage(`<g class="via-icon"><title>${esc(b.kind)} ${esc(b.name)}</title><circle cx="${f1(viaX)}" cy="${f1(py)}" r="12"/>${iconSvg(b.kind, viaX, py, VIA)}</g>`
-      + cap(r.b.role.kind, rx, r.pillW, py - 21) + pill('role', rx, py, r.pillW, r.b.role.kind, r.name, `data-role="${esc(r.key)}"`, r.badge)
+      + cap(r.b.role.kind, rx, r.pillW, py - 21) + pill('role', rx, py, r.pillW, r.b.role.kind, r.name, `data-role="${esc(r.key)}"`, r.badge, r.title)
       + cap(r.via, rx, r.pillW, py + 31, `data-via="${esc(r.via)}"`));
 
     const first = y0 + r.top + (r.h - r.lines * ROW_H) / 2 + ROW_H / 2, last = first + (r.lines - 1) * ROW_H;
@@ -309,7 +312,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
     r.rows.forEach((row, j) => {
       const ry = first + j * ROW_H, lx = x0 + col.row, cx = x0 + col.chips;
       let s = (row.label.group ? `<text class="grp" x="${f1(lx)}" y="${f1(ry + 4)}">${esc(row.label.group)}</text>` : '')
-        + `<text class="res" x="${f1(lx + row.label.groupW)}" y="${f1(ry + 4)}">${esc(row.label.text)}</text>`;
+        + `<text class="res${row.label.full ? ' trunc' : ''}" x="${f1(lx + row.label.groupW)}" y="${f1(ry + 4)}">${row.label.full ? `<title>${esc(row.label.full)}</title>` : ''}${esc(row.label.text)}</text>`;
       for (const chip of row.chips) {
         const x = cx + chip.x;
         if (chip.cls === 'rest') { s += `<text class="c rest" x="${f1(x)}" y="${f1(ry + 4)}">${esc(chip.verb)}</text>`; continue; }

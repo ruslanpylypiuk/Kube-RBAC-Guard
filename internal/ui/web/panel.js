@@ -234,7 +234,7 @@ export function drawPanel(panel, node, model) {
   const t = node.stats, report = model.report;
   const where = node.type === 'workload' ? `${node.kind} in ${node.ns}` : `${node.kind}${node.ns === CLUSTER ? ', cluster-wide' : ' in ' + node.ns} · no running pod`;
   let h = `<button class="btn icon close" type="button" aria-label="Close details"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>`
-    + `<div class="head">${iconHtml(node.kind)}<div><p class="where">${esc(where)}</p><h2>${esc(node.name)}</h2></div></div>`;
+    + `<div class="head">${iconHtml(node.kind)}<div><p class="where">${esc(where)}</p><h2 tabindex="-1">${esc(node.name)}</h2></div></div>`;
   if (t.total) {
     const observed = span(observedWindow(report.window));
     h += `<p class="lede">${summary(node, model.within)}</p>`

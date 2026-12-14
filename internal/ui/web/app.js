@@ -118,6 +118,7 @@ function redraw() {
   document.body.classList.remove('blank');
   if (st.cam) restoreCamera(st.cam);
   drawMap(mapEl, L);
+  roveAfterDraw();
   zoomReadout();
   $('#crumb').hidden = !L.single;
   focusKey = null; focusEl = null;
@@ -211,18 +212,50 @@ function drawFocusChain(quiet) {
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
 }
-function pin(id) {
+/* focus: a pin moves keyboard focus to the panel's heading, and an unpin back to the node that was pinned. */
+function pin(id, focus = false) {
   held = false;
+  const was = st.pin;
   // a node inside a collapsed namespace: open the namespace first
   if (id && !L.pos.has(id) && M.byId.has(id)) {
     st.ns = M.byId.get(id).ns;
     st.pin = id;
     st.cam = null;
     redraw();
-    return;
+  } else {
+    st.pin = id && L.pos.has(id) ? id : null;
+    applyFocus();
   }
-  st.pin = id && L.pos.has(id) ? id : null;
-  applyFocus();
+  if (!focus) return;
+  if (st.pin) { const h = panel.querySelector('h2'); if (h) h.focus({ preventScroll: true }); }
+  else if (was && L.pos.has(was)) { const el = L.pos.get(was).el; rove(el); el.focus({ preventScroll: true }); }
+}
+
+/* ---------- keyboard on the map: one item in the tab order, the arrow keys move to the nearest item that way ---------- */
+let roveKey = '';
+const roveKeyOf = el => el.dataset.id ? 'n ' + el.dataset.id : 'b ' + el.dataset.ns;
+function rove(el) {
+  if (!el) return;
+  for (const it of mapEl.querySelectorAll('[tabindex="0"]')) if (it !== el) it.tabIndex = -1;
+  el.tabIndex = 0;
+  roveKey = roveKeyOf(el);
+}
+function roveAfterDraw() {
+  const items = [...mapEl.querySelectorAll('.node, .bubble')];
+  rove(items.find(el => el.dataset.id === st.pin) || items.find(el => roveKeyOf(el) === roveKey) || items[0]);
+}
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+function nextItem(from, key) {
+  const centre = el => { const r = (el.querySelector('.hit') || el).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  const a = centre(from), [dx, dy] = ARROWS[key];
+  let best = null, score = Infinity;
+  for (const el of mapEl.querySelectorAll('.node, .bubble')) {
+    if (el === from) continue;
+    const b = centre(el), along = (b.x - a.x) * dx + (b.y - a.y) * dy, across = Math.abs((b.x - a.x) * dy + (b.y - a.y) * dx);
+    // ahead of the item, and nearer the line of travel counts more than nearer along it
+    if (along > 1 && along + across * 2 < score) { score = along + across * 2; best = el; }
+  }
+  return best;
 }
 function clearMarks(cls) { for (const el of mapEl.querySelectorAll('.' + cls)) el.classList.remove(cls); }
 function openNamespace(ns) { st.ns = ns; st.pin = st.hover = null; st.cam = null; held = false; redraw(); }
@@ -240,18 +273,21 @@ mapEl.addEventListener('pointerout', e => {
   clearTimeout(hoverIn);
   hoverOut = setTimeout(() => { st.hover = null; applyFocus(); }, 120);
 });
-mapEl.addEventListener('focusin', e => {
+// on the document, not the map: Chrome makes an SVG element with a focus listener a tab stop of its own
+document.addEventListener('focusin', e => {
+  if (!mapEl.contains(e.target)) return;
+  rove(e.target.closest('.node, .bubble'));
   const node = e.target.closest('.node');
   if (node && !st.pin) { st.hover = node.dataset.id; applyFocus(); }
 });
-mapEl.addEventListener('focusout', () => { if (!st.pin && st.hover) { st.hover = null; applyFocus(); } });
+document.addEventListener('focusout', e => { if (mapEl.contains(e.target) && !st.pin && st.hover) { st.hover = null; applyFocus(); } });
 svg.addEventListener('click', e => {
   if (!L || swallowClick) return;
   const node = e.target.closest('.node'), bubble = e.target.closest('.bubble'), chip = e.target.closest('#chain .c[data-b]');
   if (chip) showRole(+chip.dataset.b);
   else if (node) {
     const id = node.dataset.id;
-    if (st.pin === id) { st.hover = id; pin(null); } else pin(id);
+    if (st.pin === id) { st.hover = id; pin(null, true); } else pin(id, true);
   } else if (bubble) openNamespace(bubble.dataset.ns);
   else if (!e.target.closest('.pill, .via-icon, .c')) pin(null);
 });
@@ -550,7 +586,7 @@ function applySearch() {
   const where = n => n.ns === CLUSTER ? n.kind : n.ns;
   const row = (o, i) => o.unhide
     ? `<li role="option" id="r${i}" class="unhide" data-unhide aria-selected="${i === selected}">${plural(o.unhide, 'hidden match', 'hidden matches')}: show system identities</li>`
-    : `<li role="option" id="r${i}" data-id="${esc(o.node.id)}" aria-selected="${i === selected}">${iconHtml(o.node.kind)}<span class="name">${esc(o.node.name)}</span>`
+    : `<li role="option" id="r${i}" data-id="${esc(o.node.id)}" aria-selected="${i === selected}">${iconHtml(o.node.kind)}<span class="name" title="${esc(o.node.name)}">${esc(o.node.name)}</span>`
       + `<span class="meta">${esc(term ? where(o.node) + (o.via ? ' · ' + o.via : '') : o.via)}</span></li>`;
   results.innerHTML = (term ? '' : '<li class="head" role="presentation">Most to remove</li>') + (options.length ? options.map(row).join('')
     : `<li class="none">Nothing named “${esc(term)}”. Try a workload, namespace, account, role or resource.</li>`);
@@ -620,7 +656,12 @@ addEventListener('keydown', e => {
   }
   if (e.key === 'Escape' && !candList.hidden) { showCandidates(false); candsBtn.focus(); return; }
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
-  else if (e.key === 'Escape' && L) { if (st.pin) pin(null); else if (L.single) openNamespace(null); }
+  else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); }
+  else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
+    e.preventDefault();
+    const next = nextItem(active, e.key);
+    if (next) next.focus({ preventScroll: true });
+  }
   else if ((e.key === 'Enter' || e.key === ' ') && active && active.closest('#map')) { e.preventDefault(); active.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
   else if (active !== search && !e.metaKey && !e.ctrlKey && !e.altKey && ['+', '=', '-', '_', '0'].includes(e.key)) {
     e.preventDefault();
