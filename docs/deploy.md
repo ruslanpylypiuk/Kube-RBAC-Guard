@@ -216,12 +216,11 @@ Put the same Ingress with TLS in front of it: Basic credentials travel with ever
 
 ### Behind oauth2-proxy (proxy)
 
-The UI reads the signed-in user from `X-Forwarded-Email` (`ui.auth.proxy.userHeader`), and only from connections from `ui.auth.proxy.trustedCIDRs`, by default loopback: an oauth2-proxy sidecar in the same pod. Any other source gets `403`. Point the Service at the sidecar and keep the UI on loopback:
+The UI reads the signed-in user from `X-Forwarded-Email` (`ui.auth.proxy.userHeader`), and only from connections from `ui.auth.proxy.trustedCIDRs`, by default loopback: an oauth2-proxy sidecar in the same pod. Any other source gets `403`. Point the Service at the sidecar; with a sidecar the UI listens on loopback only:
 
 ```yaml
 ui:
   enabled: true
-  listen: 127.0.0.1:8080
   auth: {mode: proxy}
   service: {targetPort: oauth2-proxy}
   extraContainers:
@@ -245,7 +244,7 @@ networkPolicy:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
 ```
 
-For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trustedCIDRs` to the addresses it connects from, never to the whole pod network, because any pod could then set the header.
+For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trustedCIDRs` to the addresses it connects from, never to the whole pod network, because any pod could then set the header. The chart refuses proxy mode when only loopback is trusted and no sidecar is configured, since nothing could then sign in.
 
 ### UI memory
 

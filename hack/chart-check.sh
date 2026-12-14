@@ -96,7 +96,8 @@ check "helm lint with the UI in each auth mode" bash -c "helm lint --quiet '$CHA
 	helm lint --quiet '$CHART' ${basic_ui[*]} >/dev/null && helm lint --quiet '$CHART' ${oidc_ui[*]} >/dev/null &&
 	helm lint --quiet '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy --set ui.service.targetPort=proxy \
 		--set 'ui.extraContainers[0].name=oauth2-proxy' --set 'ui.extraContainers[0].image=quay.io/oauth2-proxy/oauth2-proxy:v7.12.0' >/dev/null"
-check "proxy mode without a proxy container is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy >/dev/null 2>&1"
+check "proxy mode refuses a setup no proxy can reach, allows an outside proxy" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy >/dev/null 2>&1 &&
+	helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy --set 'ui.auth.proxy.trustedCIDRs[0]=10.0.5.7/32' | grep -q -- '--listen=:8080'"
 check "a refresh that is not a duration is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=often >/dev/null 2>&1"
 check "UI ClusterRole adds reads of pods, replicasets, jobs only" \
 	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["get","list","watch"]},{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["get","list","watch"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["get","list","watch"]}]'
