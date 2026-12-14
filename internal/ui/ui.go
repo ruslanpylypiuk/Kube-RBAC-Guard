@@ -43,7 +43,20 @@ type View struct {
 	GeneratedAt time.Time       `json:"generatedAt"`
 }
 
-// Loader builds a View from the store, the RBAC snapshot and the workloads.
+// Inputs are what every view is derived from. They are read once per
+// refresh, and each idle preset's view is computed from them in memory.
+type Inputs struct {
+	Cluster    string
+	Usage      []rbac.Usage
+	Window     rbac.Window
+	Exceptions []rbac.Exception
+	Snapshot   rbac.Snapshot
+	Workloads  []kube.Workload
+	// At is when they were read: views are dated by it and exceptions lapse by it.
+	At time.Time
+}
+
+// Loader reads the Inputs from the store, the RBAC snapshot and the workloads.
 type Loader struct {
 	DB, Cluster string
 	Snapshot    func(ctx context.Context) (rbac.Snapshot, error)
@@ -53,37 +66,48 @@ type Loader struct {
 	Logf      func(format string, args ...any)
 }
 
-// Load builds the view. With idle > 0 a permission counts as used only if it
-// was used within idle before the window's end.
-func (l *Loader) Load(ctx context.Context, idle time.Duration) (View, error) {
-	now := l.Now().UTC()
-	empty := View{Report: report.Build(analyze.Result{Window: rbac.Window{Cluster: l.Cluster}}, now),
-		Workloads: []kube.Workload{}, GeneratedAt: now}
+// Fetch reads the inputs. Until the collector has recorded an event they
+// hold only the cluster's name, and neither the snapshot nor the workloads
+// are read.
+func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
+	in := Inputs{Cluster: l.Cluster, Window: rbac.Window{Cluster: l.Cluster}, Workloads: []kube.Workload{}, At: l.Now().UTC()}
 	usage, window, exceptions, err := readStore(ctx, l.DB, l.Cluster)
 	if errors.Is(err, fs.ErrNotExist) {
-		return empty, nil
+		return in, nil
 	}
 	if err != nil {
-		return View{}, err
+		return Inputs{}, err
 	}
 	if window.EventsSeen == 0 {
-		return empty, nil
+		return in, nil
 	}
-	snap, err := l.Snapshot(ctx)
-	if err != nil {
-		return View{}, fmt.Errorf("read RBAC snapshot: %w", err)
+	if in.Snapshot, err = l.Snapshot(ctx); err != nil {
+		return Inputs{}, fmt.Errorf("read RBAC snapshot: %w", err)
 	}
-	workloads := []kube.Workload{}
 	if l.Workloads != nil {
 		if w, err := l.Workloads(ctx); err != nil {
 			l.Logf("view without workloads: %v", err)
 		} else if w != nil {
-			workloads = w
+			in.Workloads = w
 		}
 	}
-	usage, window = recent(usage, window, idle)
-	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(exceptions, now)})
-	return View{Report: report.Build(res, now), Workloads: workloads, GeneratedAt: now}, nil
+	in.Usage, in.Window, in.Exceptions = usage, window, exceptions
+	return in, nil
+}
+
+// View derives the view. With idle > 0 a permission counts as used only if
+// it was used within idle before the window's end. It only reads in, so
+// views for several presets can be derived from the same inputs at once.
+func (in Inputs) View(idle time.Duration) View {
+	v := View{Workloads: in.Workloads, GeneratedAt: in.At}
+	if in.Window.EventsSeen == 0 {
+		v.Report = report.Build(analyze.Result{Window: rbac.Window{Cluster: in.Cluster}}, in.At)
+		return v
+	}
+	usage, window := recent(in.Usage, in.Window, idle)
+	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At)})
+	v.Report = report.Build(res, in.At)
+	return v
 }
 
 // recent keeps the usage last seen within idle before the window's end and
@@ -138,13 +162,15 @@ var idlePresets = map[string]time.Duration{
 
 const idleNames = "1h, 6h, 24h, 7d, 30d"
 
-// Server answers with the view cached as gzipped JSON, one per idle preset
-// ("" for the whole window). Each is built lazily by one computation that
-// concurrent requests share, and every cached view is rebuilt after Refresh,
-// or at once after an exception is written.
+// Server answers with views cached as gzipped JSON, one per idle preset
+// ("" for the whole window), all derived from one read of the inputs per
+// refresh. The read and each view are built by one computation that
+// concurrent requests share. An exception write rereads only the exceptions
+// and drops the views derived before it.
 type Server struct {
 	Auth auth.Mode
-	Load func(ctx context.Context, idle time.Duration) (View, error)
+	// Fetch reads the inputs every view is derived from.
+	Fetch func(ctx context.Context) (Inputs, error)
 	// Exceptions holds the served cluster's exceptions.
 	Exceptions *Exceptions
 	// ReadOnly refuses writes with 405 and tells the page to offer none.
@@ -155,12 +181,20 @@ type Server struct {
 
 	flight singleflight.Group
 	mu     sync.Mutex
-	views  map[string]result
-	// period ends when every cached view goes stale together.
-	period time.Time
-	// gen counts exception writes. A view built from an older generation
-	// is stale, and one whose build began before a write is not cached.
+	cur    *inputs
+	// gen counts exception writes. Inputs whose exceptions were read before
+	// the latest write are stale.
 	gen uint64
+}
+
+// inputs are the current Inputs and the views derived from them so far.
+type inputs struct {
+	in Inputs
+	// err is the last read's error while no read has succeeded; in is then empty.
+	err     error
+	expires time.Time
+	gen     uint64
+	views   map[string][]byte
 }
 
 func (s *Server) Handler() http.Handler {
@@ -243,21 +277,26 @@ func acceptsGzip(header string) bool {
 	return false
 }
 
-// view returns the cached body for an idle preset, rebuilding it when it is
-// stale. A request that gives up stops waiting but does not cancel the
-// shared rebuild.
+// view returns the cached body for an idle preset, deriving it when it is
+// missing or stale. A request that gives up stops waiting but does not
+// cancel the shared computation.
 func (s *Server) view(ctx context.Context, preset string) ([]byte, error) {
-	c, fresh, gen := s.cached(preset)
+	s.mu.Lock()
+	cur, gen := s.cur, s.gen
+	fresh := cur != nil && cur.gen == gen && s.Now().Before(cur.expires)
+	var body []byte
 	if fresh {
-		return c.body, c.err
+		body = cur.views[preset]
 	}
-	// A request after a write never joins a build that began before it.
-	ch := s.flight.DoChan(fmt.Sprintf("%s@%d", preset, gen), func() (any, error) {
-		if c, fresh, _ := s.cached(preset); fresh {
-			return c.body, c.err
-		}
-		return s.rebuild(preset, gen)
-	})
+	s.mu.Unlock()
+	if fresh && cur.err != nil {
+		return nil, cur.err
+	}
+	if body != nil {
+		return body, nil
+	}
+	// A request after a write never joins a computation that began before it.
+	ch := s.flight.DoChan(fmt.Sprintf("view %s@%d", preset, gen), func() (any, error) { return s.derive(preset, gen) })
 	select {
 	case res := <-ch:
 		if res.Err != nil {
@@ -269,64 +308,91 @@ func (s *Server) view(ctx context.Context, preset string) ([]byte, error) {
 	}
 }
 
-type result struct {
-	body    []byte
-	err     error
-	expires time.Time
-	gen     uint64
-}
-
-func (s *Server) cached(preset string) (result, bool, uint64) {
+func (s *Server) derive(preset string, gen uint64) ([]byte, error) {
+	cur, err := s.current(gen)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.views[preset]
-	return c, (c.body != nil || c.err != nil) && c.gen == s.gen && s.Now().Before(c.expires), s.gen
+	body := cur.views[preset]
+	s.mu.Unlock()
+	if body != nil {
+		return body, nil
+	}
+	if body, err = encode(cur.in.View(idlePresets[preset])); err != nil {
+		return nil, err
+	}
+	// Derived from inputs that a write has since made stale, it is still
+	// served to those waiting, but never from the cache.
+	s.mu.Lock()
+	cur.views[preset] = body
+	s.mu.Unlock()
+	return body, nil
 }
 
-// invalidate makes every cached view stale, keeping each body to serve if
-// its rebuild fails.
+// current returns the inputs for generation gen: the cached ones while they
+// are fresh, with only their exceptions reread after a write, or a new read.
+// A failed read keeps the last good inputs for retry; without any, its
+// error is answered for retry.
+func (s *Server) current(gen uint64) (*inputs, error) {
+	v, err, _ := s.flight.Do(fmt.Sprintf("inputs@%d", gen), func() (any, error) {
+		s.mu.Lock()
+		cur, now := s.cur, s.Now()
+		s.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+		defer cancel()
+		if cur != nil && cur.err == nil && now.Before(cur.expires) {
+			// Inputs read after a later write serve an earlier request too.
+			if cur.gen >= gen {
+				return cur, nil
+			}
+			if s.Exceptions != nil {
+				exceptions, err := s.Exceptions.list(ctx, now)
+				if err == nil {
+					in := cur.in
+					in.Exceptions, in.At = exceptions, now.UTC()
+					return s.replace(&inputs{in: in, expires: cur.expires, gen: gen, views: map[string][]byte{}}), nil
+				}
+				s.Logf("view: reread exceptions: %v", err)
+			}
+		}
+		in, err := s.Fetch(ctx)
+		now = s.Now()
+		if err != nil {
+			s.Logf("view: %v", err)
+			if cur == nil || cur.err != nil {
+				s.replace(&inputs{err: err, expires: now.Add(retry), gen: gen})
+				return nil, err
+			}
+			keep := *cur
+			keep.expires, keep.gen = now.Add(retry), gen
+			return s.replace(&keep), nil
+		}
+		expires := now.Add(s.Refresh)
+		if in.Window.EventsSeen == 0 && now.Add(retry).Before(expires) {
+			expires = now.Add(retry)
+		}
+		return s.replace(&inputs{in: in, expires: expires, gen: gen, views: map[string][]byte{}}), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*inputs), nil
+}
+
+func (s *Server) replace(next *inputs) *inputs {
+	s.mu.Lock()
+	s.cur = next
+	s.mu.Unlock()
+	return next
+}
+
+// invalidate makes the cached inputs stale, so the next view rereads the
+// exceptions and derives its view again.
 func (s *Server) invalidate() {
 	s.mu.Lock()
 	s.gen++
 	s.mu.Unlock()
-}
-
-func (s *Server) rebuild(preset string, gen uint64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
-	defer cancel()
-	v, err := s.Load(ctx, idlePresets[preset])
-	var body []byte
-	if err == nil {
-		body, err = encode(v)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.Now()
-	if !now.Before(s.period) {
-		s.period = now.Add(s.Refresh)
-	}
-	if s.views == nil {
-		s.views = map[string]result{}
-	}
-	if err != nil {
-		s.Logf("view: %v", err)
-		last := s.views[preset]
-		last.expires, last.gen = now.Add(retry), gen
-		if last.body == nil {
-			last.err = err
-		}
-		s.views[preset] = last
-		// Keep serving the last good view, if there is one.
-		return last.body, last.err
-	}
-	expires := s.period
-	if v.Report.Window.EventsSeen == 0 && now.Add(retry).Before(expires) {
-		expires = now.Add(retry)
-	}
-	// Built from an older generation, it is still the newest body to fall
-	// back on, but stale at once.
-	s.views[preset] = result{body: body, expires: expires, gen: gen}
-	return body, nil
 }
 
 func encode(v View) ([]byte, error) {

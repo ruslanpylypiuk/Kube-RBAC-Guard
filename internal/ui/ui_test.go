@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,9 +38,9 @@ func (c *clock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func newServer(mode auth.Mode, load func(context.Context, time.Duration) (View, error)) (*Server, *clock) {
+func newServer(mode auth.Mode, fetch func(context.Context) (Inputs, error)) (*Server, *clock) {
 	c := &clock{t: t0}
-	return &Server{Auth: mode, Load: load, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, c
+	return &Server{Auth: mode, Fetch: fetch, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, c
 }
 
 func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorder {
@@ -55,15 +54,14 @@ func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorde
 	return w
 }
 
-func viewWith(eventsSeen int64) View {
-	v := View{Workloads: []kube.Workload{}, GeneratedAt: t0}
-	v.Report.Cluster = "kind"
-	v.Report.Window.EventsSeen = eventsSeen
-	return v
+// inputsWith are inputs of an hour's window without grants.
+func inputsWith(eventsSeen int64) Inputs {
+	return Inputs{Cluster: "kind", Workloads: []kube.Workload{}, At: t0,
+		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen}}
 }
 
-func static(v View) func(context.Context, time.Duration) (View, error) {
-	return func(context.Context, time.Duration) (View, error) { return v, nil }
+func static(in Inputs) func(context.Context) (Inputs, error) {
+	return func(context.Context) (Inputs, error) { return in, nil }
 }
 
 func TestHeadersOnEveryResponse(t *testing.T) {
@@ -73,7 +71,7 @@ func TestHeadersOnEveryResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []auth.Mode{auth.None{}, basic} {
-		s, _ := newServer(mode, static(viewWith(1)))
+		s, _ := newServer(mode, static(inputsWith(1)))
 		h := s.Handler()
 		for _, path := range []string{"/", "/index.html", "/app.js", "/style.css", "/missing.js", "/api/v1/view", "/api/v1/other", "/auth/login"} {
 			w := get(h, path, "Authorization", "Basic "+basicCreds("alice", "pw"))
@@ -103,7 +101,7 @@ func basicCreds(user, pw string) string {
 }
 
 func TestStaticFiles(t *testing.T) {
-	s, _ := newServer(auth.None{}, static(viewWith(1)))
+	s, _ := newServer(auth.None{}, static(inputsWith(1)))
 	h := s.Handler()
 	for path, want := range map[string]string{
 		"/":              "text/html; charset=utf-8",
@@ -129,7 +127,7 @@ func TestStaticFiles(t *testing.T) {
 }
 
 func TestViewGzip(t *testing.T) {
-	s, _ := newServer(auth.None{}, static(viewWith(3)))
+	s, _ := newServer(auth.None{}, static(inputsWith(3)))
 	h := s.Handler()
 	decode := func(r io.Reader) View {
 		var v View
@@ -166,15 +164,15 @@ func TestViewGzip(t *testing.T) {
 	}
 }
 
-// Concurrent requests share one computation, and the result is reused until
-// the refresh interval passes.
+// Concurrent requests share one read, and it is reused until the refresh
+// interval passes.
 func TestViewIsComputedOncePerRefresh(t *testing.T) {
 	var calls atomic.Int32
 	release := make(chan struct{})
-	s, c := newServer(auth.None{}, func(context.Context, time.Duration) (View, error) {
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) {
 		calls.Add(1)
 		<-release
-		return viewWith(1), nil
+		return inputsWith(1), nil
 	})
 	h := s.Handler()
 	var wg sync.WaitGroup
@@ -207,10 +205,10 @@ func TestViewIsComputedOncePerRefresh(t *testing.T) {
 func TestViewSurvivesACanceledRequest(t *testing.T) {
 	release := make(chan struct{})
 	var sawCancel atomic.Bool
-	s, _ := newServer(auth.None{}, func(ctx context.Context, _ time.Duration) (View, error) {
+	s, _ := newServer(auth.None{}, func(ctx context.Context) (Inputs, error) {
 		<-release
 		sawCancel.Store(ctx.Err() != nil)
-		return viewWith(1), nil
+		return inputsWith(1), nil
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -235,12 +233,12 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 	var calls atomic.Int32
 	var fail atomic.Bool
 	events := atomic.Int64{}
-	s, c := newServer(auth.None{}, func(context.Context, time.Duration) (View, error) {
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) {
 		calls.Add(1)
 		if fail.Load() {
-			return View{}, errors.New("snapshot: forbidden")
+			return Inputs{}, errors.New("snapshot: forbidden")
 		}
-		return viewWith(events.Load()), nil
+		return inputsWith(events.Load()), nil
 	})
 	h := s.Handler()
 	eventsSeen := func() int64 {
@@ -271,7 +269,7 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 	}
 
 	// Without a good view the error is answered, and cached for retry.
-	s2, c2 := newServer(auth.None{}, func(context.Context, time.Duration) (View, error) { calls.Add(1); return View{}, errors.New("boom") })
+	s2, c2 := newServer(auth.None{}, func(context.Context) (Inputs, error) { calls.Add(1); return Inputs{}, errors.New("boom") })
 	h2 := s2.Handler()
 	w := get(h2, "/api/v1/view")
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "boom") || w.Header().Get("Content-Type") != "application/json" {
@@ -329,13 +327,21 @@ func loader(t *testing.T, db string) *Loader {
 	}
 }
 
+// load reads the inputs and derives one view, as the server does.
+func load(l *Loader, idle time.Duration) (View, error) {
+	in, err := l.Fetch(context.Background())
+	if err != nil {
+		return View{}, err
+	}
+	return in.View(idle), nil
+}
+
 func use(sub rbac.Subject, verb, resource, ns string) rbac.Usage {
 	return rbac.Usage{AccessKey: rbac.AccessKey{Cluster: "kind", Subject: sub, Verb: verb, Resource: resource, Namespace: ns},
 		Count: 2, FirstSeen: t0, LastSeen: t0}
 }
 
 func TestLoaderEmptyStates(t *testing.T) {
-	ctx := context.Background()
 	dir := t.TempDir()
 	check := func(name string, v View, err error) {
 		t.Helper()
@@ -348,14 +354,14 @@ func TestLoaderEmptyStates(t *testing.T) {
 		}
 	}
 	missing := filepath.Join(dir, "missing.db")
-	v, err := loader(t, missing).Load(ctx, 0)
+	v, err := load(loader(t, missing), 0)
 	check("missing database", v, err)
 
 	bare := filepath.Join(dir, "bare.db")
 	if err := os.WriteFile(bare, nil, 0o660); err != nil {
 		t.Fatal(err)
 	}
-	v, err = loader(t, bare).Load(ctx, 0)
+	v, err = load(loader(t, bare), 0)
 	check("database created but without its schema yet", v, err)
 
 	path := filepath.Join(dir, "kbg.db")
@@ -364,7 +370,7 @@ func TestLoaderEmptyStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Close()
-	v, err = loader(t, path).Load(ctx, 0)
+	v, err = load(loader(t, path), 0)
 	check("database without events", v, err)
 }
 
@@ -384,7 +390,7 @@ func TestLoaderBuildsTheView(t *testing.T) {
 	defer st.Close()
 
 	l := loader(t, path)
-	v, err := l.Load(ctx, 0)
+	v, err := load(l, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,11 +418,11 @@ func TestLoaderBuildsTheView(t *testing.T) {
 
 	// Without workloads the view still loads.
 	l.Workloads = func(context.Context) ([]kube.Workload, error) { return nil, errors.New("pods is forbidden") }
-	if v, err := l.Load(ctx, 0); err != nil || v.Workloads == nil || len(v.Workloads) != 0 || len(v.Report.Subjects) != 2 {
+	if v, err := load(l, 0); err != nil || v.Workloads == nil || len(v.Workloads) != 0 || len(v.Report.Subjects) != 2 {
 		t.Fatalf("view without workloads: %v %+v", err, v.Workloads)
 	}
 	l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return rbac.Snapshot{}, errors.New("forbidden") }
-	if _, err := l.Load(ctx, 0); err == nil {
+	if _, err := load(l, 0); err == nil {
 		t.Fatal("a failed snapshot gave a view")
 	}
 }
@@ -451,9 +457,9 @@ func TestLoaderIdleThreshold(t *testing.T) {
 		window    rbac.Window
 		caveat    string
 	}
-	load := func(idle time.Duration) outcome {
+	with := func(idle time.Duration) outcome {
 		t.Helper()
-		v, err := loader(t, path).Load(ctx, idle)
+		v, err := load(loader(t, path), idle)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -478,7 +484,7 @@ func TestLoaderIdleThreshold(t *testing.T) {
 		return o
 	}
 
-	whole := load(0)
+	whole := with(0)
 	if whole.verbs["get"] != rbac.Used || whole.verbs["list"] != rbac.Used || whole.verbs["delete"] != rbac.Unused {
 		t.Fatalf("whole window: %v", whole.verbs)
 	}
@@ -489,7 +495,7 @@ func TestLoaderIdleThreshold(t *testing.T) {
 		t.Fatalf("whole window: %+v %q", whole.window, whole.caveat)
 	}
 
-	day := load(24 * time.Hour)
+	day := with(24 * time.Hour)
 	if day.verbs["get"] != rbac.Unused || day.verbs["list"] != rbac.Used || day.verbs["delete"] != rbac.Unused {
 		t.Fatalf("24h: %v", day.verbs)
 	}
@@ -502,26 +508,21 @@ func TestLoaderIdleThreshold(t *testing.T) {
 	}
 
 	// A threshold longer than the window changes nothing.
-	if month := load(30 * 24 * time.Hour); !month.window.Start.Equal(t0) || month.verbs["get"] != rbac.Used {
+	if month := with(30 * 24 * time.Hour); !month.window.Start.Equal(t0) || month.verbs["get"] != rbac.Used {
 		t.Fatalf("30d over a 48h window: %+v %v", month.window, month.verbs)
 	}
 }
 
-// Each idle preset is cached on its own, built only when asked for, and every
-// cached view goes stale at the same refresh. Anything else is refused.
-func TestViewPerIdlePreset(t *testing.T) {
-	var mu sync.Mutex
-	var loads []time.Duration
-	s, c := newServer(auth.None{}, func(_ context.Context, idle time.Duration) (View, error) {
-		mu.Lock()
-		loads = append(loads, idle)
-		mu.Unlock()
-		v := viewWith(1)
-		v.Report.Cluster = idle.String()
-		return v, nil
-	})
+// Every idle preset is derived from one read of the inputs, each only when
+// first asked for, and they all go stale together at the refresh. Anything
+// else is refused.
+func TestPresetsShareOneRead(t *testing.T) {
+	var fetches atomic.Int32
+	in := inputsWith(1)
+	in.Window.Start = in.Window.End.Add(-10 * 24 * time.Hour)
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) { fetches.Add(1); return in, nil })
 	h := s.Handler()
-	cluster := func(target string) string {
+	start := func(target string) time.Duration {
 		t.Helper()
 		w := get(h, target)
 		if w.Code != http.StatusOK {
@@ -529,9 +530,8 @@ func TestViewPerIdlePreset(t *testing.T) {
 		}
 		var v View
 		json.Unmarshal(w.Body.Bytes(), &v)
-		return v.Report.Cluster
+		return v.Report.Window.End.Sub(v.Report.Window.Start)
 	}
-	count := func() int { mu.Lock(); defer mu.Unlock(); return len(loads) }
 
 	for _, bad := range []string{"2h", "24", "1d", "0", "-1h", "whole"} {
 		w := get(h, "/api/v1/view?idle="+bad)
@@ -540,38 +540,26 @@ func TestViewPerIdlePreset(t *testing.T) {
 			t.Errorf("idle=%s: %d %s", bad, w.Code, w.Body)
 		}
 	}
-	if n := count(); n != 0 {
-		t.Fatalf("refused presets loaded %d views", n)
+	if n := fetches.Load(); n != 0 {
+		t.Fatalf("refused presets read the inputs %d times", n)
 	}
 
-	if got := cluster("/api/v1/view?idle=24h"); got != "24h0m0s" {
-		t.Fatalf("idle=24h served %q", got)
+	for q, want := range map[string]time.Duration{"": 10 * 24 * time.Hour, "?idle=": 10 * 24 * time.Hour, "?idle=1h": time.Hour,
+		"?idle=24h": 24 * time.Hour, "?idle=7d": 7 * 24 * time.Hour, "?idle=30d": 10 * 24 * time.Hour} {
+		if got := start("/api/v1/view" + q); got != want {
+			t.Errorf("%q: a window of %v, want %v", q, got, want)
+		}
 	}
-	if got := cluster("/api/v1/view?idle=7d"); got != "168h0m0s" {
-		t.Fatalf("idle=7d served %q", got)
+	if n := fetches.Load(); n != 1 {
+		t.Fatalf("%d reads for five presets", n)
 	}
-	if got := cluster("/api/v1/view"); got != "0s" {
-		t.Fatalf("whole window served %q", got)
-	}
-	if got := cluster("/api/v1/view?idle="); got != "0s" {
-		t.Fatalf("empty idle served %q", got)
-	}
-	cluster("/api/v1/view?idle=24h")
-	if n := count(); n != 3 {
-		t.Fatalf("%d loads for three presets asked twice: %v", n, loads)
-	}
-
-	// A preset first asked for late in a refresh period is rebuilt with the others.
 	c.add(4 * time.Minute)
-	cluster("/api/v1/view?idle=1h")
+	start("/api/v1/view?idle=6h")
 	c.add(time.Minute)
-	for _, q := range []string{"", "?idle=1h", "?idle=24h", "?idle=7d", "", "?idle=1h"} {
-		cluster("/api/v1/view" + q)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 0, time.Hour, 0, time.Hour, 24 * time.Hour, 7 * 24 * time.Hour}; !slices.Equal(loads, want) {
-		t.Fatalf("loads %v, want %v", loads, want)
+	start("/api/v1/view?idle=6h")
+	start("/api/v1/view?idle=24h")
+	if n := fetches.Load(); n != 2 {
+		t.Fatalf("%d reads after one refresh, want 2", n)
 	}
 }
 

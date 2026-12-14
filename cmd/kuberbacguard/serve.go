@@ -123,7 +123,7 @@ func runServe(ctx context.Context, args []string) error {
 		l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
 	}
-	srv := &ui.Server{Auth: guard, Load: l.Load, Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster}, ReadOnly: *readOnly,
+	srv := &ui.Server{Auth: guard, Fetch: l.Fetch, Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster}, ReadOnly: *readOnly,
 		Refresh: *refresh, Now: time.Now, Logf: log.Printf}
 
 	if *healthListen != "" {

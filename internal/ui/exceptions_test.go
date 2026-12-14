@@ -72,7 +72,7 @@ func exceptionServer(t *testing.T, mode auth.Mode, db string) (*Server, *clock, 
 	s, c := newServer(mode, nil)
 	var loads atomic.Int32
 	l.Now = c.now
-	s.Load = func(ctx context.Context, idle time.Duration) (View, error) { loads.Add(1); return l.Load(ctx, idle) }
+	s.Fetch = func(ctx context.Context) (Inputs, error) { loads.Add(1); return l.Fetch(ctx) }
 	s.Exceptions = &Exceptions{DB: db, Cluster: "kind"}
 	return s, c, &loads
 }
@@ -275,46 +275,66 @@ func listed(t *testing.T, h http.Handler) []rbac.Exception {
 	return body.Exceptions
 }
 
-// A write makes every cached view stale at once, and a view whose build
-// began before the write is served to its waiters but not cached.
+// A write makes every cached view stale at once: the next view rereads the
+// exceptions alone, not the usage or the cluster. A view whose read began
+// before a write is served to its waiters but not cached.
 func TestWriteInvalidatesCachedViews(t *testing.T) {
 	db := collected(t)
-	s, _, loads := exceptionServer(t, auth.None{}, db)
+	s, c, reads := exceptionServer(t, auth.None{}, db)
 	h := s.Handler()
-	get(h, "/api/v1/view")
-	get(h, "/api/v1/view?idle=24h")
-	get(h, "/api/v1/view")
-	if n := loads.Load(); n != 2 {
-		t.Fatalf("%d loads for two presets", n)
+	deleted := func(body []byte) rbac.Verdict {
+		t.Helper()
+		var v View
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range v.Report.Subjects {
+			if s.Subject.Name == "excess" {
+				for _, p := range s.Bindings[0].Rules[0].Permissions {
+					if p.Verb == "delete" {
+						return p.Verdict
+					}
+				}
+			}
+		}
+		t.Fatal("no delete pods for demo/excess")
+		return 0
+	}
+	view := func(target string) rbac.Verdict { t.Helper(); return deleted(get(h, target).Body.Bytes()) }
+	if view("/api/v1/view") != rbac.Unused || view("/api/v1/view?idle=24h") != rbac.Unused {
+		t.Fatal("excepted before any write")
 	}
 	send(h, "POST", "/api/v1/exceptions", deletePods)
-	get(h, "/api/v1/view")
-	get(h, "/api/v1/view?idle=24h")
-	get(h, "/api/v1/view?idle=24h")
-	if n := loads.Load(); n != 4 {
-		t.Fatalf("%d loads after a write, want both presets rebuilt once", n)
+	if view("/api/v1/view") != rbac.Excepted || view("/api/v1/view?idle=24h") != rbac.Excepted {
+		t.Fatal("a write left a cached view")
+	}
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("%d reads of the inputs, want the write to reread only the exceptions", n)
 	}
 
-	// A build that straddles a write.
+	// A read that straddles a write: the exception is removed while the
+	// inputs, which still hold it, are being read.
+	id := listed(t, h)[0].ID
+	c.add(5 * time.Minute)
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	load := s.Load
-	s.Load = func(ctx context.Context, idle time.Duration) (View, error) {
+	fetch := s.Fetch
+	s.Fetch = func(ctx context.Context) (Inputs, error) {
+		in, err := fetch(ctx)
 		once.Do(func() { close(started); <-release })
-		return load(ctx, idle)
+		return in, err
 	}
-	send(h, "POST", "/api/v1/exceptions", dnsBinding)
-	done := make(chan struct{})
-	go func() { get(h, "/api/v1/view"); close(done) }()
+	done := make(chan []byte)
+	go func() { done <- get(h, "/api/v1/view").Body.Bytes() }()
 	<-started
-	if w := send(h, "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusCreated {
-		t.Fatalf("write during a build: %d", w.Code)
+	if w := send(h, "DELETE", "/api/v1/exceptions/"+id, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete during a read: %d", w.Code)
 	}
 	close(release)
-	<-done
-	n := loads.Load()
-	get(h, "/api/v1/view")
-	if loads.Load() != n+1 {
-		t.Fatal("a view built before a write was cached")
+	if got := deleted(<-done); got != rbac.Excepted {
+		t.Fatalf("the view read before the write: %v", got)
+	}
+	if got := view("/api/v1/view"); got != rbac.Unused {
+		t.Fatalf("a view read before a write was cached: %v", got)
 	}
 }
