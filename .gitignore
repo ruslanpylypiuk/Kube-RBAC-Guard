@@ -4,3 +4,4 @@
 .kind-audit/
 /report*
 bin/
+node_modules/

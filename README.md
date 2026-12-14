@@ -114,14 +114,14 @@ make e2e-k3s
 
 # How it works
 
-```mermaid
-flowchart LR
-  api[kube-apiserver] -- audit log file<br/>or audit webhook --> collect[collect]
-  collect -- counts + cursor<br/>one transaction --> db[(SQLite)]
-  db --> report[report]
-  api -- RBAC snapshot<br/>read-only --> report
-  report --> out[Markdown / JSON]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/how-it-works-dark.svg">
+    <img src="docs/diagrams/how-it-works-light.svg" alt="The API server's audit log or audit webhook feeds collect, which commits counts and a cursor to SQLite. report reads that usage and a read-only RBAC snapshot, and outputs Used, Unused, Unobservable and Redundant verdicts as Markdown or JSON." width="100%">
+  </picture>
+</p>
+
+<sub>Edit the diagram in <a href="https://excalidraw.com">Excalidraw</a> from <a href="docs/diagrams/how-it-works.excalidraw"><code>docs/diagrams/how-it-works.excalidraw</code></a>, or change the scene in <a href="hack/diagrams/render.mjs"><code>hack/diagrams/render.mjs</code></a> and run <code>npm run render</code> there.</sub>
 
 1. **Collect.** The audit log, at `Metadata` level, records who did what and whether RBAC allowed it, without request bodies or secrets. `collect` reads it from the log file or receives it as the API server's audit webhook.
 2. **Report.** `report` reads the live RBAC objects, expands every binding into the rules it grants, and matches each recorded request against them with the API server's own rule-matching code.
