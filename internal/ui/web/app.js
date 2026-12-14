@@ -1,13 +1,19 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
-import { $, esc, clamp, plural, span, f1, iconHtml, markHtml, loadIcons } from './util.js';
+import { $, esc, clamp, plural, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, changeException } from './data.js';
-import { CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, rankCandidates, candidateText, search as searchNodes } from './model.js';
+import {
+  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
+  subjectKey, scopeText, dateText,
+} from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy, exceptTarget, exceptForm, showAll } from './panel.js';
+import { drawPanel, handleCopy, exceptTarget, exceptForm, showAll, grantText } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
+/* The idle threshold with none in the link. Weekly jobs, such as backups and reports, are the longest common regular
+   cadence: 3 days flags them as unused, and a month delays every finding by a month. 'all' in the link is the whole window. */
+const DEFAULT_IDLE = '7d';
 // shorter than this, the audit window misses permissions used daily or weekly
 const SHORT_WINDOW_MS = 7 * 24 * 3600e3;
 const POLL_MS = 60000, POLL_WAITING_MS = 10000;
@@ -36,7 +42,7 @@ function readHash() {
   st.ns = o.ns || null;
   st.query = o.q || '';
   // checked against the server's presets once a view has them; before, a wrong one is answered 400 and dropped
-  st.idle = o.idle && (!M || M.idlePresets.some(p => p.name === o.idle)) ? o.idle : '';
+  st.idle = o.idle === 'all' ? '' : o.idle && (!M || M.idlePresets.some(p => p.name === o.idle)) ? o.idle : DEFAULT_IDLE;
   const k = +o.zoom, at = (o.at || '').split(',').map(Number);
   st.cam = k > 0 && at.length === 2 && at.every(Number.isFinite) ? { k, cx: at[0], cy: at[1] } : null;
   document.documentElement.dataset.theme = st.theme;
@@ -45,7 +51,7 @@ function writeHash() {
   const enc = v => encodeURIComponent(v).replace(/%2F/g, '/').replace(/%3A/g, ':');
   const parts = [];
   if (!st.hideSystem) parts.push('system=show');
-  if (st.idle) parts.push('idle=' + st.idle);
+  if (st.idle !== DEFAULT_IDLE) parts.push('idle=' + (st.idle || 'all'));
   if (st.ns && L && L.crowded) parts.push('ns=' + enc(st.ns));
   if (st.cam) parts.push(`zoom=${st.cam.k.toFixed(2)}`, `at=${Math.round(st.cam.cx)},${Math.round(st.cam.cy)}`);
   if (st.pin) parts.push('pin=' + enc(st.pin));
@@ -86,18 +92,19 @@ function render() {
   }
   M = buildModel(view, rawIdle);
   M.readOnly = readOnly;
+  const wanted = M.byId.get(st.pin || st.hover);
+  if (wanted) {
+    if (wanted.system) st.hideSystem = false;
+    st.ns = wanted.ns;
+  }
   drawIdle();
   drawNotice();
   drawCandidates();
+  drawExceptions();
   // the label hides in a narrow window; the switch keeps its name
-  const sysText = `Hide system identities (${M.quiet})`;
+  const sysText = `Hide system identities (${M.systemCount})`;
   $('#sysLabel').textContent = sysText;
   $('#sys').setAttribute('aria-label', sysText);
-  const wanted = M.byId.get(st.pin || st.hover);
-  if (wanted) {
-    if (wanted.quiet) st.hideSystem = false;
-    st.ns = wanted.ns;
-  }
   $('#sys').checked = st.hideSystem;
   search.value = st.query;
   redraw();
@@ -109,8 +116,8 @@ function redraw() {
   L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight, top });
   st.ns = L.ns;
   if (!L.visible.length) {
-    showStatus('filtered', 'Nothing to remove here', 'Every workload and identity in this report belongs to the control plane or to kube-system, and none holds a permission to remove.',
-      { label: 'Show system identities', run: () => { st.hideSystem = false; $('#sys').checked = false; redraw(); } });
+    showStatus('filtered', 'Only system identities here', 'Every workload and identity in this report belongs to the control plane or to kube-system, which the switch hides.',
+      { label: 'Show system identities', run: () => showSystem() });
     return;
   }
   $('#status').hidden = true;
@@ -126,16 +133,34 @@ function redraw() {
   applyFocus();
 }
 
-/* Offers only the thresholds shorter than what the collector has seen. */
-function drawIdle() {
-  const w = observedWindow(M.report.window);
-  const offered = M.idlePresets.filter(p => p.ms < new Date(w.end) - new Date(w.start));
-  if (!offered.some(p => p.name === st.idle)) st.idle = '';
-  idleSel.innerHTML = '<option value="">Whole window</option>' + offered.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
-  idleSel.value = st.idle;
-  idleSel.disabled = !offered.length;
-  $('#idleBox').classList.toggle('on', !!M.idle);
+/* "Hide system identities": on, no control-plane or kube-system identity is on the map, in the candidates or in search. */
+function showSystem() {
+  st.hideSystem = false;
+  $('#sys').checked = false;
+  drawCandidates();
+  redraw();
 }
+
+/* Offers every threshold. One as long as the window or longer covers the whole of it, and its option says so while the
+   list is open; closed, the picker shows the short name, so the header keeps its room. */
+function drawIdle() {
+  const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
+  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) st.idle = DEFAULT_IDLE;
+  idleSel.innerHTML = '<option value="all">Whole window</option>' + M.idlePresets.map(p => `<option value="${esc(p.name)}" data-short="${esc(p.label)}"`
+    + ` data-long="${esc(p.label + (ms > 0 && p.ms >= ms ? ` (longer than the ${M.observed} observed)` : ''))}">${esc(p.label)}</option>`).join('');
+  idleSel.value = st.idle || 'all';
+  idleHints(false);
+  $('#idleBox').classList.toggle('on', !!st.idle);
+  idleSel.title = M.preset && !M.idle ? `${M.preset.label} is longer than the ${M.observed} observed: the whole window counts` : '';
+}
+// long: the options as the list shows them while it opens; the picker keeps its closed width meanwhile
+function idleHints(long) {
+  idleSel.style.width = long ? idleSel.offsetWidth + 'px' : '';
+  for (const o of idleSel.options) if (o.dataset.short) o.textContent = long ? o.dataset.long : o.dataset.short;
+}
+idleSel.addEventListener('pointerdown', () => idleHints(true));
+idleSel.addEventListener('keydown', e => { if ([' ', 'Enter', 'ArrowDown', 'ArrowUp', 'F4'].includes(e.key)) idleHints(true); });
+idleSel.addEventListener('blur', () => idleHints(false));
 
 /* Activity the collector missed, which may show as never used: always in front, never dismissed.
    Until the collector has seen a week, says that rarer use looks like no use: dismissed once per collection. */
@@ -157,11 +182,11 @@ $('#noticeClose').addEventListener('click', () => {
 /* focused is the node whose chain is shown, if any. */
 function drawLegend(focused) {
   const w = M.report.window || {};
-  const idle = M.idle ? ` · unused if idle for ${M.idle}` : '';
+  const idle = M.idle ? ` · unused if idle for ${M.preset.label}` : M.preset ? ` · shorter than the ${M.preset.label} threshold` : '';
   const updated = raw.generatedAt ? ` · updated ${new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
-      + `<span><i class="chip unused">get</i>${M.idle ? `not used in the last ${M.idle}` : 'never used'}, removal candidate</span>`
+      + `<span><i class="chip unused">get</i>${M.unusedLabel}, removal candidate</span>`
       + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: never used, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
@@ -212,10 +237,16 @@ function drawFocusChain(quiet) {
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
 }
-/* focus: a pin moves keyboard focus to the panel's heading, and an unpin back to the node that was pinned. */
+/* focus: a pin moves keyboard focus to the panel's heading, and an unpin back to the node that was pinned. A node the
+   switch hides shows the system identities first. */
 function pin(id, focus = false) {
   held = false;
-  const was = st.pin;
+  const was = st.pin, node = id && M.byId.get(id);
+  if (node && node.system && st.hideSystem) {
+    st.hideSystem = false;
+    $('#sys').checked = false;
+    drawCandidates();
+  }
   // a node inside a collapsed namespace: open the namespace first
   if (id && !L.pos.has(id) && M.byId.has(id)) {
     st.ns = M.byId.get(id).ns;
@@ -283,8 +314,8 @@ document.addEventListener('focusin', e => {
 document.addEventListener('focusout', e => { if (mapEl.contains(e.target) && !st.pin && st.hover) { st.hover = null; applyFocus(); } });
 svg.addEventListener('click', e => {
   if (!L || swallowClick) return;
-  const node = e.target.closest('.node'), bubble = e.target.closest('.bubble'), chip = e.target.closest('#chain .c[data-b]');
-  if (chip) showRole(+chip.dataset.b);
+  const node = e.target.closest('.node'), bubble = e.target.closest('.bubble'), chip = e.target.closest('#chain .c[data-refs]');
+  if (chip) openExcept(chip);
   else if (node) {
     const id = node.dataset.id;
     if (st.pin === id) { st.hover = id; pin(null, true); } else pin(id, true);
@@ -459,32 +490,30 @@ panel.addEventListener('click', e => {
   if (button && M && M.byId.has(st.pin)) handleCopy(button, M.byId.get(st.pin));
 });
 
-/* ---------- exceptions: added and removed from the pinned panel ---------- */
+/* ---------- exceptions: added from the pinned panel and chain, removed there and from the list in the header ---------- */
 const motion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-let draft = null; // the open except form: { body, opener }
+let draft = null; // the open except form: { target, opener }
 
-/* A never-used verb clicked in the pinned chain: the panel shows its role, focused on its first never-used cell. */
-function showRole(index) {
-  const role = panel.querySelector(`.role[data-b="${index}"]`);
-  if (!role) return;
-  role.scrollIntoView({ block: 'start', behavior: motion() });
-  const cell = role.querySelector('button.cell');
-  if (cell) cell.focus({ preventScroll: true });
-  role.classList.remove('flash');
-  void role.offsetWidth;
-  role.classList.add('flash');
-}
-function openExcept(button) {
+/* opener is an except button of the panel, or a never-used verb of the pinned chain. The form opens under the panel's
+   head for all findings, in the role or the rule otherwise; a verb of the chain also flashes the rule it opens in. */
+function openExcept(opener) {
   const node = M && M.byId.get(st.pin);
-  if (!node) return;
+  if (!node || !node.subject) return;
   closeExcept(false);
-  const target = exceptTarget(button, node);
-  const slot = button.closest(button.dataset.except === 'binding' ? '.role' : '.rule').querySelector(':scope > .slot');
+  const target = exceptTarget(opener, node);
+  const slot = target.kind === 'subject' ? panel.querySelector(':scope > .slot')
+    : panel.querySelector(`.role[data-b="${target.b}"] ${target.kind === 'binding' ? '' : `.rule[data-r="${target.r}"] `}> .slot`);
+  if (!slot) return;
   slot.innerHTML = exceptForm(target, node, M);
-  draft = { body: target.body, opener: button };
-  button.setAttribute('aria-expanded', 'true');
-  slot.querySelector('input').focus({ preventScroll: true });
+  draft = { target, opener };
+  opener.setAttribute('aria-expanded', 'true');
+  slot.querySelector('input[name="reason"]').focus({ preventScroll: true });
   slot.scrollIntoView({ block: 'nearest', behavior: motion() });
+  if (!opener.closest('#chain')) return;
+  const section = slot.closest('.rule, .role');
+  section.classList.remove('flash');
+  void section.offsetWidth;
+  section.classList.add('flash');
 }
 function closeExcept(refocus) {
   const form = panel.querySelector('form.except');
@@ -512,11 +541,19 @@ panel.addEventListener('submit', async e => {
   if (!draft || form.classList.contains('busy')) return;
   // Enter in the reason field submits with the first choice, the shortest
   const duration = (e.submitter && e.submitter.value) || M.exceptionDurations[0].name, error = form.querySelector('.error');
+  const reason = form.elements.reason.value.trim(), target = draft.target;
+  // a verb of the chain may stand for several permissions: one exception each
+  const bodies = form.elements.scope && form.elements.scope.value === 'subject'
+    ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies;
   busy(form, true);
   try {
-    const created = await changeException('POST', { body: { ...draft.body, duration, reason: form.elements.reason.value.trim() } });
+    let first = null;
+    for (const body of bodies) {
+      const created = await changeException('POST', { body: { ...body, duration, reason } });
+      first = first || created;
+    }
     draft = null;
-    await afterChange(`[data-remove="${CSS.escape(created.id)}"]`);
+    await afterChange(`[data-remove="${CSS.escape(first.id)}"]`);
   } catch (err) {
     error.textContent = err.message || String(err);
     error.hidden = false;
@@ -540,16 +577,17 @@ async function removeException(button) {
 
 /* ---------- controls ---------- */
 $('#up').addEventListener('click', () => openNamespace(null));
-$('#sys').addEventListener('change', e => { st.hideSystem = e.target.checked; if (M) redraw(); });
+$('#sys').addEventListener('change', e => { st.hideSystem = e.target.checked; if (M) { drawCandidates(); redraw(); } });
 idleSel.addEventListener('change', async () => {
-  st.idle = idleSel.value;
+  idleHints(false);
+  st.idle = idleSel.value === 'all' ? '' : idleSel.value;
   writeHash();
   $('#idleBox').classList.add('busy');
   try {
     await load();
-    idleSel.title = '';
   } catch (err) {
-    st.idle = idleSel.value = rawIdle;
+    st.idle = rawIdle;
+    idleSel.value = rawIdle || 'all';
     writeHash();
     idleSel.title = `Could not load that view: ${err.message || err}`;
   } finally {
@@ -568,24 +606,26 @@ $('#theme').addEventListener('click', () => {
    most to remove first. Matches the switch hides are counted in a last row that shows them. */
 const MAX_RESULTS = 7;
 let options = [], selected = 0;
+const shownBySwitch = n => !(st.hideSystem && n.system);
 function applySearch() {
   if (!L) return;
   const term = st.query.trim();
-  const found = searchNodes(M.nodes, term), shown = found.filter(h => !(st.hideSystem && h.node.quiet)), hidden = found.length - shown.length;
+  const found = searchNodes(M.nodes, term), shown = found.filter(h => shownBySwitch(h.node));
   svg.classList.toggle('searching', !!term);
   const ids = new Set(shown.map(h => h.node.id)), namespaces = new Set(shown.map(h => h.node.ns));
   for (const [id, p] of L.pos) if (p.el) p.el.classList.toggle('match', ids.has(id));
   for (const bubble of mapEl.querySelectorAll('.bubble')) bubble.classList.toggle('match', namespaces.has(bubble.dataset.ns));
-  options = term ? shown.slice(0, MAX_RESULTS)
-    : rankCandidates(M.nodes).slice(0, MAX_RESULTS).map(node => ({ node, via: candidateText(node, M.unusedLabel) }));
-  if (hidden) options.push({ unhide: hidden });
+  const ranked = term ? [] : rankCandidates(M.nodes), listed = ranked.filter(shownBySwitch);
+  const hidden = term ? found.length - shown.length : ranked.length - listed.length;
+  options = term ? shown.slice(0, MAX_RESULTS) : listed.slice(0, MAX_RESULTS).map(node => ({ node, via: candidateText(node, M.unusedLabel) }));
+  if (hidden) options.push({ unhide: hidden, term: !!term });
   selected = clamp(selected, 0, Math.max(0, options.length - 1));
   const open = document.activeElement === search && (!!term || options.length > 0);
   results.hidden = !open;
   search.setAttribute('aria-expanded', String(open));
   const where = n => n.ns === CLUSTER ? n.kind : n.ns;
   const row = (o, i) => o.unhide
-    ? `<li role="option" id="r${i}" class="unhide" data-unhide aria-selected="${i === selected}">${plural(o.unhide, 'hidden match', 'hidden matches')}: show system identities</li>`
+    ? `<li role="option" id="r${i}" class="unhide" data-unhide aria-selected="${i === selected}">${o.term ? `${plural(o.unhide, 'hidden match', 'hidden matches')}: show system identities` : `${o.unhide} more in system identities`}</li>`
     : `<li role="option" id="r${i}" data-id="${esc(o.node.id)}" aria-selected="${i === selected}">${iconHtml(o.node.kind)}<span class="name" title="${esc(o.node.name)}">${esc(o.node.name)}</span>`
       + `<span class="meta">${esc(term ? where(o.node) + (o.via ? ' · ' + o.via : '') : o.via)}</span></li>`;
   results.innerHTML = (term ? '' : '<li class="head" role="presentation">Most to remove</li>') + (options.length ? options.map(row).join('')
@@ -595,7 +635,7 @@ function applySearch() {
 }
 function choose(o) {
   if (!o) return;
-  if (o.unhide) { st.hideSystem = false; $('#sys').checked = false; redraw(); return; }
+  if (o.unhide) { showSystem(); return; }
   flyTo(o.node.id);
 }
 function flyTo(id) {
@@ -617,35 +657,98 @@ results.addEventListener('pointerdown', e => {
   if (item) { e.preventDefault(); choose(options[+item.id.slice(1)]); }
 });
 
-/* The removal candidates, most to remove first, behind a button in the header. A pick flies to it and pins it. */
-const candsBtn = $('#candsBtn'), candList = $('#candList');
+/* ---------- the header's lists: removal candidates and exceptions, each behind a button ---------- */
+const popovers = [];
+/* A list that opens under its button, one at a time, kept inside the window; the arrow keys move between its buttons. */
+function popover(btn, box) {
+  const p = {
+    btn, box,
+    show(open, focus = false) {
+      if (open) for (const other of popovers) if (other !== p) other.show(false);
+      box.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        const at = btn.parentElement.getBoundingClientRect().left;
+        box.style.left = clamp(btn.getBoundingClientRect().right - box.offsetWidth, 16, innerWidth - box.offsetWidth - 16) - at + 'px';
+      }
+      if (open && focus) { const first = box.querySelector('button:not(:disabled)'); if (first) first.focus(); }
+    },
+  };
+  btn.addEventListener('click', e => p.show(box.hidden, e.detail === 0));
+  box.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = [...box.querySelectorAll('button:not(:disabled)')], at = items.indexOf(document.activeElement);
+    items[clamp(at + (e.key === 'ArrowDown' ? 1 : -1), 0, items.length - 1)].focus();
+  });
+  popovers.push(p);
+  return p;
+}
+addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidden && !p.btn.parentElement.contains(e.target)) p.show(false); });
+
+/* The removal candidates, most to remove first, as the switch leaves them; a last row counts those it hides and shows
+   them. A pick flies to it and pins it. */
+const candsBtn = $('#candsBtn'), candList = $('#candList'), cands = popover(candsBtn, candList);
 function drawCandidates() {
-  const ranked = rankCandidates(M.nodes), label = plural(ranked.length, 'removal candidate');
+  const all = rankCandidates(M.nodes), ranked = all.filter(shownBySwitch), hidden = all.length - ranked.length;
+  const label = plural(ranked.length, 'removal candidate');
   $('#candsN').textContent = ranked.length;
-  candsBtn.disabled = !ranked.length;
+  candsBtn.disabled = !all.length;
   candsBtn.setAttribute('aria-label', label);
   candsBtn.title = ranked.length ? `${label}: identities with permissions never used${M.within}` : `No removal candidates${M.within}`;
   candList.querySelector('ol').innerHTML = ranked.map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
-    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('');
-  if (!ranked.length) showCandidates(false);
+    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('')
+    + (hidden ? `<li class="unhide"><button type="button" data-unhide>${hidden} more in system identities</button></li>` : '');
+  if (!all.length) cands.show(false);
 }
-function showCandidates(open, focus = false) {
-  candList.hidden = !open;
-  candsBtn.setAttribute('aria-expanded', String(open));
-  if (open && focus) { const first = candList.querySelector('button'); if (first) first.focus(); }
-}
-candsBtn.addEventListener('click', e => showCandidates(candList.hidden, e.detail === 0));
 candList.addEventListener('click', e => {
   const item = e.target.closest('button[data-id]');
-  if (item) { showCandidates(false); pin(item.dataset.id, true); }
+  if (item) { cands.show(false); pin(item.dataset.id, true); }
+  else if (e.target.closest('[data-unhide]')) {
+    showSystem();
+    const first = candList.querySelector('button');
+    if (first) first.focus();
+  }
 });
-candList.addEventListener('keydown', e => {
-  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-  e.preventDefault();
-  const items = [...candList.querySelectorAll('button')], at = items.indexOf(document.activeElement);
-  items[clamp(at + (e.key === 'ArrowDown' ? 1 : -1), 0, items.length - 1)].focus();
+
+/* Every exception in force, newest first: whose, what it covers, why, who set it, when, and until when. A pick flies to
+   the identity and pins it; Remove takes the exception away. */
+const excBtn = $('#excBtn'), excList = $('#excList'), excs = popover(excBtn, excList);
+const nodeOfSubject = s => { const k = subjectKey(s); return M.nodes.find(n => n.skey === k) || null; };
+function drawExceptions() {
+  const list = [...M.exceptions.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  $('#excN').textContent = list.length;
+  excBtn.setAttribute('aria-label', plural(list.length, 'exception'));
+  excList.querySelector('ol').innerHTML = list.length ? list.map(e => {
+    const n = nodeOfSubject(e.subject), s = e.subject, identity = `${s.kind} ${s.namespace ? s.namespace + '/' : ''}${s.name}`;
+    const what = e.scope.kind === 'subject' ? 'All findings, in every binding'
+      : (e.scope.kind === 'binding' ? 'Everything never used in' : e.scope.kind === 'rule' ? `Rule ${e.scope.ruleIndex} of` : scopeText(e.scope).replace(/, rule (\d+)$/, ', rule $1 of'))
+        + ` ${e.role.kind} ${e.role.name}`;
+    const when = [e.reason && `“${e.reason}”`, `by ${e.createdBy || 'unknown'}`, `created ${dateText(e.createdAt)}`, e.until ? `expires ${dateText(e.until)}` : 'never expires'];
+    return `<li><button type="button" class="go"${n ? ` data-id="${esc(n.id)}"` : ' disabled'} title="${esc(grantText(e))}">${iconHtml(n ? n.kind : s.kind)}<span>`
+      + `<b>${esc(n ? n.name : s.name)} <i>${esc(identity)}</i></b><small>${esc(what)}</small><small class="when">${esc(when.filter(Boolean).join(' · '))}</small></span></button>`
+      + (M.readOnly ? '' : `<button class="mini" type="button" data-drop="${esc(e.id)}" aria-label="${esc(`Remove the exception for ${s.name}: ${what}`)}">Remove</button>`)
+      + `<p class="error" role="alert" hidden></p></li>`;
+  }).join('') : `<li class="none">No exceptions in force. Except a never-used permission from the panel of a pinned identity.</li>`;
+}
+excList.addEventListener('click', async e => {
+  const go = e.target.closest('button[data-id]'), drop = e.target.closest('button[data-drop]');
+  if (go) { excs.show(false); pin(go.dataset.id, true); return; }
+  if (!drop) return;
+  const item = drop.closest('li'), next = item.nextElementSibling || item.previousElementSibling;
+  const nextId = next && next.querySelector('[data-drop]') ? next.querySelector('[data-drop]').dataset.drop : '';
+  busy(item, true);
+  try {
+    await changeException('DELETE', { id: drop.dataset.drop });
+    await load(true);
+    (excList.querySelector(`[data-drop="${CSS.escape(nextId)}"]`) || excBtn).focus();
+  } catch (err) {
+    busy(item, false);
+    const error = item.querySelector('.error');
+    error.textContent = err.message || String(err);
+    error.hidden = false;
+  }
 });
-addEventListener('pointerdown', e => { if (!candList.hidden && !e.target.closest('.cands')) showCandidates(false); });
 
 addEventListener('keydown', e => {
   const active = document.activeElement;
@@ -654,7 +757,8 @@ addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); closeExcept(true); }
     return;
   }
-  if (e.key === 'Escape' && !candList.hidden) { showCandidates(false); candsBtn.focus(); return; }
+  const open = popovers.find(p => !p.box.hidden);
+  if (e.key === 'Escape' && open) { open.show(false); open.btn.focus(); return; }
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
   else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); }
   else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
@@ -662,7 +766,10 @@ addEventListener('keydown', e => {
     const next = nextItem(active, e.key);
     if (next) next.focus({ preventScroll: true });
   }
-  else if ((e.key === 'Enter' || e.key === ' ') && active && active.closest('#map')) { e.preventDefault(); active.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+  else if ((e.key === 'Enter' || e.key === ' ') && active && (active.closest('#map') || active.matches('#chain [data-refs]'))) {
+    e.preventDefault();
+    active.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  }
   else if (active !== search && !e.metaKey && !e.ctrlKey && !e.altKey && ['+', '=', '-', '_', '0'].includes(e.key)) {
     e.preventDefault();
     if (e.key === '0') fitCamera(); else zoomBy(e.key === '+' || e.key === '=' ? STEP : 1 / STEP);
@@ -699,9 +806,9 @@ async function refresh() {
     // an open except form is not swept away by a newer view
     if (!raw || (!document.hidden && !panel.querySelector('form.except'))) await load();
   } catch (err) {
-    // a threshold from an old link that the server does not offer
+    // a threshold from an old link that the server does not offer: the default, then the whole window
     if (err.status === 400 && st.idle && !raw) {
-      st.idle = '';
+      st.idle = st.idle === DEFAULT_IDLE ? '' : DEFAULT_IDLE;
       writeHash();
       return refresh();
     }

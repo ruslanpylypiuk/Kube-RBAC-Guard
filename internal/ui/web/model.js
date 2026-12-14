@@ -1,8 +1,9 @@
 /* The view from GET /api/v1/view, joined into map nodes: one per workload, one per identity that no workload runs as. */
 
 export const CLUSTER = '*';
-// Workloads and identities here count as system, like the report's control-plane subjects.
-const SYSTEM_NS = 'kube-system';
+// Workloads and identities here count as system, like the report's control-plane subjects and the users and groups
+// named with the prefix Kubernetes keeps for itself, such as system:authenticated.
+const SYSTEM_NS = 'kube-system', SYSTEM_PREFIX = 'system:';
 
 export const subjectKey = s => s.kind === 'ServiceAccount' ? `sa:${s.namespace}/${s.name}` : `${s.kind.toLowerCase()}:${s.name}`;
 export const bindingKey = b => `${b.kind}/${b.namespace || ''}/${b.name}`;
@@ -15,6 +16,26 @@ export const bindingsOf = subject => (subject && subject.bindings) || [];
 
 // What the collector saw; with an idle threshold the report's window starts at the threshold instead.
 export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, end: w.end });
+
+/* "45m", "1h 30m", "3 days": how long a window is. */
+export function span(window) {
+  const mins = Math.round((new Date(window.end) - new Date(window.start)) / 60000);
+  if (!(mins > 0)) return 'no time';
+  if (mins < 60) return `${mins}m`;
+  if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  return `${Math.round(mins / 1440)} days`;
+}
+
+/* A length in words, for a threshold: { label: '1 week', last: 'the last week' }. */
+export function lengthText(ms) {
+  const days = ms / 864e5;
+  for (const [n, unit] of [[30, 'month'], [7, 'week'], [1, 'day']]) {
+    const k = days / n;
+    if (Number.isInteger(k) && k > 0) return { label: `${k} ${unit}${k === 1 ? '' : 's'}`, last: k === 1 ? `the last ${unit}` : `the last ${k} ${unit}s` };
+  }
+  const h = Math.round(ms / 36e5);
+  return { label: `${h} hour${h === 1 ? '' : 's'}`, last: h === 1 ? 'the last hour' : `the last ${h} hours` };
+}
 
 /* Kubernetes maintains a role or binding that carries rbac.authorization.kubernetes.io/autoupdate=true: the API server
    restores it on restart, so edits to it are reverted. When it maintains both the binding and its role, nothing the operator
@@ -99,18 +120,21 @@ export function search(nodes, query) {
   return hits.sort((a, b) => a.rank - b.rank || (b.node.type === 'workload') - (a.node.type === 'workload') || a.node.name.localeCompare(b.node.name));
 }
 
-/* "until 21 Dec", or with the year when it is not this one; "with no end date" for an exception that never lapses. */
-export function untilText(e) {
-  if (!e.until) return 'with no end date';
-  const d = new Date(e.until), opts = { day: 'numeric', month: 'short' };
+/* "21 Dec", or with the year when it is not this one. */
+export function dateText(iso) {
+  const d = new Date(iso), opts = { day: 'numeric', month: 'short' };
   if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
-  return 'until ' + d.toLocaleDateString('en-GB', opts);
+  return d.toLocaleDateString('en-GB', opts);
 }
+/* "until 21 Dec"; "with no end date" for an exception that never lapses. */
+export const untilText = e => e.until ? 'until ' + dateText(e.until) : 'with no end date';
 /* "Excepted until 21 Dec by ruslan: monthly backup" */
 export const exceptedTip = e => e ? `Excepted ${untilText(e)}${e.createdBy ? ' by ' + e.createdBy : ''}${e.reason ? ': ' + e.reason : ''}` : 'Excepted';
 
-/* What an exception covers, in words: "get secrets, rule 1", "rule 2" or "everything this binding grants". */
+/* What an exception covers, in words: "get secrets, rule 1", "rule 2", "everything this binding grants" or
+   "all findings". */
 export function scopeText(scope) {
+  if (scope.kind === 'subject') return 'all findings';
   if (scope.kind === 'binding') return 'everything this binding grants';
   if (scope.kind === 'rule') return `rule ${scope.ruleIndex}`;
   const what = scope.nonResourceURL || scope.resource + (scope.apiGroup ? '.' + scope.apiGroup : '');
@@ -125,7 +149,8 @@ export function isEmpty(view) {
   return !(w.eventsSeen || w.eventsCounted);
 }
 
-/* idle is the threshold the view was fetched with; it applies only when the server moved the window for it. */
+/* idle is the threshold the view was fetched with. It applies only when the server moved the window for it: a threshold
+   as long as the window or longer covers the whole of it, and the labels say how long that was instead. */
 export function buildModel(view, idle) {
   const report = view.report;
   const subjects = report.subjects || [];
@@ -145,9 +170,6 @@ export function buildModel(view, idle) {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
     node.stats = countPerms(node.subject);
     node.actions = countActions(node.subject);
-    // what "Hide system identities" hides: a system identity with nothing to remove, every never-used permission
-    // of it managed by Kubernetes or excepted, or none at all
-    node.quiet = node.system && !node.stats.unused;
     // the bindings to delete or leave, those Kubernetes maintains along with their role aside: it restores them
     const mine = removable.get(node.skey);
     node.removals = bindingsOf(node.subject).flatMap(b => {
@@ -174,7 +196,7 @@ export function buildModel(view, idle) {
     const isSA = kind === 'ServiceAccount';
     add({
       type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [],
-      subject: s, skey, system: !!s.system || (isSA && namespace === SYSTEM_NS),
+      subject: s, skey, system: !!s.system || (isSA ? namespace === SYSTEM_NS : name.startsWith(SYSTEM_PREFIX)),
     }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
   }
 
@@ -185,12 +207,15 @@ export function buildModel(view, idle) {
     if (!shares.has(k)) shares.set(k, new Set());
     shares.get(k).add(n.id);
   }
-  idle = report.window && report.window.observedFrom ? idle : '';
-  const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000 }));
+  const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000, ...lengthText(p.seconds * 1000) }));
+  const idlePresets = seconds(view.idlePresets), preset = idlePresets.find(p => p.name === idle) || null;
+  const applied = !!(preset && report.window && report.window.observedFrom), observed = span(observedWindow(report.window));
+  const within = applied ? ` in ${preset.last}` : preset ? ` in the ${observed} observed` : '';
   return {
-    report, nodes, byId, shares, quiet: nodes.filter(n => n.quiet).length,
-    idlePresets: seconds(view.idlePresets), exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
+    report, nodes, byId, shares, systemCount: nodes.filter(n => n.system).length,
+    idlePresets, exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
-    idle, unusedLabel: idle ? `not used in ${idle}` : 'never used', within: idle ? ` in the last ${idle}` : '',
+    // preset: the threshold asked for; idle: its name when it applies
+    preset, idle: applied ? idle : '', observed, within, unusedLabel: preset ? 'not used' + within : 'never used',
   };
 }

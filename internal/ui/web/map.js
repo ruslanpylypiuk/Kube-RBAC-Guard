@@ -52,15 +52,26 @@ function regionMarkup(b) {
     + b.items.map(it => nodeMarkup(it, b.x, b.y)).join('') + `</g>`;
 }
 
+/* The map and the dot grid behind it follow the camera: the grid's dots keep their size, their pitch scales with the
+   zoom (GRID px at fit), and they stay put on the map as it moves. The grid is the SVG's CSS background, which
+   transitions with the map's transform (app.css). */
+const GRID = 14;
 export function setCamera(mapEl, L) {
-  mapEl.style.transform = `translate(${f1(L.tx + L.shift.x)}px, ${f1(L.ty + L.shift.y)}px) scale(${L.s.toFixed(4)})`;
+  const x = L.tx + L.shift.x, y = L.ty + L.shift.y, pitch = GRID * (L.fit ? L.s / L.fit.s : 1);
+  mapEl.style.transform = `translate(${f1(x)}px, ${f1(y)}px) scale(${L.s.toFixed(4)})`;
+  const bg = mapEl.ownerSVGElement.style;
+  bg.backgroundSize = `${pitch.toFixed(3)}px ${pitch.toFixed(3)}px`;
+  bg.backgroundPosition = `${f1(x - pitch / 2)}px ${f1(y - pitch / 2)}px`;
 }
 
 export function drawMap(mapEl, L) {
+  const svg = mapEl.ownerSVGElement;
   mapEl.classList.add('snap');
+  svg.classList.add('snap');
   mapEl.innerHTML = L.bubbles ? L.bubbles.map(bubbleMarkup).join('') : L.blocks.map(regionMarkup).join('');
   setCamera(mapEl, L);
   mapEl.getBoundingClientRect(); // flush, so a fresh layout does not animate in from the old camera
   mapEl.classList.remove('snap');
+  svg.classList.remove('snap');
   for (const el of mapEl.querySelectorAll('.node')) L.pos.get(el.dataset.id).el = el;
 }

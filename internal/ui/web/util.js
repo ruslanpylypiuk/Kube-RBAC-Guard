@@ -32,14 +32,6 @@ export function fit(text, font, max) {
   return s + '…';
 }
 
-export function span(window) {
-  const mins = Math.round((new Date(window.end) - new Date(window.start)) / 60000);
-  if (!(mins > 0)) return 'no time';
-  if (mins < 60) return `${mins}m`;
-  if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
-  return `${Math.round(mins / 1440)} days`;
-}
-
 /* Kubernetes community icons: one sprite, icons/k8s.svg, put into the page before the first render
    so that <use href="#k-deploy"> resolves without a request per icon. */
 const ICON = {

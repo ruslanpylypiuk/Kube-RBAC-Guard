@@ -6,9 +6,10 @@
 }
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #07090c;
-  --region: #0d1117;
-  --region-line: #171d27;
+  --bg: #0f0f11;
+  --dot: #222226;
+  --region: #131418;
+  --region-line: #1f2128;
   --surface: #11161d;
   --raised: #181e28;
   --well: #090c10;
@@ -33,6 +34,7 @@
   --managed-fill: rgb(162 173 187 / .14);
   --excepted: #96a0ae;
   --excepted-ink: #b9c1cc;
+  --on-unused: #1a1300;
   --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 18px 48px -10px rgb(0 0 0 / .75);
   --glow: none;
   --card-shadow: drop-shadow(0 14px 22px rgb(0 0 0 / .5));
@@ -40,6 +42,7 @@
 [data-theme="light"] {
   color-scheme: light;
   --bg: #f4f6f9;
+  --dot: #d6dbe3;
   --region: #e9edf2;
   --region-line: #dfe4eb;
   --surface: #ffffff;
@@ -66,6 +69,7 @@
   --managed-fill: rgb(79 91 107 / .12);
   --excepted: #5d6979;
   --excepted-ink: #3d4755;
+  --on-unused: #ffffff;
   --shadow: 0 1px 2px rgb(18 24 33 / .08), 0 14px 36px -10px rgb(18 24 33 / .22);
   --glow: none;
   --card-shadow: drop-shadow(0 10px 18px rgb(18 24 33 / .14));
@@ -85,7 +89,7 @@ body {
 button, input { font: inherit; color: inherit; }
 svg.k { display: inline-block; flex: none; vertical-align: -3px; width: 16px; height: 16px; }
 svg.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-body.blank .search, body.blank .switch, body.blank .idle, body.blank .cands { visibility: hidden; }
+body.blank .search, body.blank .switch, body.blank .idle, body.blank .cands, body.blank .excs { visibility: hidden; }
 
 /* ---------- the bars above and below the map: opaque, so the map moves under them ---------- */
 .bar {
@@ -115,7 +119,8 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 #notice .btn { flex: none; width: 26px; height: 26px; border-radius: 7px; border-color: transparent; background: none; color: var(--muted); }
 #notice .btn:hover { border-color: var(--line); color: var(--ink); }
 #notice .btn svg { width: 14px; height: 14px; }
-.brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; min-width: 0; }
+/* a grid, so the name never shrinks and the cluster gives way first: its track's minimum is 0 */
+.brand { display: grid; grid-template-columns: auto auto minmax(0, auto); align-items: center; gap: 10px; white-space: nowrap; }
 .brand img { width: 24px; height: 24px; }
 .brand strong { font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
 .brand span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
@@ -151,15 +156,19 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 #results .head, .popover-head { margin: 2px 0 2px; padding: 4px 9px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; cursor: default; }
 #results .unhide { color: var(--accent); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 3px; }
 
-/* the removal candidates: a button in the header opening a ranked list */
-.cands { position: relative; }
-#candsBtn { gap: 7px; }
+/* the removal candidates and the exceptions: buttons in the header opening a list */
+.cands, .excs { position: relative; }
+#candsBtn, #excBtn { gap: 7px; }
 #candsBtn b { color: var(--unused-ink); font-weight: 650; font-variant-numeric: tabular-nums; }
 #candsBtn:disabled { cursor: default; color: var(--muted); }
 #candsBtn:disabled b { color: var(--muted); }
-#candsBtn[aria-expanded="true"] { border-color: var(--faint); }
+#candsBtn[aria-expanded="true"], #excBtn[aria-expanded="true"] { border-color: var(--faint); }
+#excBtn b { font-weight: 650; font-variant-numeric: tabular-nums; }
+#excBtn .exc-label + b::before { content: "("; color: var(--muted); font-weight: 400; }
+#excBtn .exc-label + b::after { content: ")"; color: var(--muted); font-weight: 400; }
+#excBtn .exc-label { margin-right: -3px; }
 .popover {
-  position: absolute; top: 42px; right: 0; width: 380px; max-width: calc(100vw - 32px); max-height: min(70vh, 560px); overflow-y: auto;
+  position: absolute; top: 42px; left: 0; width: 380px; max-width: calc(100vw - 32px); max-height: min(70vh, 560px); overflow-y: auto;
   padding: 5px; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
   scrollbar-width: thin; scrollbar-color: var(--track) transparent;
 }
@@ -172,6 +181,23 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 .popover button > span { display: grid; min-width: 0; }
 .popover b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popover small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.popover .unhide button { color: var(--accent); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 3px; }
+.popover.wide { width: 470px; }
+#excList li { display: flex; flex-wrap: wrap; align-items: flex-start; }
+#excList .go { flex: 1; min-width: 0; align-items: flex-start; }
+#excList .go svg.k { margin-top: 2px; }
+#excList .go:disabled { cursor: default; }
+#excList .go:disabled:hover { background: none; }
+#excList b i { font-style: normal; font-weight: 400; color: var(--faint); font-size: 12px; margin-left: 4px; }
+#excList small { white-space: normal; overflow-wrap: anywhere; }
+#excList small.when { color: var(--faint); }
+.popover button.mini {
+  display: inline-flex; align-items: center; width: auto; flex: none; height: 26px; margin: 7px 6px 0 0; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+}
+.popover button.mini:hover, .popover button.mini:focus-visible { background: var(--surface); border-color: var(--accent); }
+#excList .none { padding: 10px 9px; color: var(--muted); font-size: 12.5px; text-wrap: pretty; }
+#excList .error { flex-basis: 100%; margin: 0 9px 6px 35px; color: var(--unused-ink); font-size: 12px; }
 
 .switch {
   display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 4px;
@@ -212,7 +238,14 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 
 /* ---------- stage ---------- */
 #stage { position: fixed; inset: 0; }
-#svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+/* the map sits on a dot grid that moves and scales with it: map.js sets its size and position from the camera, and
+   they transition with the map's transform */
+#svg {
+  width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  background-color: var(--bg); background-image: radial-gradient(circle, var(--dot) .6px, transparent .9px); background-size: 14px 14px;
+  transition: background-position .45s var(--ease), background-size .45s var(--ease);
+}
+#svg.snap, #svg.moving { transition: none; }
 #svg.dragging, #svg.dragging .node { cursor: grabbing; }
 #map, #chain { transform-origin: 0 0; transition: transform .45s var(--ease); }
 #map.snap, #chain.snap, #svg.moving #map, #svg.moving #chain { transition: none; }
@@ -343,10 +376,17 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 #chain .pill text.badge { fill: var(--muted); stroke: none; font: 500 10.5px var(--ui); }
 #chain .c.unobs text { fill: var(--unobs-ink); font-style: italic; }
 #chain .c.excepted text { fill: var(--excepted-ink); }
-/* a pinned chain: excepted verbs explain themselves, never-used ones lead to the panel */
-#chain.pinned .c.excepted, #chain.pinned .c[data-b] { pointer-events: auto; }
-#chain.pinned .c[data-b] { cursor: pointer; }
-#chain.pinned .c[data-b]:hover .hl { stroke: var(--unused); stroke-width: 1; }
+/* the column names over the rows, and the key to the marks when the verbs do not line up */
+#chain .colh { fill: var(--faint); font: 600 10px var(--ui); letter-spacing: .06em; }
+#chain .key { fill: var(--faint); font: 11px var(--ui); }
+/* a pinned chain: excepted verbs explain themselves; a never-used one, hovered or focused, offers to except it */
+#chain.pinned .c.excepted, #chain.pinned .c[data-refs] { pointer-events: auto; }
+#chain.pinned .c[data-refs] { cursor: pointer; outline: none; }
+#chain .c .ex { visibility: hidden; }
+#chain.pinned .c[data-refs]:hover .ex, #chain.pinned .c[data-refs]:focus .ex, #chain.pinned .c[data-refs][aria-expanded="true"] .ex { visibility: visible; }
+#chain.pinned .c[data-refs]:hover .hl, #chain.pinned .c[data-refs]:focus .hl, #chain.pinned .c[data-refs][aria-expanded="true"] .hl { stroke: var(--unused); stroke-width: 1.2; }
+#chain .c .ex rect { fill: var(--unused); }
+#chain .c.unused .ex text { fill: var(--on-unused); font: 600 11px var(--ui); }
 #chain .c.rest { fill: var(--muted); font: 12px var(--ui); }
 
 /* verdict marks: filled, hollow, dashed, so they read without colour */
@@ -446,6 +486,8 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 .grid-wrap { overflow-x: auto; scrollbar-width: thin; }
 table.grid { border-collapse: separate; border-spacing: 2px; margin: -2px; font: 12.5px var(--ui); font-variant-numeric: tabular-nums; }
 table.grid th { font-weight: 400; color: var(--muted); padding: 0 4px 2px; text-align: center; white-space: nowrap; }
+table.grid thead th { color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+table.grid thead th.corner { text-align: left; padding-left: 0; }
 table.grid th[scope="row"] { text-align: left; color: var(--ink); padding: 0 10px 0 0; max-width: 190px; overflow-wrap: anywhere; white-space: normal; }
 table.grid th[scope="row"] small { color: var(--faint); font-size: 10.5px; }
 table.grid td { min-width: 46px; height: 26px; text-align: center; border-radius: 4px; padding: 0 6px; }
@@ -461,7 +503,10 @@ button.cell {
   display: block; width: 100%; min-width: 46px; height: 26px; padding: 0 6px; border: 0; border-radius: 4px;
   background: none; color: inherit; font: inherit; cursor: pointer;
 }
-button.cell:hover, button.cell[aria-expanded="true"] { box-shadow: inset 0 0 0 1.5px var(--unused); }
+button.cell .ex { display: none; font-size: 11px; font-weight: 600; }
+button.cell:hover, button.cell:focus-visible, button.cell[aria-expanded="true"] { background: var(--unused); color: var(--on-unused); }
+button.cell:hover .z, button.cell:focus-visible .z, button.cell[aria-expanded="true"] .z { display: none; }
+button.cell:hover .ex, button.cell:focus-visible .ex, button.cell[aria-expanded="true"] .ex { display: inline; }
 button.cell:focus-visible { outline-offset: 1px; }
 .advice { margin: 12px 0 0; font-size: 12.5px; }
 .advice.has-copy { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -488,7 +533,10 @@ button.link:hover { text-decoration: underline; }
 .actions { margin: 10px 0 0; }
 .role > .actions { margin: 10px 14px 0; }
 .role > .slot { margin: 0 14px; }
-.role.flash { animation: flash 1.4s var(--ease); }
+.role.flash, .rule.flash { animation: flash 1.4s var(--ease); }
+.except-all { margin: 14px 0 0; }
+.except-all .btn { height: 30px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; gap: 7px; }
+.except-all .btn:hover { border-color: var(--excepted); }
 @keyframes flash { 0%, 35% { box-shadow: 0 0 0 2px var(--unused); } 100% { box-shadow: 0 0 0 2px transparent; } }
 
 /* ---------- exceptions: the form that adds one, and the list of those in force ---------- */
@@ -496,14 +544,26 @@ form.except { margin: 10px 0 0; padding: 12px; border: 1px solid var(--line); bo
 form.except.busy { cursor: progress; }
 .except-head { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .except-head b { font-weight: 650; }
-.except-head span { color: var(--muted); }
+.except-head span { display: block; color: var(--muted); }
 form.except .note { margin: 4px 0 10px; }
-form.except input {
+form.except .scopes { border: 0; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; min-width: 0; }
+form.except .scopes legend { padding: 0; margin: 0 0 6px; font-size: 12.5px; font-weight: 650; }
+form.except .scopes label {
+  display: flex; align-items: flex-start; gap: 9px; padding: 7px 10px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 8px; transition: border-color .15s;
+}
+form.except .scopes label:hover { border-color: var(--faint); }
+form.except .scopes label:has(input:checked) { border-color: var(--accent); background: var(--raised); }
+form.except .scopes input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
+form.except .scopes span { display: grid; min-width: 0; }
+form.except .scopes b { font-size: 12.5px; font-weight: 600; }
+form.except .scopes small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+form.except input[name="reason"] {
   width: 100%; height: 30px; padding: 0 10px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--well); caret-color: var(--accent);
 }
-form.except input::placeholder { color: var(--faint); }
-form.except input:focus { outline: none; border-color: var(--accent); }
+form.except input[name="reason"]::placeholder { color: var(--faint); }
+form.except input[name="reason"]:focus { outline: none; border-color: var(--accent); }
 .except-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .except-actions .btn { height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12px; }
 .except-actions .btn:disabled { cursor: progress; opacity: .6; }
@@ -518,9 +578,12 @@ form.except input:focus { outline: none; border-color: var(--accent); }
 .exceptions span, .exceptions small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .foot { margin: 28px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; max-width: 62ch; text-wrap: pretty; }
 
-@media (max-width: 1600px) { body.pinned #sysLabel, body.pinned .cands-label { display: none; } }
+@media (max-width: 1600px) {
+  body.pinned #sysLabel, body.pinned .cands-label, body.pinned .exc-label { display: none; }
+  body.pinned #excBtn b::before, body.pinned #excBtn b::after { content: none; }
+}
 @media (max-width: 1400px) { body.pinned .idle-label { display: none; } }
-@media (max-width: 1100px) { .cands-label { display: none; } }
+@media (max-width: 1100px) { .cands-label, .exc-label { display: none; } #excBtn b::before, #excBtn b::after { content: none; } }
 @media (max-width: 900px) { .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; } #sysLabel, .brand span, .idle-label { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

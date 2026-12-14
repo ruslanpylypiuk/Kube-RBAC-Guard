@@ -265,17 +265,54 @@ items:
 		}}
 }
 
-// "Hide system identities" hides only those with nothing to remove: a
-// system identity holding a removal candidate always shows.
-func TestModelHidesOnlyQuietSystemIdentities(t *testing.T) {
+// "Hide system identities" hides every system identity, kube-system's
+// workloads and accounts included, even one holding a removal candidate.
+func TestModelHidesAllSystemIdentities(t *testing.T) {
 	var got struct {
-		Quiet  int
-		Hidden []string
+		SystemCount int
+		Hidden      []string
 	}
-	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
-out({ quiet: m.quiet, hidden: m.nodes.filter(n => n.quiet).map(n => n.id) });`, &got)
-	if got.Quiet != 1 || strings.Join(got.Hidden, ",") != "kube-system/ctrl" {
-		t.Errorf("hidden %d %v, want only kube-system/ctrl", got.Quiet, got.Hidden)
+	// and the groups Kubernetes names for itself, but not a group of the operator's
+	runModel(t, candidatesView(t), `for (const name of ['system:authenticated', 'admins']) view.report.subjects.push({ subject: { kind: 'Group', name }, bindings: [] });
+const m = M.buildModel(view, '');
+out({ systemCount: m.systemCount, hidden: m.nodes.filter(n => n.system).map(n => n.id) });`, &got)
+	if want := "kube-system/ctrl,kube-system/helm,group/system:authenticated"; got.SystemCount != 3 || strings.Join(got.Hidden, ",") != want {
+		t.Errorf("hidden %d %v, want %s", got.SystemCount, got.Hidden, want)
+	}
+}
+
+// The labels say what an idle threshold did: "not used in the last week"
+// when it moved the window, and when the window is shorter, how long was
+// observed instead of a threshold that did not apply.
+func TestModelIdleLabels(t *testing.T) {
+	view := candidatesView(t)
+	view.IdlePresets = idleList
+	var got map[string]struct {
+		Idle, UnusedLabel, Within string
+	}
+	// the hour-long window: a week covers all of it; then as if the server had moved it
+	runModel(t, view, `const r = {};
+for (const idle of ['', '3d', '7d']) r['short ' + idle] = M.buildModel(view, idle);
+view.report.window.observedFrom = view.report.window.start;
+r['moved 7d'] = M.buildModel(view, '7d');
+r['moved 30d'] = M.buildModel(view, '30d');
+out(Object.fromEntries(Object.entries(r).map(([k, m]) => [k, { idle: m.idle, unusedLabel: m.unusedLabel, within: m.within }])));`, &got)
+	want := map[string][3]string{
+		"short ":    {"", "never used", ""},
+		"short 3d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
+		"short 7d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
+		"moved 7d":  {"7d", "not used in the last week", " in the last week"},
+		"moved 30d": {"30d", "not used in the last month", " in the last month"},
+	}
+	for k, w := range want {
+		if g := got[k]; g.Idle != w[0] || g.UnusedLabel != w[1] || g.Within != w[2] {
+			t.Errorf("%s: %+v, want %q", k, g, w)
+		}
+	}
+	var labels []string
+	runModel(t, view, `out(M.buildModel(view, '').idlePresets.map(p => p.label + ' / ' + p.last));`, &labels)
+	if want := []string{"3 days / the last 3 days", "1 week / the last week", "1 month / the last month"}; !slices.Equal(labels, want) {
+		t.Errorf("preset labels %q, want %q", labels, want)
 	}
 }
 
