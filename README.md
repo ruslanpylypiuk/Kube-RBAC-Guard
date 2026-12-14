@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="88" height="88" alt="KubeRBACGuard">
+<img src="assets/logo.svg" width="110" alt="KubeRBACGuard logo: a Kubernetes-style helm wheel on a shield">
 
 # KubeRBACGuard
 

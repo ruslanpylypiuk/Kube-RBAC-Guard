@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 140" width="128" height="140" role="img" aria-label="KubeRBACGuard logo: a helm wheel on a shield">
+  <defs>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#334155"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 4 L116 20 V66 C116 100 93 122 64 136 C35 122 12 100 12 66 V20 Z" fill="url(#shield)" stroke="#94a3b8" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M64 13 L107 26.5 V66 C107 95 88 113.5 64 126 C40 113.5 21 95 21 66 V26.5 Z" fill="none" stroke="#475569" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="64.00,31.00 89.80,43.42 96.17,71.34 78.32,93.73 49.68,93.73 31.83,71.34 38.20,43.42" fill="#326CE5" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
+  <g stroke="#fff" stroke-width="4" stroke-linecap="round" fill="none">
+    <circle cx="64" cy="64" r="16"/>
+    <line x1="64.00" y1="57.00" x2="64.00" y2="39.00"/><circle cx="64.00" cy="39.00" r="3.2" fill="#fff" stroke="none"/><line x1="69.47" y1="59.64" x2="83.55" y2="48.41"/><circle cx="83.55" cy="48.41" r="3.2" fill="#fff" stroke="none"/><line x1="70.82" y1="65.56" x2="88.37" y2="69.56"/><circle cx="88.37" cy="69.56" r="3.2" fill="#fff" stroke="none"/><line x1="67.04" y1="70.31" x2="74.85" y2="86.52"/><circle cx="74.85" cy="86.52" r="3.2" fill="#fff" stroke="none"/><line x1="60.96" y1="70.31" x2="53.15" y2="86.52"/><circle cx="53.15" cy="86.52" r="3.2" fill="#fff" stroke="none"/><line x1="57.18" y1="65.56" x2="39.63" y2="69.56"/><circle cx="39.63" cy="69.56" r="3.2" fill="#fff" stroke="none"/><line x1="58.53" y1="59.64" x2="44.45" y2="48.41"/><circle cx="44.45" cy="48.41" r="3.2" fill="#fff" stroke="none"/>
+  </g>
+  <circle cx="64" cy="64" r="5" fill="#fff"/>
+</svg>
