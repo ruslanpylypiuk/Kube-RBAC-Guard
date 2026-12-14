@@ -67,6 +67,18 @@
   </section>
   <footer id="foot" hidden>
     <div class="legend" id="legend"></div>
+    <div class="zoom" role="group" aria-label="Zoom: drag the map to move it, scroll or pinch to zoom">
+      <button id="zoomOut" class="btn icon" type="button" aria-label="Zoom out" title="Zoom out (−)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>
+      </button>
+      <output id="zoomLevel">100%</output>
+      <button id="zoomIn" class="btn icon" type="button" aria-label="Zoom in" title="Zoom in (+)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8M8 4v8"/></svg>
+      </button>
+      <button id="zoomFit" class="btn icon" type="button" aria-label="Fit the map to the window" title="Fit (0)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>
+      </button>
+    </div>
   </footer>
 </main>
 
