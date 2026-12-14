@@ -76,22 +76,35 @@ function ruleGrid(rule, model, managed, bi, ri) {
     cells.get(key).set(p.verb, { ...p, pi });
   });
   verbs.sort((a, b) => verbOrder(a) - verbOrder(b));
-  const shown = rows.slice(0, GRID_ROWS);
-  const body = shown.map(row => `<tr><th scope="row">${esc(row.name)}${manyGroups ? ` <small>${esc(row.group)}</small>` : ''}</th>` + verbs.map(verb => {
+  const tr = row => `<tr><th scope="row">${esc(row.name)}${manyGroups ? ` <small>${esc(row.group)}</small>` : ''}</th>` + verbs.map(verb => {
     const p = cells.get(row.key).get(verb);
     if (!p) return '<td></td>';
-    const cls = verdictClass(p.verdict, managed);
-    if (cls === 'excepted') return `<td class="excepted" title="${esc(exceptedTip(model.exceptions.get(p.exception)))}">${markHtml('excepted')}</td>`;
+    const cls = verdictClass(p.verdict, managed), what = `${p.verb} ${row.name}: `;
+    if (cls === 'excepted') return `<td class="excepted" title="${esc(exceptedTip(model.exceptions.get(p.exception)))}" aria-label="${esc(what + 'excepted')}">${markHtml('excepted')}</td>`;
     if (cls === 'unused' && offer) {
       return `<td class="unused"><button class="cell" type="button" data-except="permission" data-b="${bi}" data-r="${ri}" data-p="${p.pi}"`
         + ` title="${esc(sentence(unusedLabel))}. Except it…" aria-label="${esc(`${p.verb} ${row.name}: ${unusedLabel}. Except it`)}">0</button></td>`;
     }
     const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel)
       : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `Cannot be observed${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
-    return `<td class="${cls}" title="${esc(title)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? '0' : '?'}</td>`;
-  }).join('') + '</tr>').join('');
-  return `<div class="grid-wrap"><table class="grid"><thead><tr><td></td>${verbs.map(v => `<th scope="col">${esc(v)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`
-    + (rows.length > shown.length ? `<p class="note">+${plural(rows.length - shown.length, 'more resource')} in this rule</p>` : '');
+    const said = cls === 'used' ? `used, ${plural(p.count, 'request')}` : cls === 'unused' ? unusedLabel
+      : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : 'cannot be observed';
+    return `<td class="${cls}" title="${esc(title)}" aria-label="${esc(what + said)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? '0' : '?'}</td>`;
+  }).join('') + '</tr>';
+  // the rows past the first few wait in a hidden body, for a wildcard rule that lists every resource
+  const more = rows.length > GRID_ROWS ? `<tbody class="more" hidden>${rows.slice(GRID_ROWS).map(tr).join('')}</tbody>` : '';
+  return `<div class="grid-wrap"><table class="grid"><thead><tr><td></td>${verbs.map(v => `<th scope="col">${esc(v)}</th>`).join('')}</tr></thead>`
+    + `<tbody>${rows.slice(0, GRID_ROWS).map(tr).join('')}</tbody>${more}</table></div>`
+    + (more ? `<p class="note"><button class="link" type="button" data-grid-more="${rows.length}" aria-expanded="false">${showAll(rows.length)}</button></p>` : '');
+}
+export const showAll = n => `Show all ${n} resources`;
+
+/* A rule a wildcard grants gets a reason per verb or resource the audit log cannot see: a line, and the list on request. */
+const manyReasons = r => !!r.reason && r.reason.split('; ').length > 2;
+function reasonsHtml(reason) {
+  const parts = reason.split('; ');
+  return `<details class="reasons"><summary>Why parts of it cannot be observed: ${parts.length} reasons</summary>`
+    + `<ul>${parts.map(p => `<li>${esc(sentence(p))}.</li>`).join('')}</ul></details>`;
 }
 
 const sentence = s => s[0].toUpperCase() + s.slice(1);
@@ -112,7 +125,7 @@ function ruleSection(b, r, model, bi, ri) {
   h += `<div class="slot"></div>`;
   const sg = r.suggestion, shared = staysInRole(r);
   if (r.coveredBy && r.coveredBy.length) h += `<p class="advice"><b>Redundant.</b> Covered by ${r.coveredBy.map(c => `${esc(c.role.name)} rules[${c.ruleIndex}]`).join(', ')}.</p>`;
-  if (roleManaged(b)) return h + (r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + `</section>`;
+  if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason) : r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + `</section>`;
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
   else if (sg && sg.action === 'NarrowRule') {
     const head = elsewhere(b, r) ? `# Replace ${targetsText(sg)} with:` : `# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]`;
@@ -123,8 +136,9 @@ function ruleSection(b, r, model, bi, ri) {
   }
   else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> Its use never shows up in the audit log.</p>`;
   else if (r.verdict === 'Excepted') h += `<p class="advice"><b>Keep.</b> An exception says it is used rarely.</p>`;
-  const why = [...new Set([r.reason, r.note, sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
+  const why = [...new Set([manyReasons(r) ? '' : r.reason, r.note, sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
   if (why) h += `<p class="note" title="${esc(why.slice(0, 1200))}">${esc(why.length > 230 ? why.slice(0, 228) + '…' : why)}</p>`;
+  if (manyReasons(r)) h += reasonsHtml(r.reason);
   return h + `</section>`;
 }
 

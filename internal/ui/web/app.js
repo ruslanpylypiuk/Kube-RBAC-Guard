@@ -5,7 +5,7 @@ import { CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, rankCandidat
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy, exceptTarget, exceptForm } from './panel.js';
+import { drawPanel, handleCopy, exceptTarget, exceptForm, showAll } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
 // shorter than this, the audit window misses permissions used daily or weekly
@@ -406,7 +406,15 @@ chainEl.addEventListener('pointerout', e => {
 });
 
 panel.addEventListener('click', e => {
-  if (e.target.closest('.close')) return pin(null);
+  if (e.target.closest('.close')) return pin(null, true);
+  const more = e.target.closest('[data-grid-more]');
+  if (more) {
+    const rest = more.closest('.rule').querySelector('tbody.more');
+    rest.hidden = !rest.hidden;
+    more.setAttribute('aria-expanded', String(!rest.hidden));
+    more.textContent = rest.hidden ? showAll(more.dataset.gridMore) : 'Show fewer';
+    return;
+  }
   const except = e.target.closest('button[data-except]'), remove = e.target.closest('button[data-remove]');
   if (except) return openExcept(except);
   if (e.target.closest('[data-cancel]')) return closeExcept(true);
