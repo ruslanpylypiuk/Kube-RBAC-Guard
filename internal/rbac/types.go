@@ -1,0 +1,278 @@
+// Package rbac holds KubeRBACGuard's domain types and the pure RBAC logic
+// shared by collection and analysis: rule matching, grant expansion and
+// aggregated ClusterRole tracing.
+package rbac
+
+import (
+	"fmt"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+)
+
+type SubjectKind string
+
+const (
+	KindUser           SubjectKind = "User"
+	KindGroup          SubjectKind = "Group"
+	KindServiceAccount SubjectKind = "ServiceAccount"
+)
+
+const serviceAccountPrefix = "system:serviceaccount:"
+
+// Subject is either an observed requester (User or ServiceAccount) or a
+// binding subject (User, Group or ServiceAccount).
+type Subject struct {
+	Kind      SubjectKind `json:"kind"`
+	Name      string      `json:"name"`
+	Namespace string      `json:"namespace,omitempty"`
+}
+
+// Username is the name the API server authenticates the subject as. Groups have none.
+func (s Subject) Username() string {
+	switch s.Kind {
+	case KindServiceAccount:
+		return serviceAccountPrefix + s.Namespace + ":" + s.Name
+	case KindUser:
+		return s.Name
+	}
+	return ""
+}
+
+func (s Subject) String() string {
+	if s.Namespace != "" {
+		return string(s.Kind) + ":" + s.Namespace + "/" + s.Name
+	}
+	return string(s.Kind) + ":" + s.Name
+}
+
+// AccessKey is one distinct authorized request shape. Name is empty unless the
+// (apiGroup, resource) pair is named in some resourceNames rule.
+type AccessKey struct {
+	Cluster        string  `json:"cluster"`
+	Subject        Subject `json:"subject"`
+	Verb           string  `json:"verb"`
+	APIGroup       string  `json:"apiGroup"`
+	Resource       string  `json:"resource,omitempty"`
+	Subresource    string  `json:"subresource,omitempty"`
+	Namespace      string  `json:"namespace,omitempty"`
+	Name           string  `json:"name,omitempty"`
+	NonResourceURL string  `json:"nonResourceURL,omitempty"`
+}
+
+// Request is the authorizer's view of an access, as RuleAllows consumes it.
+func (k AccessKey) Request() Request {
+	if k.NonResourceURL != "" {
+		return Request{Verb: k.Verb, Path: k.NonResourceURL}
+	}
+	return Request{
+		Verb:            k.Verb,
+		APIGroup:        k.APIGroup,
+		Resource:        k.Resource,
+		Subresource:     k.Subresource,
+		Name:            k.Name,
+		ResourceRequest: true,
+	}
+}
+
+// CombinedResource is "resource" or "resource/subresource", the form RBAC rules use.
+func (k AccessKey) CombinedResource() string {
+	if k.Subresource == "" {
+		return k.Resource
+	}
+	return k.Resource + "/" + k.Subresource
+}
+
+type Usage struct {
+	AccessKey
+	Count     int64     `json:"count"`
+	FirstSeen time.Time `json:"firstSeen"`
+	LastSeen  time.Time `json:"lastSeen"`
+	Groups    []string  `json:"groups,omitempty"`
+}
+
+// Window describes what the collector observed for one cluster.
+type Window struct {
+	Cluster       string    `json:"cluster"`
+	Start         time.Time `json:"start,omitzero"`
+	End           time.Time `json:"end,omitzero"`
+	EventsSeen    int64     `json:"eventsSeen"`
+	EventsCounted int64     `json:"eventsCounted"`
+	EventsDenied  int64     `json:"eventsDenied"`
+	// EventsMalformed counts log lines that did not decode as an audit event.
+	EventsMalformed int64    `json:"eventsMalformed"`
+	Sources         []string `json:"sources,omitempty"`
+	// NamedResources are the rule patterns whose object names were recorded,
+	// and since when. A resourceNames rule is observable only if all of its
+	// patterns were recorded for the whole window.
+	NamedResources []NamedResource `json:"namedResources,omitempty"`
+	// Gaps describe stretches of the log the collector could not read.
+	Gaps []string `json:"gaps,omitempty"`
+}
+
+// NamedResource is an (apiGroup, resource) pattern taken verbatim from a rule
+// that lists resourceNames. A zero Since means names were recorded from the
+// start of the window.
+type NamedResource struct {
+	APIGroup string    `json:"apiGroup"`
+	Resource string    `json:"resource"`
+	Since    time.Time `json:"since,omitzero"`
+}
+
+// Cursor is an opaque per-source resume position plus the normalizer's
+// in-flight request IDs, saved in the same transaction as the counts.
+type Cursor struct {
+	Source   string   `json:"source"`
+	Position []byte   `json:"position,omitempty"`
+	Pending  []string `json:"pending,omitempty"`
+}
+
+// Snapshot is the RBAC state read from the API at one point in time.
+type Snapshot struct {
+	Roles               []rbacv1.Role
+	ClusterRoles        []rbacv1.ClusterRole
+	RoleBindings        []rbacv1.RoleBinding
+	ClusterRoleBindings []rbacv1.ClusterRoleBinding
+}
+
+type ObjectRef struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+}
+
+func (o ObjectRef) String() string {
+	if o.Namespace != "" {
+		return o.Kind + " " + o.Namespace + "/" + o.Name
+	}
+	return o.Kind + " " + o.Name
+}
+
+// RuleRef locates one rule inside a role.
+type RuleRef struct {
+	Role      ObjectRef `json:"role"`
+	RuleIndex int       `json:"ruleIndex"`
+}
+
+func (r RuleRef) String() string { return fmt.Sprintf("%s rule %d", r.Role, r.RuleIndex) }
+
+// Grant is one PolicyRule, reached through one binding, for one binding subject.
+type Grant struct {
+	Subject   Subject           `json:"subject"`
+	Binding   ObjectRef         `json:"binding"`
+	Role      ObjectRef         `json:"role"`
+	RuleIndex int               `json:"ruleIndex"`
+	Rule      rbacv1.PolicyRule `json:"rule"`
+	// AggregatedFrom lists the non-aggregated child rules this rule of an
+	// aggregated ClusterRole was copied from. Edits must go there.
+	AggregatedFrom []RuleRef `json:"aggregatedFrom,omitempty"`
+}
+
+func (g Grant) RuleRef() RuleRef { return RuleRef{Role: g.Role, RuleIndex: g.RuleIndex} }
+
+// Verdict is a closed enum. The zero value is invalid and refuses to marshal.
+type Verdict uint8
+
+const (
+	verdictInvalid Verdict = iota
+	Used
+	Unused
+	Unobservable
+	Redundant
+)
+
+var verdictNames = [...]string{"", "Used", "Unused", "Unobservable", "Redundant"}
+
+func (v Verdict) String() string {
+	if int(v) < len(verdictNames) {
+		return verdictNames[v]
+	}
+	return ""
+}
+
+func (v Verdict) MarshalText() ([]byte, error) {
+	if v == verdictInvalid || int(v) >= len(verdictNames) {
+		return nil, fmt.Errorf("invalid verdict %d", v)
+	}
+	return []byte(verdictNames[v]), nil
+}
+
+func (v *Verdict) UnmarshalText(b []byte) error {
+	for i, n := range verdictNames {
+		if i > 0 && n == string(b) {
+			*v = Verdict(i)
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown verdict %q", b)
+}
+
+// Action is a closed enum of role edits a suggestion can propose.
+type Action uint8
+
+const (
+	actionInvalid Action = iota
+	RemoveRule
+	NarrowRule
+)
+
+var actionNames = [...]string{"", "RemoveRule", "NarrowRule"}
+
+func (a Action) String() string {
+	if int(a) < len(actionNames) {
+		return actionNames[a]
+	}
+	return ""
+}
+
+func (a Action) MarshalText() ([]byte, error) {
+	if a == actionInvalid || int(a) >= len(actionNames) {
+		return nil, fmt.Errorf("invalid action %d", a)
+	}
+	return []byte(actionNames[a]), nil
+}
+
+func (a *Action) UnmarshalText(b []byte) error {
+	for i, n := range actionNames {
+		if i > 0 && n == string(b) {
+			*a = Action(i)
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown action %q", b)
+}
+
+// Suggestion is a role edit computed from the usage of every grant that
+// reaches the edited rule, so applying it cannot break another subject.
+type Suggestion struct {
+	Action  Action              `json:"action"`
+	Targets []RuleRef           `json:"targets"`
+	Rules   []rbacv1.PolicyRule `json:"rules,omitempty"`
+	Note    string              `json:"note,omitempty"`
+}
+
+// Permission is one (verb, apiGroup, resource) or (verb, nonResourceURL)
+// tuple of a rule's cross product, with its own verdict.
+type Permission struct {
+	Verb           string  `json:"verb"`
+	APIGroup       string  `json:"apiGroup"`
+	Resource       string  `json:"resource,omitempty"`
+	NonResourceURL string  `json:"nonResourceURL,omitempty"`
+	Verdict        Verdict `json:"verdict"`
+	Count          int64   `json:"count"`
+	Reason         string  `json:"reason,omitempty"`
+}
+
+type Finding struct {
+	Grant         Grant        `json:"grant"`
+	Verdict       Verdict      `json:"verdict"`
+	MatchedCount  int64        `json:"matchedCount"`
+	ObservedVerbs []string     `json:"observedVerbs,omitempty"`
+	Permissions   []Permission `json:"permissions"`
+	// Reason explains an Unobservable verdict.
+	Reason string `json:"reason,omitempty"`
+	// CoveredBy names the grants that also allowed every request of a Redundant grant.
+	CoveredBy  []RuleRef   `json:"coveredBy,omitempty"`
+	Note       string      `json:"note,omitempty"`
+	Suggestion *Suggestion `json:"suggestion,omitempty"`
+}
