@@ -120,7 +120,7 @@ k3s's network policy controller (kube-router) always admits traffic whose source
 
 ## Web UI
 
-`kuberbacguard serve` shows which permissions each subject used, read-only, as a page and as `GET /api/v1/view`. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It opens the collector's database read-only and never writes it; it has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
+`kuberbacguard serve` shows which permissions each subject used, as a page and as `GET /api/v1/view`. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It reads the collector's database read-only, and its one write is an [exception](#exceptions) into the same database; it never writes the cluster. It has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
 
 The page's "Unused if idle for" control, or `GET /api/v1/view?idle=1h|6h|24h|7d|30d`, counts a permission as used only if it was last used within that long before the end of the audit window, so a permission used last week but not since reads as unused with `24h`. The verdicts, narrowed rules and removable bindings all follow the threshold; any other value answers 400. "Hide system identities" hides control-plane subjects and everything in `kube-system`.
 
@@ -133,9 +133,23 @@ The page's "Unused if idle for" control, or `GET /api/v1/view?idle=1h|6h|24h|7d|
 
 Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `list` on pods, ReplicaSets and Jobs, to resolve pods to their Deployment, DaemonSet, StatefulSet, Job or CronJob. It never gets `get`, `watch` or a write verb: the code only lists.
 
-The UI runs as user 65532. To share the SQLite database with the collector, which runs as root in file mode, the pod runs both with primary group 65532 and `fsGroup: 65532`, and the collector creates the database with mode `0660`, so the UI can take its read locks in the `-shm` file.
+The UI runs as user 65532. To share the SQLite database with the collector, which runs as root in file mode, the pod runs both with primary group 65532 and `fsGroup: 65532`, and the collector creates the database with mode `0660`, so the UI can take its read locks in the `-shm` file and write exceptions. Keep the `data` volume writable for the `ui` container, as the chart mounts it, even with `ui.readOnly`.
 
-Every response carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-KRG-Auth` with the auth mode; `/api/*` and `/auth/*` also carry `Cache-Control: no-store`.
+Every response carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-KRG-Auth` with the auth mode and `X-KRG-Read-Only`; `/api/*` and `/auth/*` also carry `Cache-Control: no-store`.
+
+### Exceptions
+
+A permission used less often than the window, such as by a monthly backup, reads as never used. Click its amber cell in the panel and choose "1 week", "1 month" or "Never warn", with an optional reason: it reads Excepted, grey with a clock, instead of being proposed for removal, for everyone who opens the page and in `report`, until it lapses. A rule or a role can be excepted the same way, and the panel lists a subject's exceptions with Remove. A permission that was used, or cannot be observed, is never excepted. Roles Kubernetes manages offer no action.
+
+```
+GET    /api/v1/exceptions        the active ones
+POST   /api/v1/exceptions        {"subject": {...}, "binding": {...}, "role": {...},
+                                  "scope": {"kind": "permission", "ruleIndex": 1, "verb": "get", "apiGroup": "", "resource": "secrets"},
+                                  "duration": "7d" | "30d" | "never", "reason": "monthly backup"}
+DELETE /api/v1/exceptions/{id}
+```
+
+Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
 
 ### Port-forward (auth none)
 

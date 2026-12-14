@@ -195,7 +195,7 @@ Out of scope for phase 2: high availability for webhook mode (needs `store.Postg
 
 ## Phase 2b: web UI
 
-Goal: an operator opens a page and sees every Role and ClusterRole in the cluster, which of its permissions were used in the window and which were not, and drills from the cluster down to a single binding and rule. Read-only. Sign-in with the common schemes. Collection is never affected by the UI.
+Goal: an operator opens a page and sees every Role and ClusterRole in the cluster, which of its permissions were used in the window and which were not, and drills from the cluster down to a single binding and rule. Read-only toward the cluster: the UI's one write is an [exception](#exceptions-keeping-a-rarely-used-permission), kept in the tool's own database. Sign-in with the common schemes. Collection is never affected by the UI.
 
 ### Interaction: calm map, detail on focus
 
@@ -245,7 +245,7 @@ The client joins workloads to report subjects by `system:serviceaccount:<namespa
 - RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). Each idle preset's view (and the whole window's) is computed when first asked for, behind one in-flight computation per preset, and cached as gzipped JSON bytes; requests serve the bytes. All cached views go stale together at each refresh, so at most six are held.
 - Routes on `--listen`: `GET /` (embedded UI), `GET /api/v1/view`, `/auth/*`. `GET /healthz` on a separate `--health-listen` address, so kubelet probes work when the UI listens on loopback.
 - Front end embedded with `go:embed`, vanilla ES modules and CSS, no build step and no CDN (air-gapped clusters, strict CSP).
-- Chart: a second container in the collector's pod, `ui.enabled: false` by default. It shares the PVC and ServiceAccount (read-only RBAC is enough). It has a liveness probe and no readiness probe, discovers the OIDC issuer lazily, and has its own `ui.resources` and `GOMEMLIMIT`, so an unready or OOM-killed UI never takes the pod out of the webhook Service. It runs as non-root even in file mode: the pod sets `fsGroup`, and the collector creates the database group-writable (umask `0007`), so the UI can write the `-shm` file. A `ui` Service and `networkPolicy.uiFrom` admit the Ingress controller.
+- Chart: a second container in the collector's pod, `ui.enabled: false` by default. It shares the PVC and ServiceAccount (read-only RBAC is enough). It has a liveness probe and no readiness probe, discovers the OIDC issuer lazily, and has its own `ui.resources` and `GOMEMLIMIT`, so an unready or OOM-killed UI never takes the pod out of the webhook Service. It runs as non-root even in file mode: the pod sets `fsGroup`, and the collector creates the database group-writable (umask `0007`), so the UI can write the `-shm` file and the `exceptions` table. A `ui` Service and `networkPolicy.uiFrom` admit the Ingress controller.
 
 ### Authentication: `--auth`
 
@@ -260,7 +260,52 @@ Sessions (oidc): an AES-GCM sealed cookie with subject, email and expiry only (t
 
 Headers on every response: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/api/*` and `/auth/*`. Every signed-in user sees everything: the page is a map of who can do what, so the allow lists decide who may see it.
 
-Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the read-only ClusterRole does not have), per-viewer filtering, report downloads (the CLI writes them), and any write (applying a suggested rule).
+Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the read-only ClusterRole does not have), per-viewer filtering, report downloads (the CLI writes them), and any write to the cluster (applying a suggested rule).
+
+### Exceptions: keeping a rarely used permission
+
+The operator asked to except a never-used permission for 1 week, 1 month or for good, so that a monthly backup's `get secrets` stops reading as a removal candidate. This is the UI's first write. It writes the tool's own database only, never the cluster.
+
+```
+Exception   id          random text (crypto/rand), portable to another store
+            cluster
+            subject     {kind, namespace, name}
+            binding     {kind, namespace, name}   a grant is subject + binding + role + rule,
+            role        {kind, namespace, name}   so the exception names the binding too
+            scope       {kind: binding}                                         every rule through this binding
+                        {kind: rule, ruleIndex}                                 one rule
+                        {kind: permission, ruleIndex, verb, apiGroup, resource} one permission
+                        {kind: permission, ruleIndex, verb, nonResourceURL}
+                        closed: unexported fields and constructors; the JSON refuses unknown fields
+                        and impossible combinations (resource and URL, neither, an apiGroup with a URL)
+            until       absent: never lapses
+            reason      optional, at most 200 characters, no control characters
+            createdBy   the signed-in user: "local" with auth none, the basic user, the OIDC email
+                        (or subject), the proxy header
+            createdAt
+```
+
+Semantics:
+
+- A permission that reads Unused and is covered by an active exception reads Excepted, a new value of the closed `Verdict` enum. Used and Unobservable are never excepted, and matching, request counts and Redundant do not change. A grant reads Used, then Unobservable, then Excepted, then Unused, so an Unused grant still means the whole grant can go.
+- The narrowed rule keeps excepted permissions. A binding whose only never-used grants are excepted is not removable. A rule excepted through one binding of a role it shares with other bindings stays in the role, and those bindings are told to drop the subject instead.
+- Expired rows are ignored when read, never deleted. Excepting the same target and scope again replaces the earlier exception.
+- `report` honours exceptions: "Excepted until 2026-12-21 by alice (monthly backup)" in the rule details, an Exceptions table, "N excepted" in the summary, and `summary.excepted` and `exceptions` in JSON. `report --ignore-exceptions` sets them aside.
+
+Storage: an `exceptions` table in the same SQLite database, created by the collector's schema (`store.Open`). `serve` reads it in the read-only transaction that reads usage and treats a missing table as empty. Writes go through a separate one-connection writer (`busy_timeout` 10s) that never creates schema: until the collector has added the table, writes answer `503`.
+
+```
+GET    /api/v1/exceptions          {"exceptions": [...]}, the active ones
+POST   /api/v1/exceptions          {subject, binding, role, scope, duration: 7d|30d|never, reason}
+                                   201 with the exception
+DELETE /api/v1/exceptions/{id}     204, or 404
+```
+
+Writes need a signed-in user (`401`), an `Origin` equal to the request's host, a missing one refused (`403`), `Content-Type: application/json` (`415`), a body under 8 KiB (`413`) with no unknown fields and a valid target, duration and reason (`400`). With `--read-only` (chart `ui.readOnly`, default false) writes answer `405` with `Allow: GET`. Every response carries `X-KRG-Read-Only`, so the page hides its actions. A write makes every cached view stale at once through a generation counter, and a view built across a write is not kept.
+
+UI: each never-used cell in the panel's grid is a button that opens an inline form with an optional reason and "1 week", "1 month", "Never warn" and Cancel. A rule with two or more never-used permissions, and a role with never-used permissions in more than one rule, offer the same for all of them. In a pinned chain a never-used chip leads to its cell. Excepted verbs are grey with a clock, titled "Excepted until 21 Dec by alice: monthly backup", left out of the ring arcs, the amber counts and "Uses X of Y", and counted as "N excepted". The panel lists the subject's exceptions with Remove. Roles Kubernetes manages offer no action. Enter on a cell opens the form with focus in the reason; Escape closes it and returns focus to the cell.
+
+Built as designed, except that exceptions enter `analyze` (`Options.Exceptions`) instead of being laid over its result. The narrowed rule needs the observed request shapes and the shared-rule grouping, which the result does not hold. The caller passes only the active exceptions, so `analyze` stays pure and expiry is tested with an injected clock.
 
 ### Verification (2b server)
 
@@ -274,6 +319,10 @@ Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the re
 - [x] Idle threshold: a permission last used before end minus the threshold reads Unused with it and Used without; the narrowed rule and the removable bindings follow, the window starts at the threshold with `observedFrom` set, and a threshold longer than the window changes nothing (`TestLoaderIdleThreshold`). Other values answer 400 without building a view; each preset is built once, and one first asked for late in a refresh goes stale with the others (`TestViewPerIdlePreset`).
 - [x] Managed roles: `managed.binding` and `managed.role` are set from the annotation on each and omitted for a binding with neither (`TestManagedBindings`); the golden JSON gains them on the fixture's bootstrap binding only. The front end's counts, run with node on a view built by analyze and report, count a managed binding's unused permission as managed, a binding of the operator's own to a managed role as unused, and offer no rule edit for a managed role (`TestModelCountsManagedPermissionsApart`, which fails on the previous `model.js`).
 - [x] The map front end, checked in headless Chrome against the k3s database: screenshots of the overview, hover, pinned panel, `idle=1h`, light theme and a zoomed and panned camera; and, driven over the DevTools protocol, a drag from a node pans without pinning while the chain stays under the node, a click still pins, the wheel zooms around the pointer, ctrl+wheel (pinch), `+`, `-`, `0` and the buttons, a drag on empty map keeps the pin and a click there unpins, a search hit is brought into view after zooming away, the hash restores camera and pin, and a drag on a namespace bubble does not open it while a click does.
+- [x] Exceptions: the scope JSON accepts its four shapes and refuses the rest, targets no grant could have are refused, and an exception lapses at `until` (`internal/rbac`). The store round-trips them, replaces by target, deletes per cluster, reads none from a database without the table and refuses to write there without changing its schema (`internal/store`). In `analyze`, an exception turns Unused into Excepted and never Used or Unobservable, keeps the permission in the narrowed rule, leaves a binding with only excepted grants unremovable, and the longest-lasting one wins (`TestExceptionsKeepNeverUsedPermissions`, `TestExceptionKeepsASharedRule`). `report` with a 7-day exception reads Excepted on day 1, Unused on day 7, and Unused with `--ignore-exceptions` (`TestReportHonoursExceptions`).
+- [x] Exceptions API: create, list, lapse after 7 days on the injected clock, delete; `401` without a user, `createdBy` the basic user, `403` cross-origin and without `Origin`, `415`, `400` for a bad duration, scope or reason, `413`, `405` read-only, `503` without the database or table (`TestExceptionsThroughTheAPI`, `TestExceptionWritesAreGuarded`). A write makes cached views stale, including one being built across it (`TestWriteInvalidatesCachedViews`, which fails without the generation check). The front end, run with node, counts an excepted permission apart (`TestModelCountsManagedPermissionsApart`). `make chart-check` asserts `ui.readOnly` renders `--read-only` and the data mount stays writable.
+- [x] In headless Chrome against a copy of the k3s database, over the DevTools protocol: `get secrets` of `demo/excess` excepted for a week from the keyboard; the cell, the chain and the Exceptions list read "Excepted until 21 Dec by local: monthly backup", the ring goes from 3 to 2 of 8 never used, and Remove brings the warning back.
+- [ ] Live on k3s: the chart upgraded with the new image, one exception created and deleted through a port-forward.
 
 Built as planned, with these differences:
 
