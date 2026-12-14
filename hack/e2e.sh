@@ -2,6 +2,7 @@
 # End-to-end check with the collector as a host process, on the kind cluster
 # from `make kind-up` or the k3d cluster from `make k3s-up`. It runs the
 # demo/excess scenario in hack/lib/demo.sh and asserts its pass predicate.
+# KEEP_DB=<file> copies the collected database there when the run passes.
 set -euo pipefail
 
 CLUSTER=${CLUSTER:-kuberbacguard}
@@ -22,6 +23,7 @@ cleanup() {
 		wait "$COLLECTOR" 2>/dev/null || true
 	fi
 	if [[ $status -eq 0 ]]; then
+		if [[ -n ${KEEP_DB:-} ]]; then cp "$DB" "$KEEP_DB"; fi
 		rm -rf "$WORK"
 	else
 		echo "e2e: FAIL, artifacts kept in $WORK" >&2

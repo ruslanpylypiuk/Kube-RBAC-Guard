@@ -32,7 +32,7 @@ e2e: build
 K3S_CLUSTER ?= krg-k3s
 WEBHOOK_NODEPORT ?= 30443
 
-.PHONY: k3s-up k3s-down e2e-k3s e2e-k3s-incluster
+.PHONY: k3s-up k3s-down e2e-k3s e2e-k3s-ui e2e-k3s-incluster
 
 # The API server writes the audit log (file mode, and phase 1 on the host) and
 # also posts every batch to the webhook NodePort on 127.0.0.1 (webhook mode).
@@ -54,6 +54,12 @@ k3s-down:
 
 e2e-k3s: build
 	CLUSTER=$(K3S_CLUSTER) CTX=k3d-$(K3S_CLUSTER) AUDIT_LOG=$(CURDIR)/.k3s-audit/audit.log ./hack/e2e.sh
+
+# kuberbacguard serve on the host against the database e2e-k3s collected.
+e2e-k3s-ui: build
+	mkdir -p .k3s-ui
+	CLUSTER=$(K3S_CLUSTER) CTX=k3d-$(K3S_CLUSTER) AUDIT_LOG=$(CURDIR)/.k3s-audit/audit.log KEEP_DB=$(CURDIR)/.k3s-ui/kbg.db ./hack/e2e.sh
+	CLUSTER=$(K3S_CLUSTER) CTX=k3d-$(K3S_CLUSTER) DB=$(CURDIR)/.k3s-ui/kbg.db ./hack/e2e-ui.sh
 
 e2e-k3s-incluster:
 	CLUSTER=$(K3S_CLUSTER) CTX=k3d-$(K3S_CLUSTER) WEBHOOK_DIR=$(CURDIR)/.k3s-webhook ./hack/e2e-incluster.sh
