@@ -1,0 +1,157 @@
+package analyze
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+func exceptionFor(id string, f rbac.Finding, scope rbac.Scope) rbac.Exception {
+	return rbac.Exception{ID: id, Cluster: "c", Target: rbac.Target{Subject: f.Grant.Subject, Binding: f.Grant.Binding, Role: f.Grant.Role, Scope: scope}}
+}
+
+func verdicts(f rbac.Finding) map[string]rbac.Verdict {
+	out := map[string]rbac.Verdict{}
+	for _, p := range f.Permissions {
+		out[p.Verb+" "+p.Resource] = p.Verdict
+	}
+	return out
+}
+
+func narrowedTo(f rbac.Finding) string {
+	if f.Suggestion == nil {
+		return "-"
+	}
+	if f.Suggestion.Action == rbac.RemoveRule {
+		return "remove"
+	}
+	var out []string
+	for _, r := range f.Suggestion.Rules {
+		out = append(out, strings.Join(r.Verbs, ",")+" "+strings.Join(r.Resources, ","))
+	}
+	return strings.Join(out, "; ")
+}
+
+// An exception turns never-used permissions into Excepted, never used or
+// unobservable ones. Excepted permissions stay in the narrowed rule, an
+// excepted rule is not proposed for removal, and a binding whose only
+// never-used grants are excepted is not a removable binding.
+func TestExceptionsKeepNeverUsedPermissions(t *testing.T) {
+	pods := rbacv1.PolicyRule{Verbs: []string{"get", "list", "watch", "delete"}, APIGroups: []string{""}, Resources: []string{"pods"}}
+	secrets := rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"secrets"}}
+	psp := rbacv1.PolicyRule{Verbs: []string{"use"}, APIGroups: []string{"policy"}, Resources: []string{"podsecuritypolicies"}}
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("app", pods, secrets, psp), clusterRole("reader", secrets)},
+		RoleBindings: []rbacv1.RoleBinding{roleBinding("demo", "excess", "app", saSubject("demo", "excess"))},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{
+			crb("backup", "reader", saSubject("demo", "backup")),
+		},
+	}
+	usage := []rbac.Usage{use(sa("demo", "excess"), "get", "", "pods", "demo"), use(sa("demo", "excess"), "list", "", "pods", "demo")}
+	plain := Analyze(s, usage, window(), Options{})
+	rule := func(res Result, binding string, i int) rbac.Finding { return findings(res, binding)[i] }
+	removable := func(res Result) []string {
+		var out []string
+		for _, rm := range res.Removals {
+			out = append(out, rm.Binding.Name)
+		}
+		return out
+	}
+	if narrowedTo(rule(plain, "excess", 0)) != "get,list pods" || narrowedTo(rule(plain, "excess", 1)) != "remove" ||
+		!slices.Equal(removable(plain), []string{"backup"}) {
+		t.Fatalf("without exceptions: %s, %s, removable %v", narrowedTo(rule(plain, "excess", 0)), narrowedTo(rule(plain, "excess", 1)), removable(plain))
+	}
+
+	excess0, excess1, backup := rule(plain, "excess", 0), rule(plain, "excess", 1), rule(plain, "backup", 0)
+	getSecrets, _ := rbac.PermissionScope(1, "get", "", "secrets", "")
+	deletePods, _ := rbac.PermissionScope(0, "delete", "", "pods", "")
+	rule0, _ := rbac.RuleScope(0)
+	opts := Options{Exceptions: []rbac.Exception{
+		exceptionFor("secrets", excess1, getSecrets),
+		exceptionFor("delete", excess0, deletePods),
+		// Another subject's exception covers nothing here.
+		exceptionFor("other", backup, rbac.BindingScope()),
+	}}
+	opts.Exceptions[2].Subject.Name = "someone-else"
+	res := Analyze(s, usage, window(), opts)
+
+	r0, r1, r2 := rule(res, "excess", 0), rule(res, "excess", 1), rule(res, "excess", 2)
+	if v := verdicts(r0); r0.Verdict != rbac.Used || v["get pods"] != rbac.Used || v["list pods"] != rbac.Used ||
+		v["watch pods"] != rbac.Unused || v["delete pods"] != rbac.Excepted || r0.Permissions[3].Exception != "delete" {
+		t.Errorf("rule 0: %v %v", r0.Verdict, v)
+	}
+	if narrowedTo(r0) != "delete,get,list pods" {
+		t.Errorf("rule 0 narrowed to %s, want the excepted delete kept and watch dropped", narrowedTo(r0))
+	}
+	if r1.Verdict != rbac.Excepted || r1.Permissions[0].Verdict != rbac.Excepted || r1.Permissions[0].Exception != "secrets" || r1.Suggestion != nil {
+		t.Errorf("rule 1: %v %+v %+v", r1.Verdict, r1.Permissions, r1.Suggestion)
+	}
+	if r2.Verdict != rbac.Unobservable || r2.Permissions[0].Verdict != rbac.Unobservable {
+		t.Errorf("rule 2: %v %+v", r2.Verdict, r2.Permissions)
+	}
+	if b := rule(res, "backup", 0); b.Verdict != rbac.Unused || !slices.Equal(removable(res), []string{"backup"}) {
+		t.Errorf("another subject's exception applied: %v, removable %v", b.Verdict, removable(res))
+	}
+	if len(res.Exceptions) != 3 {
+		t.Errorf("result lists %d exceptions", len(res.Exceptions))
+	}
+
+	// A rule or the whole binding excepts only what was never used: used
+	// stays used, unobservable stays unobservable, and of overlapping
+	// exceptions the one that lasts longest names the permission.
+	week := exceptionFor("week", excess0, rule0)
+	week.Until = start.Add(7 * 24 * time.Hour)
+	wide := Analyze(s, usage, window(), Options{Exceptions: []rbac.Exception{week, exceptionFor("binding", excess0, rbac.BindingScope())}})
+	w0, w2 := rule(wide, "excess", 0), rule(wide, "excess", 2)
+	if v := verdicts(w0); w0.Verdict != rbac.Used || v["get pods"] != rbac.Used || v["list pods"] != rbac.Used ||
+		v["watch pods"] != rbac.Excepted || v["delete pods"] != rbac.Excepted || w0.Permissions[2].Exception != "binding" || w0.Suggestion != nil {
+		t.Errorf("rule scope: %v %v %+v", w0.Verdict, v, w0.Suggestion)
+	}
+	if w2.Verdict != rbac.Unobservable || w2.Permissions[0].Verdict != rbac.Unobservable || w2.Permissions[0].Exception != "" {
+		t.Errorf("binding scope on an unobservable rule: %v %+v", w2.Verdict, w2.Permissions)
+	}
+
+	// The only never-used grant of a binding, excepted: the binding stays.
+	kept := Analyze(s, usage, window(), Options{Exceptions: []rbac.Exception{exceptionFor("b", backup, rbac.BindingScope())}})
+	if b := rule(kept, "backup", 0); b.Verdict != rbac.Excepted || len(removable(kept)) != 0 {
+		t.Errorf("excepted binding: %v, removable %v", b.Verdict, removable(kept))
+	}
+}
+
+// A rule shared through one role by two subjects is one edit location: one
+// subject's exception keeps the permission in the role for both, and the
+// other subject is told to leave the binding instead.
+func TestExceptionKeepsASharedRule(t *testing.T) {
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("reader", podsRead)},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{
+			crb("a", "reader", saSubject("a", "x")),
+			crb("b", "reader", saSubject("b", "y")),
+		},
+	}
+	plain := Analyze(s, nil, window(), Options{})
+	getPods, _ := rbac.PermissionScope(0, "get", "", "pods", "")
+	res := Analyze(s, nil, window(), Options{Exceptions: []rbac.Exception{exceptionFor("e", findings(plain, "a")[0], getPods)}})
+	a, b := findings(res, "a")[0], findings(res, "b")[0]
+	if a.Verdict != rbac.Excepted || b.Verdict != rbac.Unused {
+		t.Fatalf("verdicts %v %v", a.Verdict, b.Verdict)
+	}
+	if narrowedTo(a) != "get pods" || narrowedTo(b) != "get pods" {
+		t.Errorf("narrowed to %s and %s, want get pods for both", narrowedTo(a), narrowedTo(b))
+	}
+	if !strings.Contains(b.Note, "excepted through another binding") || !strings.Contains(b.Note, "stays in the role") {
+		t.Errorf("note %q", b.Note)
+	}
+	var names []string
+	for _, rm := range res.Removals {
+		names = append(names, rm.Binding.Name)
+	}
+	if !slices.Equal(names, []string{"b"}) {
+		t.Errorf("removable %v, want only b", names)
+	}
+}
