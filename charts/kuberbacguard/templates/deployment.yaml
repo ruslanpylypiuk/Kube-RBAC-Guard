@@ -38,7 +38,7 @@ spec:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 45
       containers:
-        {{- include "kuberbacguard.container" . | nindent 8 }}
+        {{- include "kuberbacguard.containers" . | nindent 8 }}
       volumes:
         {{- include "kuberbacguard.volumes" . | nindent 8 }}
       {{- with .Values.webhook.nodeSelector }}

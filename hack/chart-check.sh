@@ -80,6 +80,59 @@ args=$(helm template kbg "$CHART" --set mode=file --set 'cluster=eu: prod' --set
 check "every arg renders as a string" test "$(yq -o=json -I=0 '[.[] | type] | unique' <<<"$args")" = '["!!str"]'
 check "cluster and extraArgs keep ': '" test "$(yq -o=json -I=0 '[.[] | select(. == "--cluster=eu: prod" or . == "--note=a: b")]' <<<"$args")" = '["--cluster=eu: prod","--note=a: b"]'
 
+# UI: off by default. With it the ClusterRole adds only reads of pods,
+# ReplicaSets and Jobs, and no rendering grants a verb beyond get, list, watch.
+# yqs drops the blank lines yq leaves for a document's comments.
+yqs() { yq -N "$@" | sed '/^$/d'; }
+check "the UI is off by default" \
+	test "$(helm template kbg "$CHART" | yqs 'select(.kind == "DaemonSet") | [.spec.template.spec.containers[].name] | join(",")')" = collect
+basic_ui=(--set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui)
+oidc_ui=(--set ui.enabled=true --set ui.auth.mode=oidc --set ui.auth.secretName=kbg-ui --set ui.externalURL=https://rbac.example.com
+	--set ui.auth.oidc.issuerURL=https://dex.example.com --set ui.auth.oidc.clientID=kbg --set 'ui.auth.oidc.allowedGroups[0]=platform')
+ui_none=$(helm template kbg "$CHART" --set mode=file --set ui.enabled=true)
+ui_basic=$(helm template kbg "$CHART" --set mode=webhook --set webhook.tls.secretName=s "${basic_ui[@]}")
+ui_oidc=$(helm template kbg "$CHART" --set mode=file "${oidc_ui[@]}")
+check "helm lint with the UI in each auth mode" bash -c "helm lint --quiet '$CHART' --set ui.enabled=true >/dev/null &&
+	helm lint --quiet '$CHART' ${basic_ui[*]} >/dev/null && helm lint --quiet '$CHART' ${oidc_ui[*]} >/dev/null &&
+	helm lint --quiet '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy >/dev/null"
+check "UI ClusterRole adds reads of pods, replicasets, jobs only" \
+	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["get","list","watch"]},{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["get","list","watch"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["get","list","watch"]}]'
+writes=$(for out in "$file" "$hook" "$ui_none" "$ui_basic" "$ui_oidc"; do
+	yq -N 'select(.kind == "ClusterRole" or .kind == "Role") | .rules[].verbs[]' <<<"$out"
+done | { grep -vxE 'get|list|watch' || true; } | sort -u | tr '\n' ' ')
+check "no rendering grants a write verb" test -z "$writes"
+uic() { yqs "select(.kind == \"$1\") | .spec.template.spec.containers[] | select(.name == \"ui\") | $2" <<<"$3"; }
+check "UI with auth none listens on loopback, no ui Service" \
+	test "$(uic DaemonSet '.args[] | select(. == "--listen=*")' "$ui_none")/$(yq 'select(.kind == "Service") | .metadata.name' <<<"$ui_none" | tr '\n' ,)" = \
+	"--listen=127.0.0.1:8080/kbg-kuberbacguard-metrics,"
+check "UI with basic listens on all addresses behind a ui Service" \
+	test "$(uic Deployment '.args[] | select(. == "--listen=*")' "$ui_basic")/$(yq 'select(.kind == "Service" and .metadata.name == "kbg-kuberbacguard-ui") | .spec.ports[0].targetPort' <<<"$ui_basic")" = "--listen=:8080/ui"
+check "UI reads its secret files read-only" \
+	test "$(uic Deployment '.volumeMounts[] | select(.name == "ui-auth") | .readOnly' "$ui_basic")/$(yq 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "ui-auth") | .secret.secretName' <<<"$ui_basic")" = true/kbg-ui
+check "UI has a liveness probe and no readiness probe" \
+	test "$(uic DaemonSet '[has("livenessProbe"), has("readinessProbe")] | join(",")' "$ui_none")" = true,false
+check "UI runs as 65532, non-root, in both modes" \
+	test "$(uic DaemonSet '.securityContext | [.runAsUser, .runAsGroup, .runAsNonRoot] | join(",")' "$ui_none")/$(uic Deployment '.securityContext | [.runAsUser, .runAsGroup, .runAsNonRoot] | join(",")' "$ui_basic")" = 65532,65532,true/65532,65532,true
+check "file mode pod shares group 65532 with the UI" \
+	test "$(yqs 'select(.kind == "DaemonSet") | .spec.template.spec.securityContext | [.runAsUser, .runAsGroup, .fsGroup] | join(",")' <<<"$ui_none")" = 0,65532,65532
+check "UI oidc passes the external URL and allow list" \
+	test "$(uic DaemonSet '[.args[] | select(. == "--external-url=*" or . == "--oidc-allowed-groups=*")] | join(" ")' "$ui_oidc")" = "--external-url=https://rbac.example.com --oidc-allowed-groups=platform"
+check "UI basic without a secret is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=basic >/dev/null 2>&1"
+check "UI oidc without an external URL is refused" \
+	bash -c "! helm template kbg '$CHART' ${oidc_ui[*]} --set ui.externalURL= >/dev/null 2>&1"
+check "UI oidc without an allow list is refused" \
+	bash -c "! helm template kbg '$CHART' ${oidc_ui[*]} --set 'ui.auth.oidc.allowedGroups=null' >/dev/null 2>&1"
+check "an unknown UI auth mode is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=ldap >/dev/null 2>&1"
+check "networkPolicy admits only the listed UI peers" \
+	test "$(policy --set mode=webhook --set webhook.tls.secretName=s "${basic_ui[@]}" --set 'networkPolicy.uiFrom[0].podSelector.matchLabels.app=ingress' |
+		yq -o=json -I=0 '.ingress')" = '[{"ports":[{"port":"ui"}],"from":[{"podSelector":{"matchLabels":{"app":"ingress"}}}]}]'
+check "networkPolicy has no UI rule with auth none" \
+	test "$(policy --set mode=file --set ui.enabled=true --set 'networkPolicy.uiFrom[0].podSelector.matchLabels.app=ingress' | yq -o=json -I=0 '.ingress')" = '[]'
+sidecar=$(helm template kbg "$CHART" --set ui.enabled=true --set ui.auth.mode=proxy --set ui.service.targetPort=proxy \
+	--set 'ui.extraContainers[0].name=oauth2-proxy' --set 'ui.extraContainers[0].image=quay.io/oauth2-proxy/oauth2-proxy:v7.12.0')
+check "UI extraContainers join the pod and the Service can target them" \
+	test "$(yqs 'select(.kind == "DaemonSet") | [.spec.template.spec.containers[].name] | join(",")' <<<"$sidecar")/$(yq 'select(.kind == "Service" and .metadata.name == "kbg-kuberbacguard-ui") | .spec.ports[0].targetPort' <<<"$sidecar")" = collect,ui,oauth2-proxy/proxy
+
 # NOTES print the scheme the webhook serves.
 notes() { KUBECONFIG=/dev/null helm install kbg "$CHART" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }
 http_notes=$(notes --set mode=webhook --set webhook.insecureHTTP=true)

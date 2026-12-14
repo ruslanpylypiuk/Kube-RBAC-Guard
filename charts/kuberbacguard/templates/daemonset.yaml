@@ -32,12 +32,14 @@ spec:
       {{- end }}
       securityContext:
         runAsUser: {{ .Values.file.runAsUser }}
+        runAsGroup: 65532
         runAsNonRoot: {{ ne (int .Values.file.runAsUser) 0 }}
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 30
       containers:
-        {{- include "kuberbacguard.container" . | nindent 8 }}
+        {{- include "kuberbacguard.containers" . | nindent 8 }}
       volumes:
         {{- include "kuberbacguard.volumes" . | nindent 8 }}
       {{- with .Values.file.affinity }}
