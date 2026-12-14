@@ -149,9 +149,44 @@ Verification:
 - [ ] PR 4: golden-file test of the JSON report from a fixture snapshot and usage.
 - [ ] PR 5, live on kind. SA `demo/excess` is granted `get,list,watch,create,delete` on `pods`, `get` on `secrets`, and `get,create` on `pods/exec`. As that SA the script runs `kubectl get pods`, `kubectl get pod <p>`, `kubectl get pods -w` (briefly) and `kubectl exec <p> -- true`. Pass when the report marks `get,list,watch pods` and `get,create pods/exec` Used, `create,delete pods` and `get secrets` Unused, and suggests `get,list,watch` on `pods`.
 
+## Phase 2: in-cluster collection
+
+Goal: run the collector inside a cluster in either of two modes, ship it as an image and a Helm chart, and expose its health as metrics. Phase 1's pipeline is unchanged. Phase 2 adds one `Source`, one flush trigger, and packaging. Tested on local k3s (k3d).
+
+Data shapes added:
+
+```
+Webhook source   receives audit.k8s.io/v1 EventList over HTTP(S), POST only, body size capped
+                 Ack contract: the HTTP 200 is sent only after the batch's counts are committed by Store.Flush.
+                 The API server retries non-2xx responses, so no batch is acked and then lost.
+                 Duplicate deliveries of the same auditID are counted once (the existing bounded LRU).
+                 Cursor: none. The window records webhook batches received, rejected and failed.
+Mode             file | webhook, one per collector process (flag), never both
+Metrics          kuberbacguard_events_total{result=counted|denied|skipped|malformed}
+                 kuberbacguard_flush_total{result=ok|error}, kuberbacguard_flush_duration_seconds,
+                 kuberbacguard_last_flush_timestamp_seconds, kuberbacguard_pending_keys,
+                 kuberbacguard_webhook_batches_total{code}
+```
+
+| PR | Change | Depends on | Files |
+|---|---|---|---|
+| 6 | Webhook source with ack-after-commit, TLS from cert files or plain HTTP behind an explicit `--insecure-http` flag, `collect --mode webhook --listen` | phase 1 | `internal/source/webhook.go`, `internal/collect/`, `cmd/` |
+| 7 | `/metrics` and `/healthz` on a separate listen address, in both modes | 6 | `internal/metrics/`, `internal/collect/`, `cmd/` |
+| 8 | Container image (multi-stage, distroless nonroot, static binary) and Helm chart `charts/kuberbacguard`: `mode: file` DaemonSet on control-plane nodes with read-only `hostPath`, `mode: webhook` single-replica Deployment plus Service; read-only ClusterRole for the snapshot; PVC for SQLite; `kubectl exec ... report` documented | 6, 7 | `Dockerfile`, `charts/`, `docs/` |
+| 9 | k3s in-cluster e2e: build image, `k3d image import`, install the chart in each mode, drive the same `demo/excess` scenario, run `report` inside the pod, assert the phase 1 pass predicate | 8 | `hack/e2e-incluster.sh`, `Makefile` |
+
+Verification:
+
+- [ ] PR 6: tests send a recorded EventList, kill the store mid-flush (Flush returns an error) and assert the response is non-2xx and nothing was counted. A redelivered batch counts once. A body over the cap gets 413. A malformed body gets 400.
+- [ ] PR 7: test scrapes `/metrics` after a fixture run and asserts the counters equal the window's counts.
+- [ ] PR 8: `helm lint` and `helm template` for both modes pass. The rendered ClusterRole has only `get, list, watch` on the four RBAC resources.
+- [ ] PR 9, live on k3s. File mode: the DaemonSet pod tails `/var/log/kubernetes/audit.log` on the server node. Webhook mode: k3s is started with `--audit-webhook-config-file` pointing at the chart's NodePort on `127.0.0.1`. Both modes pass the same predicate as phase 1 (`make e2e-k3s`). Restarting the collector pod mid-run in file mode leaves the verdicts unchanged.
+
+Out of scope for phase 2: high availability for webhook mode (needs `store.Postgres`, phase 5), and authentication of webhook callers beyond TLS and a NetworkPolicy example.
+
 ## Later phases
 
-- Phase 2: webhook source and in-cluster deployment (Deployment, Service, TLS, API server webhook config), Helm chart, Prometheus metrics. Optional audit policy rule at `level: Request` for `subjectaccessreviews` only, which makes kubelet checks (`nodes/*`) observable.
+- Phase 2 follow-up: optional audit policy rule at `level: Request` for `subjectaccessreviews` only, which makes kubelet checks (`nodes/*`) observable.
 - Phase 3: EKS CloudWatch, AKS `kube-audit` and GKE sources. HTML report.
 - Phase 4: dangerous-permission catalogue as a data table (`secrets get/list/watch`, `pods/exec`, `pods/attach`, `nodes/proxy`, `escalate`, `bind`, `impersonate`, `serviceaccounts/token create`, `*` on `*`, workload create in `kube-system`, webhook configuration write, CSR approve). Each finding gets a risk score. Risky and unused is the first thing to remove.
 - Phase 5: generate least-privilege Role YAML and a diff against the current role. Multi-cluster store in Postgres.
