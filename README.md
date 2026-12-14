@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="110" alt="KubeRBACGuard logo: the Kubernetes logo on a shield">
+<img src="assets/icon.svg" width="150" alt="KubeRBACGuard logo: the Kubernetes logo on a shield over two crossed swords">
 
 # KubeRBACGuard
 
