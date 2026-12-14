@@ -1,0 +1,334 @@
+// Package store persists usage, the observation window and source cursors.
+// The schema uses only types and statements that port directly to Postgres.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS usage (
+	cluster           TEXT   NOT NULL,
+	subject_kind      TEXT   NOT NULL,
+	subject_namespace TEXT   NOT NULL,
+	subject_name      TEXT   NOT NULL,
+	verb              TEXT   NOT NULL,
+	api_group         TEXT   NOT NULL,
+	resource          TEXT   NOT NULL,
+	subresource       TEXT   NOT NULL,
+	namespace         TEXT   NOT NULL,
+	name              TEXT   NOT NULL,
+	non_resource_url  TEXT   NOT NULL,
+	count             BIGINT NOT NULL,
+	first_seen        BIGINT NOT NULL,
+	last_seen         BIGINT NOT NULL,
+	groups            TEXT   NOT NULL,
+	PRIMARY KEY (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,
+	             resource, subresource, namespace, name, non_resource_url)
+);
+CREATE TABLE IF NOT EXISTS windows (
+	cluster          TEXT   NOT NULL PRIMARY KEY,
+	start_at         BIGINT NOT NULL,
+	end_at           BIGINT NOT NULL,
+	events_seen      BIGINT NOT NULL,
+	events_counted   BIGINT NOT NULL,
+	events_denied    BIGINT NOT NULL,
+	events_malformed BIGINT NOT NULL,
+	sources          TEXT   NOT NULL,
+	named_resources  TEXT   NOT NULL,
+	gaps             TEXT   NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cursors (
+	cluster  TEXT NOT NULL,
+	source   TEXT NOT NULL,
+	position BLOB,
+	pending  TEXT NOT NULL,
+	PRIMARY KEY (cluster, source)
+);`
+
+type SQLite struct{ db *sql.DB }
+
+func Open(path string) (*SQLite, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create schema: %w", err)
+	}
+	return &SQLite{db: db}, nil
+}
+
+func (s *SQLite) Close() error { return s.db.Close() }
+
+const usageKeyWhere = `cluster = ? AND subject_kind = ? AND subject_namespace = ? AND subject_name = ? AND verb = ? AND api_group = ?
+	AND resource = ? AND subresource = ? AND namespace = ? AND name = ? AND non_resource_url = ?`
+
+func keyArgs(k rbac.AccessKey) []any {
+	return []any{k.Cluster, string(k.Subject.Kind), k.Subject.Namespace, k.Subject.Name, k.Verb, k.APIGroup,
+		k.Resource, k.Subresource, k.Namespace, k.Name, k.NonResourceURL}
+}
+
+// Flush adds deltas to the stored counts, merges the window delta and saves
+// the cursor, all in one transaction. w carries counters since the last flush.
+func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			tx.Rollback()
+		}
+	}()
+
+	for _, d := range deltas {
+		if d.Cluster != w.Cluster {
+			return fmt.Errorf("usage for cluster %q flushed with window for %q", d.Cluster, w.Cluster)
+		}
+		merged := d
+		var count, first, last int64
+		var groups string
+		row := tx.QueryRowContext(ctx, `SELECT count, first_seen, last_seen, groups FROM usage WHERE `+usageKeyWhere, keyArgs(d.AccessKey)...)
+		switch err := row.Scan(&count, &first, &last, &groups); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return err
+		default:
+			var old []string
+			if err := json.Unmarshal([]byte(groups), &old); err != nil {
+				return err
+			}
+			merged.Count += count
+			merged.FirstSeen = earliest(merged.FirstSeen, fromNanos(first))
+			merged.LastSeen = latest(merged.LastSeen, fromNanos(last))
+			merged.Groups = union(old, merged.Groups)
+		}
+		gj, _ := json.Marshal(nonNil(merged.Groups))
+		args := append(keyArgs(d.AccessKey), merged.Count, toNanos(merged.FirstSeen), toNanos(merged.LastSeen), string(gj))
+		if _, err := tx.ExecContext(ctx, `INSERT INTO usage (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,
+			resource, subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (cluster, subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url)
+			DO UPDATE SET count = excluded.count, first_seen = excluded.first_seen, last_seen = excluded.last_seen, groups = excluded.groups`,
+			args...); err != nil {
+			return err
+		}
+	}
+
+	stored, found, err := readWindow(ctx, tx, w.Cluster)
+	if err != nil {
+		return err
+	}
+	merged := w
+	if found {
+		merged = MergeWindow(stored, w)
+	}
+	sources, _ := json.Marshal(nonNil(merged.Sources))
+	named, _ := json.Marshal(nonNilNamed(merged.NamedResources))
+	gaps, _ := json.Marshal(nonNil(merged.Gaps))
+	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
+		events_malformed, sources, named_resources, gaps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (cluster) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
+		events_seen = excluded.events_seen, events_counted = excluded.events_counted, events_denied = excluded.events_denied,
+		events_malformed = excluded.events_malformed, sources = excluded.sources, named_resources = excluded.named_resources,
+		gaps = excluded.gaps`,
+		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
+		merged.EventsMalformed, string(sources), string(named), string(gaps)); err != nil {
+		return err
+	}
+
+	pending, _ := json.Marshal(nonNil(c.Pending))
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cursors (cluster, source, position, pending) VALUES (?, ?, ?, ?)
+		ON CONFLICT (cluster, source) DO UPDATE SET position = excluded.position, pending = excluded.pending`,
+		w.Cluster, c.Source, c.Position, string(pending)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MergeWindow folds a flushed window delta into the stored window. Object-name
+// patterns follow the newest flush, each keeping the later of its two start
+// times, so a pattern the collector stopped recording is never reported as
+// recorded for the whole window.
+func MergeWindow(stored, delta rbac.Window) rbac.Window {
+	out := stored
+	out.Start = earliest(stored.Start, delta.Start)
+	out.End = latest(stored.End, delta.End)
+	out.EventsSeen += delta.EventsSeen
+	out.EventsCounted += delta.EventsCounted
+	out.EventsDenied += delta.EventsDenied
+	out.EventsMalformed += delta.EventsMalformed
+	out.Sources = union(stored.Sources, delta.Sources)
+	out.Gaps = append(slices.Clone(stored.Gaps), delta.Gaps...)
+
+	since := map[[2]string]time.Time{}
+	for _, n := range stored.NamedResources {
+		since[[2]string{n.APIGroup, n.Resource}] = n.Since
+	}
+	out.NamedResources = nil
+	for _, n := range delta.NamedResources {
+		if old, ok := since[[2]string{n.APIGroup, n.Resource}]; ok && old.After(n.Since) {
+			n.Since = old
+		}
+		out.NamedResources = append(out.NamedResources, n)
+	}
+	return out
+}
+
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
+	w := rbac.Window{Cluster: cluster}
+	var start, end int64
+	var sources, named, gaps string
+	err := q.QueryRowContext(ctx, `SELECT start_at, end_at, events_seen, events_counted, events_denied, events_malformed,
+		sources, named_resources, gaps FROM windows WHERE cluster = ?`, cluster).
+		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps)
+	if errors.Is(err, sql.ErrNoRows) {
+		return w, false, nil
+	}
+	if err != nil {
+		return w, false, err
+	}
+	w.Start, w.End = fromNanos(start), fromNanos(end)
+	for _, f := range []struct {
+		src string
+		dst any
+	}{{sources, &w.Sources}, {named, &w.NamedResources}, {gaps, &w.Gaps}} {
+		if err := json.Unmarshal([]byte(f.src), f.dst); err != nil {
+			return w, false, err
+		}
+	}
+	if len(w.Sources) == 0 {
+		w.Sources = nil
+	}
+	if len(w.NamedResources) == 0 {
+		w.NamedResources = nil
+	}
+	if len(w.Gaps) == 0 {
+		w.Gaps = nil
+	}
+	return w, true, nil
+}
+
+func (s *SQLite) Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error) {
+	c := rbac.Cursor{Source: source}
+	var pending string
+	err := s.db.QueryRowContext(ctx, `SELECT position, pending FROM cursors WHERE cluster = ? AND source = ?`, cluster, source).
+		Scan(&c.Position, &pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, nil
+	}
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal([]byte(pending), &c.Pending); err != nil {
+		return c, err
+	}
+	if len(c.Pending) == 0 {
+		c.Pending = nil
+	}
+	return c, nil
+}
+
+// Usage returns every stored usage row of the cluster, ordered by key, and its window.
+func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error) {
+	w, _, err := readWindow(ctx, s.db, cluster)
+	if err != nil {
+		return nil, w, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT subject_kind, subject_namespace, subject_name, verb, api_group, resource,
+		subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups FROM usage WHERE cluster = ?
+		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
+	if err != nil {
+		return nil, w, err
+	}
+	defer rows.Close()
+	var out []rbac.Usage
+	for rows.Next() {
+		u := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: cluster}}
+		var kind, groups string
+		var first, last int64
+		if err := rows.Scan(&kind, &u.Subject.Namespace, &u.Subject.Name, &u.Verb, &u.APIGroup, &u.Resource,
+			&u.Subresource, &u.Namespace, &u.Name, &u.NonResourceURL, &u.Count, &first, &last, &groups); err != nil {
+			return nil, w, err
+		}
+		u.Subject.Kind = rbac.SubjectKind(kind)
+		u.FirstSeen, u.LastSeen = fromNanos(first), fromNanos(last)
+		if err := json.Unmarshal([]byte(groups), &u.Groups); err != nil {
+			return nil, w, err
+		}
+		if len(u.Groups) == 0 {
+			u.Groups = nil
+		}
+		out = append(out, u)
+	}
+	return out, w, rows.Err()
+}
+
+func toNanos(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func fromNanos(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n).UTC()
+}
+
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+func union(a, b []string) []string {
+	out := append(slices.Clone(a), b...)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func nonNilNamed(s []rbac.NamedResource) []rbac.NamedResource {
+	if s == nil {
+		return []rbac.NamedResource{}
+	}
+	return s
+}

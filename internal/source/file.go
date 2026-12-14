@@ -1,0 +1,358 @@
+//go:build unix
+
+// Package source reads audit events from log backends.
+package source
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+)
+
+// File tails an API server audit log file across rotation. The API server
+// (lumberjack) rotates by renaming audit.log to audit-<timestamp>.log and
+// creating a new audit.log, so the cursor records the file's inode, not its
+// name, plus a hash of its first line to detect inode reuse.
+type File struct {
+	Path string
+	// Follow keeps polling the live file after reaching its end.
+	Follow bool
+	// StartAtEnd starts at the end of the live file when there is no cursor.
+	StartAtEnd   bool
+	PollInterval time.Duration
+	// Gap is told about any part of the log that could not be read.
+	Gap func(msg string)
+}
+
+// Position is the file source's cursor payload.
+type Position struct {
+	Inode  uint64 `json:"inode"`
+	Offset int64  `json:"offset"`
+	Head   string `json:"head,omitempty"`
+}
+
+func (f *File) ID() string { return "file:" + f.Path }
+
+type openFile struct {
+	file   *os.File
+	name   string
+	inode  uint64
+	offset int64
+	head   string
+}
+
+type candidate struct {
+	path  string
+	inode uint64
+	mod   time.Time
+}
+
+var errStopped = errors.New("stopped")
+
+// Run emits every complete line after from, in order. The cursor passed with
+// an event is the position right after it. A nil event marks a line that is
+// not valid JSON. Run returns nil when ctx is cancelled.
+func (f *File) Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.Event, cursor rbac.Cursor) error) error {
+	cur, err := f.resume(from)
+	if err != nil {
+		return err
+	}
+	defer func() { cur.file.Close() }()
+	poll := f.PollInterval
+	if poll <= 0 {
+		poll = time.Second
+	}
+
+	for {
+		if err := f.drain(ctx, cur, emit); err != nil {
+			if errors.Is(err, errStopped) {
+				return nil
+			}
+			return err
+		}
+		next, err := f.next(cur)
+		if err != nil {
+			return err
+		}
+		if next != nil {
+			// Rotated: the writer closed this file before renaming it, so one
+			// more drain reads anything written since the last one.
+			if err := f.drain(ctx, cur, emit); err != nil {
+				if errors.Is(err, errStopped) {
+					next.file.Close()
+					return nil
+				}
+				next.file.Close()
+				return err
+			}
+			if fi, err := cur.file.Stat(); err == nil && fi.Size() > cur.offset {
+				// A rotated file never grows again: its unterminated last line is lost.
+				cur.offset = fi.Size()
+				if err := emit(nil, f.cursor(cur)); err != nil {
+					next.file.Close()
+					return err
+				}
+			}
+			cur.file.Close()
+			cur = next
+			continue
+		}
+		if !f.Follow {
+			return nil
+		}
+		if f.truncated(cur) {
+			f.gap(fmt.Sprintf("%s was truncated or replaced in place after offset %d; lines written before that were not read", cur.name, cur.offset))
+			cur.offset, cur.head = 0, ""
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(poll):
+		}
+	}
+}
+
+// truncated detects copy-and-truncate rotation: the file shrank below the
+// offset, or its first line changed.
+func (f *File) truncated(cur *openFile) bool {
+	fi, err := cur.file.Stat()
+	if err != nil {
+		return false
+	}
+	if fi.Size() < cur.offset {
+		return true
+	}
+	return cur.head != "" && readHead(cur.file) != cur.head
+}
+
+func (f *File) gap(msg string) {
+	if f.Gap != nil {
+		f.Gap(msg)
+	}
+}
+
+// drain reads complete lines from the current offset to the end of the file.
+// A trailing partial line stays unread until the writer finishes it.
+func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Event, rbac.Cursor) error) error {
+	if _, err := cur.file.Seek(cur.offset, io.SeekStart); err != nil {
+		return err
+	}
+	r := bufio.NewReaderSize(cur.file, 1<<20)
+	for {
+		if ctx.Err() != nil {
+			return errStopped
+		}
+		line, err := r.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if cur.offset == 0 {
+			cur.head = headHash(line)
+		}
+		cur.offset += int64(len(line))
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		var ev *auditv1.Event
+		decoded := &auditv1.Event{}
+		if json.Unmarshal(trimmed, decoded) == nil {
+			ev = decoded
+		}
+		if err := emit(ev, f.cursor(cur)); err != nil {
+			return err
+		}
+	}
+}
+
+func (f *File) cursor(cur *openFile) rbac.Cursor {
+	pos, _ := json.Marshal(Position{Inode: cur.inode, Offset: cur.offset, Head: cur.head})
+	return rbac.Cursor{Source: f.ID(), Position: pos}
+}
+
+func headHash(line []byte) string {
+	sum := sha256.Sum256(line)
+	return hex.EncodeToString(sum[:8])
+}
+
+// candidates lists rotated backups oldest first, then the live file.
+func (f *File) candidates() ([]candidate, error) {
+	dir := filepath.Dir(f.Path)
+	base := filepath.Base(f.Path)
+	ext := filepath.Ext(base)
+	prefix := strings.TrimSuffix(base, ext) + "-"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		n := e.Name()
+		if n != base && strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ext) && e.Type().IsRegular() {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	names = append(names, base)
+	var out []candidate
+	for _, n := range names {
+		p := filepath.Join(dir, n)
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		out = append(out, candidate{path: p, inode: inode(fi), mod: fi.ModTime()})
+	}
+	return out, nil
+}
+
+func (f *File) open(path string, offset int64) (*openFile, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	of := &openFile{file: file, name: filepath.Base(path), inode: inode(fi), offset: offset}
+	if offset > 0 {
+		of.head = readHead(file)
+	}
+	return of, nil
+}
+
+func readHead(file *os.File) string {
+	line, err := bufio.NewReader(io.NewSectionReader(file, 0, 1<<20)).ReadBytes('\n')
+	if err != nil {
+		return ""
+	}
+	return headHash(line)
+}
+
+// resume opens the file the cursor points into. A cursor whose file is gone
+// is reported as a gap and reading restarts at the beginning of the live file.
+func (f *File) resume(from rbac.Cursor) (*openFile, error) {
+	if len(from.Position) == 0 {
+		cur, err := f.open(f.Path, 0)
+		if err != nil {
+			return nil, err
+		}
+		if f.StartAtEnd {
+			cur.offset = lastLineEnd(cur.file)
+			if cur.offset > 0 {
+				cur.head = readHead(cur.file)
+			}
+		}
+		return cur, nil
+	}
+	var pos Position
+	if err := json.Unmarshal(from.Position, &pos); err != nil {
+		return nil, fmt.Errorf("decode file cursor: %w", err)
+	}
+	cands, err := f.candidates()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cands {
+		if c.inode != pos.Inode {
+			continue
+		}
+		cur, err := f.open(c.path, pos.Offset)
+		if err != nil {
+			return nil, err
+		}
+		if pos.Head != "" && cur.head != pos.Head {
+			cur.file.Close()
+			break
+		}
+		if fi, err := cur.file.Stat(); err == nil && fi.Size() < pos.Offset {
+			f.gap(fmt.Sprintf("%s is shorter than the saved offset %d; it was truncated and is read again from the start", cur.name, pos.Offset))
+			cur.offset, cur.head = 0, ""
+		}
+		return cur, nil
+	}
+	f.gap(fmt.Sprintf("the file at the saved position (inode %d) is gone; events between it and the live %s may be missing", pos.Inode, filepath.Base(f.Path)))
+	return f.open(f.Path, 0)
+}
+
+// next returns the file to read after cur, or nil while cur is the live file.
+func (f *File) next(cur *openFile) (*openFile, error) {
+	cands, err := f.candidates()
+	if err != nil {
+		return nil, err
+	}
+	if len(cands) == 0 {
+		return nil, nil // the live file is missing for a moment during rotation
+	}
+	live := cands[len(cands)-1]
+	if live.path != f.Path {
+		return nil, nil
+	}
+	if live.inode == cur.inode {
+		return nil, nil
+	}
+	idx := slices.IndexFunc(cands, func(c candidate) bool { return c.inode == cur.inode })
+	if idx < 0 {
+		// cur was deleted or compressed after we opened it; we still read it
+		// to the end through the open descriptor. Continue with the oldest
+		// file written after it.
+		var curMod time.Time
+		if fi, err := cur.file.Stat(); err == nil {
+			curMod = fi.ModTime()
+		}
+		idx = slices.IndexFunc(cands, func(c candidate) bool { return !c.mod.Before(curMod) }) - 1
+		if idx < -1 {
+			idx = len(cands) - 2
+		}
+	}
+	return f.open(cands[idx+1].path, 0)
+}
+
+func lastLineEnd(file *os.File) int64 {
+	fi, err := file.Stat()
+	if err != nil || fi.Size() == 0 {
+		return 0
+	}
+	size := fi.Size()
+	buf := make([]byte, 64*1024)
+	for end := size; end > 0; {
+		start := max(end-int64(len(buf)), 0)
+		n, err := file.ReadAt(buf[:end-start], start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i) + 1
+		}
+		end = start
+	}
+	return 0
+}
+
+func inode(fi os.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Ino)
+	}
+	return 0
+}

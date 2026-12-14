@@ -1,0 +1,333 @@
+package audit
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/types"
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+)
+
+// kind-events.jsonl holds real events from the kind cluster, trimmed of
+// credential IDs: ServiceAccount kbg-probe/probe running get, list, watch and
+// exec on pods, a denied list of secrets, /healthz?verbose, and one list by
+// kubernetes-admin impersonating that ServiceAccount.
+func loadEvents(t *testing.T) []*auditv1.Event {
+	t.Helper()
+	f, err := os.Open("testdata/kind-events.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out []*auditv1.Event
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		ev := &auditv1.Event{}
+		if err := json.Unmarshal(sc.Bytes(), ev); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+func find(t *testing.T, evs []*auditv1.Event, pred func(*auditv1.Event) bool) []*auditv1.Event {
+	t.Helper()
+	var out []*auditv1.Event
+	for _, ev := range evs {
+		if pred(ev) {
+			out = append(out, ev)
+		}
+	}
+	if len(out) == 0 {
+		t.Fatal("fixture event not found")
+	}
+	return out
+}
+
+var probe = rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "kbg-probe", Name: "probe"}
+
+func keyString(k rbac.AccessKey) string {
+	if k.NonResourceURL != "" {
+		return k.Subject.String() + " " + k.Verb + " " + k.NonResourceURL
+	}
+	r := k.Resource
+	if k.Subresource != "" {
+		r += "/" + k.Subresource
+	}
+	s := k.Subject.String() + " " + k.Verb + " " + k.APIGroup + "/" + r + " ns=" + k.Namespace
+	if k.Name != "" {
+		s += " name=" + k.Name
+	}
+	return s
+}
+
+func keys(as []Access) []string {
+	var out []string
+	for _, a := range as {
+		out = append(out, keyString(a.Key))
+	}
+	return out
+}
+
+func TestWatchWithTwoStagesCountsOnce(t *testing.T) {
+	watch := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.Verb == "watch" })
+	if len(watch) != 2 || watch[0].Stage != auditv1.StageResponseStarted || watch[1].Stage != auditv1.StageResponseComplete {
+		t.Fatalf("fixture should hold ResponseStarted then ResponseComplete, got %d events", len(watch))
+	}
+	n := NewNormalizer("kind", nil, nil, 0)
+	o1, a1 := n.Normalize(watch[0])
+	o2, a2 := n.Normalize(watch[1])
+	if o1 != Counted || len(a1) != 1 || o2 != Duplicate || len(a2) != 0 {
+		t.Fatalf("got (%v,%d) then (%v,%d), want one count", o1, len(a1), o2, len(a2))
+	}
+	if got := keyString(a1[0].Key); got != "ServiceAccount:kbg-probe/probe watch /pods ns=kbg-probe" {
+		t.Fatalf("key = %s", got)
+	}
+}
+
+func TestStageCounting(t *testing.T) {
+	ev := func(id string, stage auditv1.Stage) *auditv1.Event {
+		return &auditv1.Event{
+			AuditID: types.UID("id-" + id), Stage: stage, Verb: "watch", RequestURI: "/api/v1/pods?watch=1",
+			User:        userInfo("system:serviceaccount:a:b", "system:serviceaccounts"),
+			ObjectRef:   &auditv1.ObjectReference{Resource: "pods"},
+			Annotations: map[string]string{decisionAnnotation: decisionAllow},
+		}
+	}
+	tests := []struct {
+		name   string
+		events []*auditv1.Event
+		want   []Outcome
+	}{
+		{"open watch counted at ResponseStarted", []*auditv1.Event{ev("1", auditv1.StageResponseStarted)}, []Outcome{Counted}},
+		{"complete without started counted", []*auditv1.Event{ev("2", auditv1.StageResponseComplete)}, []Outcome{Counted}},
+		{"panic after started is the same request", []*auditv1.Event{ev("3", auditv1.StageResponseStarted), ev("3", auditv1.StagePanic)}, []Outcome{Counted, Duplicate}},
+		{"panic alone counted", []*auditv1.Event{ev("4", auditv1.StagePanic)}, []Outcome{Counted}},
+		{"RequestReceived ignored", []*auditv1.Event{ev("5", auditv1.StageRequestReceived), ev("5", auditv1.StageResponseComplete)}, []Outcome{Ignored, Counted}},
+		{"interleaved requests", []*auditv1.Event{
+			ev("6", auditv1.StageResponseStarted), ev("7", auditv1.StageResponseStarted),
+			ev("6", auditv1.StageResponseComplete), ev("7", auditv1.StageResponseComplete),
+		}, []Outcome{Counted, Counted, Duplicate, Duplicate}},
+	}
+	for _, tc := range tests {
+		n := NewNormalizer("c", nil, nil, 0)
+		var got []Outcome
+		for _, e := range tc.events {
+			o, _ := n.Normalize(e)
+			got = append(got, o)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// The pending set survives a restart through the cursor.
+	n := NewNormalizer("c", nil, nil, 0)
+	n.Normalize(ev("8", auditv1.StageResponseStarted))
+	resumed := NewNormalizer("c", nil, n.Pending(), 0)
+	if o, _ := resumed.Normalize(ev("8", auditv1.StageResponseComplete)); o != Duplicate {
+		t.Errorf("restored pending set: got %v, want Duplicate", o)
+	}
+	// Eviction can only double count.
+	small := NewNormalizer("c", nil, nil, 1)
+	small.Normalize(ev("9", auditv1.StageResponseStarted))
+	small.Normalize(ev("10", auditv1.StageResponseStarted))
+	if o, _ := small.Normalize(ev("9", auditv1.StageResponseComplete)); o != Counted {
+		t.Errorf("evicted ID: got %v, want Counted", o)
+	}
+}
+
+func TestDeniedDropped(t *testing.T) {
+	denied := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.Annotations[decisionAnnotation] == decisionForbid })
+	o, as := NewNormalizer("kind", nil, nil, 0).Normalize(denied[0])
+	if o != Denied || len(as) != 0 {
+		t.Fatalf("got %v with %v, want Denied with no accesses", o, keys(as))
+	}
+
+	allowed403 := &auditv1.Event{
+		AuditID: "x", Stage: auditv1.StageResponseComplete, Verb: "create",
+		User:           userInfo("alice", "system:authenticated"),
+		ObjectRef:      &auditv1.ObjectReference{Resource: "pods", Namespace: "a"},
+		ResponseStatus: statusCode(403),
+		Annotations:    map[string]string{decisionAnnotation: decisionAllow},
+	}
+	if o, as := NewNormalizer("kind", nil, nil, 0).Normalize(allowed403); o != Counted || len(as) != 1 {
+		t.Fatalf("403 after allow (admission rejected it): got %v %v, want Counted", o, keys(as))
+	}
+
+	noDecision := &auditv1.Event{AuditID: "y", Stage: auditv1.StageResponseComplete, Verb: "get", User: userInfo("bob"), RequestURI: "/api"}
+	if o, as := NewNormalizer("kind", nil, nil, 0).Normalize(noDecision); o != Ignored || len(as) != 0 {
+		t.Fatalf("event without decision: got %v %v", o, keys(as))
+	}
+}
+
+func TestImpersonationSplit(t *testing.T) {
+	imp := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.ImpersonatedUser != nil })[0]
+	o, as := NewNormalizer("kind", nil, nil, 0).Normalize(imp)
+	if o != Counted {
+		t.Fatalf("outcome %v", o)
+	}
+	got := keys(as)
+	want := []string{
+		// The request is authorized as the impersonated ServiceAccount.
+		"ServiceAccount:kbg-probe/probe list /pods ns=kbg-probe",
+		// kubernetes-admin needed impersonate on each impersonated attribute; the
+		// API server used constrained impersonation, so that verb is credited too.
+		"User:kubernetes-admin impersonate /serviceaccounts ns=kbg-probe",
+		"User:kubernetes-admin impersonate:serviceaccount /serviceaccounts ns=kbg-probe",
+		"User:kubernetes-admin impersonate /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate-on:serviceaccount:list /pods ns=kbg-probe",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !slices.Contains(as[0].Groups, "system:serviceaccounts:kbg-probe") {
+		t.Errorf("impersonated subject must carry its own groups, got %v", as[0].Groups)
+	}
+	if !slices.Contains(as[1].Groups, "kubeadm:cluster-admins") {
+		t.Errorf("impersonator must carry its own groups, got %v", as[1].Groups)
+	}
+
+	// Names are kept for impersonation targets when a resourceNames rule needs them.
+	keep := func(g, r, s string) bool { return r == "serviceaccounts" || r == "groups" || r == "userextras" }
+	_, named := NewNormalizer("kind", keep, nil, 0).Normalize(imp)
+	if got := keyString(named[1].Key); got != "User:kubernetes-admin impersonate /serviceaccounts ns=kbg-probe name=probe" {
+		t.Errorf("named key = %s", got)
+	}
+
+	// A legacy impersonation of a user with extras and a UID, where the
+	// impersonated request itself was denied: the impersonator's checks passed.
+	legacy := &auditv1.Event{
+		AuditID: "z", Stage: auditv1.StageResponseComplete, Verb: "get",
+		User:             userInfo("ops", "system:authenticated"),
+		ImpersonatedUser: impersonated("alice", "u-1", map[string][]string{"scopes": {"view"}}, "devs", "system:authenticated"),
+		ObjectRef:        &auditv1.ObjectReference{Resource: "secrets", Namespace: "a", Name: "s"},
+		Annotations:      map[string]string{decisionAnnotation: decisionForbid},
+	}
+	o, as = NewNormalizer("kind", keep, nil, 0).Normalize(legacy)
+	got = keys(as)
+	want = []string{
+		"User:ops impersonate /users ns=",
+		"User:ops impersonate /groups ns= name=devs",
+		"User:ops impersonate /groups ns= name=system:authenticated",
+		"User:ops impersonate authentication.k8s.io/uids ns=",
+		"User:ops impersonate authentication.k8s.io/userextras/scopes ns= name=view",
+	}
+	if o != Denied || !slices.Equal(got, want) {
+		t.Fatalf("got %v\n%s\nwant Denied\n%s", o, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestExecImpliesCreate(t *testing.T) {
+	exec := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.ObjectRef != nil && e.ObjectRef.Subresource == "exec" })
+	n := NewNormalizer("kind", nil, nil, 0)
+	o, as := n.Normalize(exec[0])
+	want := []string{
+		"ServiceAccount:kbg-probe/probe get /pods/exec ns=kbg-probe",
+		"ServiceAccount:kbg-probe/probe create /pods/exec ns=kbg-probe",
+	}
+	if o != Counted || !slices.Equal(keys(as), want) {
+		t.Fatalf("got %v %v, want %v", o, keys(as), want)
+	}
+	if o, _ := n.Normalize(exec[1]); o != Duplicate {
+		t.Fatalf("exec ResponseComplete: got %v, want Duplicate", o)
+	}
+	for _, sub := range []string{"attach", "portforward"} {
+		ev := *exec[0]
+		ref := *ev.ObjectRef
+		ref.Subresource = sub
+		ev.ObjectRef = &ref
+		if got := keys(Accesses("kind", &ev, nil)); len(got) != 2 || !strings.Contains(got[1], "create /pods/"+sub) {
+			t.Errorf("%s: got %v", sub, got)
+		}
+	}
+	log := *exec[0]
+	log.ObjectRef = &auditv1.ObjectReference{Resource: "pods", Subresource: "log", Namespace: "kbg-probe"}
+	if got := keys(Accesses("kind", &log, nil)); len(got) != 1 {
+		t.Errorf("pods/log implies nothing, got %v", got)
+	}
+}
+
+func TestNonResourceQueryStripped(t *testing.T) {
+	hz := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.ObjectRef == nil })[0]
+	if !strings.Contains(hz.RequestURI, "?") {
+		t.Fatalf("fixture URI %q has no query", hz.RequestURI)
+	}
+	_, as := NewNormalizer("kind", nil, nil, 0).Normalize(hz)
+	if len(as) != 1 || as[0].Key.NonResourceURL != "/healthz" {
+		t.Fatalf("got %v", keys(as))
+	}
+	for in, want := range map[string]string{
+		"/openapi/v3/apis/apps/v1?hash=ABC": "/openapi/v3/apis/apps/v1",
+		"/livez":                            "/livez",
+		"/version?timeout=32s":              "/version",
+		"":                                  "/",
+	} {
+		if got := NonResourcePath(in); got != want {
+			t.Errorf("NonResourcePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseUser(t *testing.T) {
+	tests := map[string]rbac.Subject{
+		"system:serviceaccount:kube-system:coredns": {Kind: rbac.KindServiceAccount, Namespace: "kube-system", Name: "coredns"},
+		"system:serviceaccount:a:b:c":               {Kind: rbac.KindUser, Name: "system:serviceaccount:a:b:c"},
+		"system:serviceaccount:a":                   {Kind: rbac.KindUser, Name: "system:serviceaccount:a"},
+		"system:serviceaccount::b":                  {Kind: rbac.KindUser, Name: "system:serviceaccount::b"},
+		"system:serviceaccounts:a":                  {Kind: rbac.KindUser, Name: "system:serviceaccounts:a"},
+		"system:node:worker-1":                      {Kind: rbac.KindUser, Name: "system:node:worker-1"},
+		"alice@example.com":                         {Kind: rbac.KindUser, Name: "alice@example.com"},
+	}
+	for in, want := range tests {
+		if got := ParseUser(in); got != want {
+			t.Errorf("ParseUser(%q) = %+v, want %+v", in, got, want)
+		}
+	}
+}
+
+func TestFixtureRun(t *testing.T) {
+	n := NewNormalizer("kind", nil, nil, 0)
+	counts := map[string]int{}
+	outcomes := map[Outcome]int{}
+	for _, ev := range loadEvents(t) {
+		o, as := n.Normalize(ev)
+		outcomes[o]++
+		for _, a := range as {
+			if a.Key.Subject == probe {
+				counts[keyString(a.Key)]++
+			}
+		}
+	}
+	want := map[string]int{
+		"ServiceAccount:kbg-probe/probe list /pods ns=kbg-probe":        3,
+		"ServiceAccount:kbg-probe/probe get /pods ns=kbg-probe":         2,
+		"ServiceAccount:kbg-probe/probe watch /pods ns=kbg-probe":       1,
+		"ServiceAccount:kbg-probe/probe get /pods/exec ns=kbg-probe":    1,
+		"ServiceAccount:kbg-probe/probe create /pods/exec ns=kbg-probe": 1,
+		"ServiceAccount:kbg-probe/probe get /healthz":                   1,
+	}
+	if len(counts) != len(want) {
+		t.Errorf("got %v", counts)
+	}
+	for k, v := range want {
+		if counts[k] != v {
+			t.Errorf("%s: got %d, want %d", k, counts[k], v)
+		}
+	}
+	if outcomes[Counted] != 8 || outcomes[Duplicate] != 2 || outcomes[Denied] != 1 {
+		t.Errorf("outcomes = %v", outcomes)
+	}
+}

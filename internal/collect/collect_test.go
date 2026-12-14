@@ -1,0 +1,224 @@
+package collect
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/source"
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/store"
+)
+
+var base = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+
+func line(id, stage, verb, user, resource string, sec int, decision string) string {
+	return fmt.Sprintf(`{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"Metadata","auditID":%q,"stage":%q,"verb":%q,`+
+		`"requestURI":"/api/v1/namespaces/demo/%s","user":{"username":%q,"groups":["system:serviceaccounts","system:authenticated"]},`+
+		`"objectRef":{"resource":%q,"namespace":"demo","name":"x","apiVersion":"v1"},"requestReceivedTimestamp":%q,"stageTimestamp":%q,`+
+		`"annotations":{"authorization.k8s.io/decision":%q}}`+"\n",
+		id, stage, verb, resource, user, resource, base.Add(time.Duration(sec)*time.Second).Format("2006-01-02T15:04:05.000000Z07:00"),
+		base.Add(time.Duration(sec)*time.Second).Format("2006-01-02T15:04:05.000000Z07:00"), decision)
+}
+
+// stream interleaves single-stage requests with watches whose
+// ResponseComplete arrives three lines after their ResponseStarted, so every
+// split point is likely to separate the two stages of some request.
+func stream(n int) []string {
+	var out []string
+	users := []string{"system:serviceaccount:demo:a", "system:serviceaccount:demo:b", "alice"}
+	var open []string
+	for i := range n {
+		u := users[i%len(users)]
+		switch i % 4 {
+		case 0, 1:
+			out = append(out, line(fmt.Sprintf("r%d", i), "ResponseComplete", "get", u, "pods", i, "allow"))
+		case 2:
+			id := fmt.Sprintf("w%d", i)
+			out = append(out, line(id, "ResponseStarted", "watch", u, "configmaps", i, "allow"))
+			open = append(open, line(id, "ResponseComplete", "watch", u, "configmaps", i, "allow"))
+		case 3:
+			out = append(out, line(fmt.Sprintf("d%d", i), "ResponseComplete", "list", u, "secrets", i, "forbid"))
+		}
+		if len(open) > 0 && i%4 == 1 {
+			out = append(out, open[0])
+			open = open[1:]
+		}
+	}
+	return append(out, open...)
+}
+
+func appendFile(t *testing.T, path string, lines []string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(strings.Join(lines, "")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openStore(t *testing.T, dir string) *store.SQLite {
+	t.Helper()
+	s, err := store.Open(filepath.Join(dir, "kbg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func collect(t *testing.T, st Store, src Source, id string) error {
+	t.Helper()
+	c := New(Config{Cluster: "kind", SourceID: id, FlushInterval: time.Hour}, st)
+	return c.Run(context.Background(), src)
+}
+
+func result(t *testing.T, st *store.SQLite) ([]rbac.Usage, rbac.Window) {
+	t.Helper()
+	us, w, err := st.Usage(context.Background(), "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return us, w
+}
+
+func uninterrupted(t *testing.T, lines []string) ([]rbac.Usage, rbac.Window) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	appendFile(t, path, lines)
+	st := openStore(t, dir)
+	src := &source.File{Path: path}
+	if err := collect(t, st, src, src.ID()); err != nil {
+		t.Fatal(err)
+	}
+	return result(t, st)
+}
+
+func compare(t *testing.T, gotU []rbac.Usage, gotW rbac.Window, wantU []rbac.Usage, wantW rbac.Window) {
+	t.Helper()
+	if !reflect.DeepEqual(gotU, wantU) {
+		t.Errorf("usage differs from an uninterrupted run\n got %+v\nwant %+v", gotU, wantU)
+	}
+	gotW.Gaps, wantW.Gaps = nil, nil
+	gotW.Sources, wantW.Sources = nil, nil
+	if !reflect.DeepEqual(gotW, wantW) {
+		t.Errorf("window differs\n got %+v\nwant %+v", gotW, wantW)
+	}
+}
+
+// Write, checkpoint, keep writing, rename the file, keep writing, resume.
+func TestRotationCountsEqualUninterruptedRun(t *testing.T) {
+	lines := stream(40)
+	wantU, wantW := uninterrupted(t, lines)
+	if len(wantU) == 0 || wantW.EventsDenied == 0 {
+		t.Fatalf("degenerate fixture: %d keys, window %+v", len(wantU), wantW)
+	}
+
+	for split := 1; split < len(lines)-1; split += 3 {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "audit.log")
+		st := openStore(t, dir)
+		src := &source.File{Path: path}
+
+		first, rest := lines[:split], lines[split:]
+		mid := len(rest) / 2
+		appendFile(t, path, first)
+		if err := collect(t, st, src, src.ID()); err != nil {
+			t.Fatal(err)
+		}
+		appendFile(t, path, rest[:mid])
+		if err := os.Rename(path, filepath.Join(dir, "audit-2026-12-14T09-30-00.000.log")); err != nil {
+			t.Fatal(err)
+		}
+		appendFile(t, path, rest[mid:])
+		if err := collect(t, st, src, src.ID()); err != nil {
+			t.Fatal(err)
+		}
+		gotU, gotW := result(t, st)
+		compare(t, gotU, gotW, wantU, wantW)
+		if t.Failed() {
+			t.Fatalf("split at line %d", split)
+		}
+	}
+}
+
+var errCrash = errors.New("crash")
+
+type crashingStore struct {
+	*store.SQLite
+	crashed bool
+}
+
+func (s *crashingStore) Flush(ctx context.Context, d []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
+	if s.crashed {
+		return errCrash
+	}
+	return s.SQLite.Flush(ctx, d, w, c)
+}
+
+// crashingSource checkpoints after `flushAt` events and dies after `dieAt`,
+// losing the unflushed batch.
+type crashingSource struct {
+	inner          Source
+	collector      *Collector
+	store          *crashingStore
+	flushAt, dieAt int
+}
+
+func (s *crashingSource) Run(ctx context.Context, from rbac.Cursor, emit func(*auditv1.Event, rbac.Cursor) error) error {
+	n := 0
+	return s.inner.Run(ctx, from, func(ev *auditv1.Event, c rbac.Cursor) error {
+		if err := emit(ev, c); err != nil {
+			return err
+		}
+		n++
+		if n == s.flushAt {
+			if err := s.collector.Flush(ctx); err != nil {
+				return err
+			}
+		}
+		if n == s.dieAt {
+			s.store.crashed = true
+			return errCrash
+		}
+		return nil
+	})
+}
+
+func TestCrashLosesOnlyTheUnflushedBatch(t *testing.T) {
+	lines := stream(40)
+	wantU, wantW := uninterrupted(t, lines)
+
+	for flushAt := 1; flushAt < len(lines)-2; flushAt += 4 {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "audit.log")
+		appendFile(t, path, lines)
+		st := &crashingStore{SQLite: openStore(t, dir)}
+		file := &source.File{Path: path}
+		c := New(Config{Cluster: "kind", SourceID: file.ID(), FlushInterval: time.Hour}, st)
+		crash := &crashingSource{inner: file, collector: c, store: st, flushAt: flushAt, dieAt: flushAt + 2}
+		if err := c.Run(context.Background(), crash); !errors.Is(err, errCrash) {
+			t.Fatalf("crash run returned %v", err)
+		}
+		st.crashed = false
+		if err := collect(t, st, file, file.ID()); err != nil {
+			t.Fatal(err)
+		}
+		gotU, gotW := result(t, st.SQLite)
+		compare(t, gotU, gotW, wantU, wantW)
+		if t.Failed() {
+			t.Fatalf("flush at event %d", flushAt)
+		}
+	}
+}
