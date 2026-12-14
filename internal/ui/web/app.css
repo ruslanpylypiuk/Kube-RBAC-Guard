@@ -22,9 +22,9 @@
   --used-ink: #e6ebf1;
   --used-fill: rgb(79 179 127 / .12);
   --used-line: rgb(79 179 127 / .35);
-  --unused: #e5674f;
-  --unused-ink: #ef8a76;
-  --unused-fill: rgb(229 103 79 / .10);
+  --unused: #f2b53a;
+  --unused-ink: #ffd772;
+  --unused-fill: rgb(242 181 58 / .2);
   --unobs: #8a93a2;
   --unobs-ink: #8a93a2;
   --unobs-fill: transparent;
@@ -50,9 +50,9 @@
   --used-ink: #121821;
   --used-fill: rgb(31 138 86 / .10);
   --used-line: rgb(31 138 86 / .35);
-  --unused: #c2462c;
-  --unused-ink: #b13d25;
-  --unused-fill: rgb(194 70 44 / .08);
+  --unused: #b07a00;
+  --unused-ink: #5f4200;
+  --unused-fill: rgb(255 204 0 / .4);
   --unobs: #6b7482;
   --unobs-ink: #5d6672;
   --unobs-fill: transparent;
@@ -258,7 +258,8 @@ body.pinned .bar { right: min(var(--panel-w), 100vw); }
 #chain .c text { font: 12.5px var(--ui); font-variant-numeric: tabular-nums; }
 #chain .c .n { font-size: 11px; fill: var(--faint); }
 #chain .c.used text { fill: var(--used-ink); }
-#chain .c.unused text { fill: var(--unused-ink); text-decoration: line-through; text-decoration-thickness: 1px; }
+#chain .c.unused text { fill: var(--unused-ink); }
+#chain .c .hl { fill: var(--unused-fill); }
 #chain .c.unobs text { fill: var(--unobs-ink); font-style: italic; }
 #chain .c.rest { fill: var(--muted); font: 12px var(--ui); }
 
@@ -278,7 +279,7 @@ svg.mark-box { width: 10px; height: 10px; flex: none; overflow: visible; }
 .chip b { font-size: 11px; font-weight: 400; color: var(--faint); }
 .chip.used { color: var(--used-ink); }
 .chip.used::before { background: var(--used); }
-.chip.unused { color: var(--unused-ink); text-decoration: line-through; text-decoration-thickness: 1px; }
+.chip.unused span { color: var(--unused-ink); background: var(--unused-fill); border-radius: 4px; padding: 0 4px; margin: 0 -1px; }
 .chip.unused::before { border: 1.5px solid var(--unused); }
 .chip.unobs { color: var(--unobs-ink); font-style: italic; }
 .chip.unobs::before { border: 1.25px dashed var(--unobs); }
