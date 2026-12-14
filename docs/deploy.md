@@ -105,7 +105,18 @@ The same shapes were then sent live to the chart's webhook pod on k3s (k3d, defa
 
 Before this bound, five concurrent 7.2 MB batches killed the 128 MiB pod. If you raise `maxBodyBytes` or `maxConcurrentBatches`, raise `resources.limits.memory` and `goMemLimit` in proportion.
 
-Plain HTTP (`webhook.insecureHTTP=true`) works but sends audit metadata unencrypted. `networkPolicy.enabled=true` renders an example policy that admits only the peers you list.
+Plain HTTP (`webhook.insecureHTTP=true`) works but sends audit metadata unencrypted.
+
+### NetworkPolicy
+
+`networkPolicy.enabled=true` admits only the peers listed in `networkPolicy.webhookFrom` to the webhook port and those in `networkPolicy.metricsFrom` to the metrics port. An empty list admits nobody to that port.
+
+The API server's batches reach the pod through the NodePort, and kube-proxy rewrites their source to an address of the node that sent them: on the pod's own node an address such as the CNI bridge (`cni0`, `10.42.0.1` on k3s), on another node that node's address. What to list in `webhookFrom`:
+
+- every control-plane node's IP, for example the node CIDR as an `ipBlock` (`kubectl get nodes -o wide`, INTERNAL-IP), and
+- when the collector can run on a node without an API server, each control-plane node's CNI address in the pod network as a `/32` (with flannel, the `flannel.1` address, `10.42.<n>.0` on k3s). Listing the whole pod CIDR would admit every pod.
+
+k3s's network policy controller (kube-router) always admits traffic whose source is the pod's own node, so on a single-server k3s the API server reaches the webhook even with an empty `webhookFrom`; other CNIs may not. The kubelet's probes and `kubectl get --raw .../proxy/metrics` also come from the node. Verified on k3s with `make e2e-k3s-incluster`: the API server delivers with `webhookFrom` set to the node's address, and a pod in another namespace cannot connect to either port.
 
 ## Report
 

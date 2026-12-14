@@ -9,6 +9,8 @@
 #   while it is down, and the restarted pod must pick them up from its cursor.
 # webhook: the API server posts to the chart's NodePort on 127.0.0.1 over TLS,
 #   with the kubeconfig and certificates written by hack/k3s/webhook-certs.sh.
+#   The chart's NetworkPolicy is on, admitting only the nodes' addresses to
+#   the webhook and nobody to metrics; a pod must not reach either port.
 #
 # MODES selects the modes (default "file webhook"). KEEP_REPORTS=<dir> copies
 # each mode's JSON report there.
@@ -147,7 +149,12 @@ run_webhook() {
 		{ echo "e2e: $WEBHOOK_DIR missing; recreate the cluster with make k3s-down k3s-up" >&2; return 1; }
 	k create namespace "$NS" >/dev/null
 	k -n "$NS" create secret tls kbg-webhook-tls --cert="$WEBHOOK_DIR/tls.crt" --key="$WEBHOOK_DIR/tls.key" >/dev/null
-	install webhook --set webhook.tls.secretName=kbg-webhook-tls --set webhook.service.nodePort=30443
+	local policy=(--set networkPolicy.enabled=true) i=0 ip
+	for ip in $(k get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}'); do
+		policy+=(--set "networkPolicy.webhookFrom[$i].ipBlock.cidr=$ip/32")
+		i=$((i + 1))
+	done
+	install webhook --set webhook.tls.secretName=kbg-webhook-tls --set webhook.service.nodePort=30443 "${policy[@]}"
 	local pod
 	pod=$(collector_pod)
 	wait_log "$pod" "receiving audit webhook batches"
@@ -172,14 +179,19 @@ run_webhook() {
 	demo_watch
 	demo_exec
 
-	local failures=0
-	assert_report webhook "$pod" || failures=$?
+	local failures=0 pod_ip blocked
+	pod_ip=$(k -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}')
+	blocked=$(k -n demo exec target -- sh -c "for p in 8443 9090; do nc -z -w 3 $pod_ip \$p && echo open || echo blocked; done" | tr '\n' ' ')
+	printf '  %-6s %-36s %s\n' "$([[ $blocked == "blocked blocked " ]] && echo PASS || echo FAIL)" "a pod cannot reach webhook, metrics" "$blocked"
+	[[ $blocked == "blocked blocked " ]] || failures=$((failures + 1))
+	assert_report webhook "$pod" || failures=$((failures + $?))
 	local rejected failed
 	rejected=$(jq '.window.webhookBatches.rejected // 0' "$WORK/webhook/report.json")
 	failed=$(metric 'kuberbacguard_webhook_batches_total{code="500"}')
 	printf '  %-6s %-36s %s\n' "$([[ $rejected == 0 ]] && echo PASS || echo FAIL)" "no rejected batches" "$rejected"
 	[[ $rejected == 0 ]] || failures=$((failures + 1))
 	echo "  metrics: $(metric 'kuberbacguard_webhook_batches_total{code="200"}') batches answered 200, ${failed:-0} answered 500," \
+		"$(metric 'kuberbacguard_webhook_batches_total{code="429"}' | grep . || echo 0) answered 429," \
 		"$(metric 'kuberbacguard_events_total{result="counted"}') events counted"
 	return "$failures"
 }

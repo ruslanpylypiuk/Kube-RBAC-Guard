@@ -51,6 +51,20 @@ check "webhook without TLS or insecureHTTP is refused" \
 	bash -c "! helm template kbg '$CHART' --set mode=webhook >/dev/null 2>&1"
 check "an unknown mode is refused" bash -c "! helm template kbg '$CHART' --set mode=both >/dev/null 2>&1"
 
+# NetworkPolicy: an empty peer list admits nobody on that port. A rule
+# without `from` would admit every peer.
+policy() { helm template kbg "$CHART" --set networkPolicy.enabled=true "$@" | yq -o=json -I=0 'select(.kind == "NetworkPolicy") | .spec'; }
+check "networkPolicy with empty peer lists admits nobody" \
+	test "$(policy --set mode=webhook --set webhook.tls.secretName=s | yq -o=json -I=0 '[.ingress // [] | .[]]')" = '[]'
+check "networkPolicy denies ingress in both modes" \
+	test "$(policy --set mode=file | yq -o=json -I=0 '[.policyTypes, (.ingress // [])]')" = '[["Ingress"],[]]'
+check "networkPolicy admits only the listed webhook peers" \
+	test "$(policy --set mode=webhook --set webhook.tls.secretName=s --set 'networkPolicy.webhookFrom[0].ipBlock.cidr=10.0.0.0/24' |
+		yq -o=json -I=0 '.ingress')" = '[{"ports":[{"port":"webhook"}],"from":[{"ipBlock":{"cidr":"10.0.0.0/24"}}]}]'
+check "networkPolicy admits only the listed metrics peers" \
+	test "$(policy --set mode=file --set 'networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prom' |
+		yq -o=json -I=0 '.ingress')" = '[{"ports":[{"port":"metrics"}],"from":[{"podSelector":{"matchLabels":{"app":"prom"}}}]}]'
+
 # Values: a size with a unit is refused, not rendered as 0.
 check "webhook.maxBodyBytes=16Mi is refused" \
 	bash -c "! helm template kbg '$CHART' --set mode=webhook --set webhook.insecureHTTP=true --set webhook.maxBodyBytes=16Mi >/dev/null 2>&1"

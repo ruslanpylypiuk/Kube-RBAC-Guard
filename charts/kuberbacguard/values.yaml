@@ -79,9 +79,10 @@ webhook:
 metrics:
   port: 9090
 
-# Example ingress policy: only the listed peers may reach the webhook and the
-# metrics port. Traffic from the API server through a NodePort arrives from a
-# node address, so list the node CIDR for webhookFrom.
+# Ingress policy: only the listed peers may reach the webhook and the metrics
+# port; an empty list admits nobody to that port. The API server's batches
+# arrive through the NodePort from a node address, so list the control-plane
+# nodes in webhookFrom (see docs/deploy.md#networkpolicy).
 networkPolicy:
   enabled: false
   webhookFrom: []
