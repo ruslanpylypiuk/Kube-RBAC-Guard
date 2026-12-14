@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
 // kind-events.jsonl holds real events from the kind cluster, trimmed of

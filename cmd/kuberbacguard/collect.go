@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/collect"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/kube"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/source"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/store"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/collect"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 func runCollect(ctx context.Context, args []string) error {

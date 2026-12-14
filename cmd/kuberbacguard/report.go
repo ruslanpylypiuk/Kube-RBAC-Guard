@@ -8,11 +8,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/analyze"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/kube"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/report"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/store"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 func runReport(ctx context.Context, args []string, stdout io.Writer) error {

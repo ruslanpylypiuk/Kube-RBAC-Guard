@@ -1,4 +1,4 @@
-module github.com/ruslanpylypiuk/kuberbacguard
+module github.com/ruslanpylypiuk/Kube-RBAC-Guard
 
 go 1.27.1
 

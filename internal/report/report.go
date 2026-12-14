@@ -11,8 +11,8 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/analyze"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
 type Report struct {

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
 var t0 = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)

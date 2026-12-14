@@ -13,9 +13,9 @@ import (
 
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/source"
-	"github.com/ruslanpylypiuk/kuberbacguard/internal/store"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 var base = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
