@@ -9,7 +9,7 @@
 set -euo pipefail
 
 CLUSTER=${CLUSTER:-kuberbacguard}
-CTX=kind-$CLUSTER
+CTX=${CTX:-kind-$CLUSTER}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$ROOT/bin/kuberbacguard
 AUDIT_LOG=${AUDIT_LOG:-$ROOT/.kind-audit/audit.log}
