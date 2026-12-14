@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"path/filepath"
 	"time"
 
 	"github.com/ruslanpylypiuk/kuberbacguard/internal/collect"
@@ -33,6 +34,10 @@ func runCollect(ctx context.Context, args []string) error {
 	if *auditLog == "" {
 		return fmt.Errorf("collect: --audit-log is required")
 	}
+	path, err := filepath.Abs(*auditLog)
+	if err != nil {
+		return err
+	}
 	if *start != "beginning" && *start != "end" {
 		return fmt.Errorf("collect: --start must be beginning or end")
 	}
@@ -57,7 +62,7 @@ func runCollect(ctx context.Context, args []string) error {
 			cfg.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		}
 	}
-	src := &source.File{Path: *auditLog, Follow: *follow, StartAtEnd: *start == "end", PollInterval: *poll}
+	src := &source.File{Path: path, Follow: *follow, StartAtEnd: *start == "end", PollInterval: *poll}
 	cfg.SourceID = src.ID()
 	c := collect.New(cfg, st)
 	src.Gap = c.RecordGap

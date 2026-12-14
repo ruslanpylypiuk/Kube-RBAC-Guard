@@ -2,10 +2,80 @@ package main
 
 import (
 	"context"
-	"errors"
+	"flag"
+	"fmt"
 	"io"
+	"os"
+	"time"
+
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/analyze"
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/kube"
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/report"
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/store"
 )
 
-func runReport(ctx context.Context, args []string, out io.Writer) error {
-	return errors.New("report: not implemented yet")
+func runReport(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	db := fs.String("db", "kuberbacguard.db", "SQLite database file written by collect")
+	cluster := fs.String("cluster", "default", "cluster name used by collect")
+	format := fs.String("format", "markdown", "output format: json or markdown")
+	out := fs.String("out", "", "output file (default stdout)")
+	kubeconfig := fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules)")
+	kubeContext := fs.String("context", "", "kubeconfig context")
+	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file (kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml) instead of the API")
+	includeSystem := fs.Bool("include-system", false, "report control-plane subjects that are hidden by default")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *format != "json" && *format != "markdown" {
+		return fmt.Errorf("report: --format must be json or markdown")
+	}
+	if _, err := os.Stat(*db); err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+
+	st, err := store.Open(*db)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	usage, window, err := st.Usage(ctx, *cluster)
+	if err != nil {
+		return err
+	}
+	if window.EventsSeen == 0 {
+		return fmt.Errorf("report: no events recorded for cluster %q in %s", *cluster, *db)
+	}
+
+	var snap rbac.Snapshot
+	if *snapshotFile != "" {
+		snap, err = kube.ReadSnapshotFile(*snapshotFile)
+	} else {
+		cs, cerr := kube.Client(*kubeconfig, *kubeContext)
+		if cerr != nil {
+			return cerr
+		}
+		snap, err = kube.LoadSnapshot(ctx, cs)
+	}
+	if err != nil {
+		return fmt.Errorf("report: read RBAC snapshot: %w", err)
+	}
+
+	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: *includeSystem})
+	r := report.Build(res, time.Now())
+
+	w := stdout
+	if *out != "" {
+		f, err := os.Create(*out)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w = f
+	}
+	if *format == "json" {
+		return report.WriteJSON(w, r)
+	}
+	return report.WriteMarkdown(w, r)
 }

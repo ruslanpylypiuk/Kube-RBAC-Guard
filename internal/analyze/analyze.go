@@ -1,0 +1,574 @@
+// Package analyze compares recorded usage with an RBAC snapshot. Analyze is a
+// pure function of (Snapshot, []Usage, Window, Options).
+package analyze
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+
+	"github.com/ruslanpylypiuk/kuberbacguard/internal/rbac"
+)
+
+const autoupdateAnnotation = "rbac.authorization.kubernetes.io/autoupdate"
+
+type Options struct {
+	// IncludeSystem reports control-plane subjects that are excluded by default.
+	IncludeSystem bool
+}
+
+type Result struct {
+	Window   rbac.Window
+	Findings []rbac.Finding
+	// Removals are bindings, or subjects of bindings, whose every grant is Unused.
+	Removals []Removal
+	// Excluded counts binding subjects hidden by the default exclusion list.
+	Excluded int
+}
+
+type Removal struct {
+	Binding rbac.ObjectRef `json:"binding"`
+	Role    rbac.ObjectRef `json:"role"`
+	// WholeBinding is true when every subject of the binding is unused, so the
+	// binding itself can be deleted. Otherwise remove only Subjects from it.
+	WholeBinding bool           `json:"wholeBinding"`
+	Subjects     []rbac.Subject `json:"subjects"`
+	Note         string         `json:"note,omitempty"`
+}
+
+// tuple is one element of a rule's cross product.
+type tuple struct {
+	verb, apiGroup, resource, url string
+	reasons                       []string
+}
+
+func (t tuple) rule(names []string) rbacv1.PolicyRule {
+	if t.url != "" {
+		return rbacv1.PolicyRule{Verbs: []string{t.verb}, NonResourceURLs: []string{t.url}}
+	}
+	return rbacv1.PolicyRule{Verbs: []string{t.verb}, APIGroups: []string{t.apiGroup}, Resources: []string{t.resource}, ResourceNames: names}
+}
+
+// concrete is a seen request shape, or a tuple kept verbatim.
+type concrete struct{ verb, apiGroup, resource, url string }
+
+type tupleUse struct {
+	count int64
+	seen  map[concrete]bool
+}
+
+type grantState struct {
+	grant   rbac.Grant
+	tuples  []tuple
+	uses    []tupleUse
+	matched []int // usage indices
+	count   int64
+	verdict rbac.Verdict
+	reason  string
+}
+
+func expand(rule rbacv1.PolicyRule, nameReason string) []tuple {
+	var out []tuple
+	withName := func(rs []string) []string {
+		if nameReason != "" {
+			return append(rs, nameReason)
+		}
+		return rs
+	}
+	if len(rule.NonResourceURLs) > 0 {
+		for _, v := range rule.Verbs {
+			for _, u := range rule.NonResourceURLs {
+				out = append(out, tuple{verb: v, url: u, reasons: withName(nil)})
+			}
+		}
+	}
+	for _, v := range rule.Verbs {
+		for _, g := range rule.APIGroups {
+			for _, r := range rule.Resources {
+				out = append(out, tuple{verb: v, apiGroup: g, resource: r, reasons: withName(tupleReasons(v, g, r))})
+			}
+		}
+	}
+	return out
+}
+
+// nameReason explains why a resourceNames rule is unobservable: its object
+// names were not recorded for the whole window.
+func nameReason(rule rbacv1.PolicyRule, w rbac.Window) string {
+	if len(rule.ResourceNames) == 0 {
+		return ""
+	}
+	full := map[[2]string]bool{}
+	for _, n := range w.NamedResources {
+		if n.Since.IsZero() || !n.Since.After(w.Start) {
+			full[[2]string{n.APIGroup, n.Resource}] = true
+		}
+	}
+	for _, g := range rule.APIGroups {
+		for _, r := range rule.Resources {
+			if !full[[2]string{g, r}] {
+				if g != "" {
+					r += "." + g
+				}
+				return "object names for " + r + " were not recorded for the whole window, so resourceNames cannot be checked"
+			}
+		}
+	}
+	return ""
+}
+
+func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
+	grants := rbac.ExpandGrants(s)
+	aggregated := map[string]bool{}
+	bootstrap := map[rbac.ObjectRef]bool{}
+	for _, cr := range s.ClusterRoles {
+		if cr.AggregationRule != nil {
+			aggregated[cr.Name] = true
+		}
+		if cr.Annotations[autoupdateAnnotation] == "true" {
+			bootstrap[rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: cr.Name}] = true
+		}
+	}
+	for _, r := range s.Roles {
+		if r.Annotations[autoupdateAnnotation] == "true" {
+			bootstrap[rbac.ObjectRef{Kind: rbac.KindRole, Namespace: r.Namespace, Name: r.Name}] = true
+		}
+	}
+	for _, b := range s.ClusterRoleBindings {
+		if b.Annotations[autoupdateAnnotation] == "true" {
+			bootstrap[rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: b.Name}] = true
+		}
+	}
+	for _, b := range s.RoleBindings {
+		if b.Annotations[autoupdateAnnotation] == "true" {
+			bootstrap[rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}] = true
+		}
+	}
+
+	byUser := map[string][]int{}
+	byGroup := map[string][]int{}
+	groupsOf := map[string][]string{}
+	for i, u := range usage {
+		name := u.Subject.Username()
+		byUser[name] = append(byUser[name], i)
+		for _, g := range u.Groups {
+			byGroup[g] = append(byGroup[g], i)
+			if !contains(groupsOf[name], g) {
+				groupsOf[name] = append(groupsOf[name], g)
+			}
+		}
+	}
+
+	states := make([]*grantState, len(grants))
+	applying := make([][]int, len(usage))
+	for gi, g := range grants {
+		st := &grantState{grant: g, tuples: expand(g.Rule, nameReason(g.Rule, w))}
+		st.uses = make([]tupleUse, len(st.tuples))
+		candidates := byUser[g.Subject.Username()]
+		if g.Subject.Kind == rbac.KindGroup {
+			candidates = byGroup[g.Subject.Name]
+		}
+		for _, ui := range candidates {
+			u := usage[ui]
+			if !g.InScope(u.AccessKey) || !rbac.RuleAllows(u.Request(), &g.Rule) {
+				continue
+			}
+			st.matched = append(st.matched, ui)
+			st.count += u.Count
+			applying[ui] = append(applying[ui], gi)
+			for ti, t := range st.tuples {
+				tr := t.rule(g.Rule.ResourceNames)
+				if !rbac.RuleAllows(u.Request(), &tr) {
+					continue
+				}
+				use := &st.uses[ti]
+				use.count += u.Count
+				if use.seen == nil {
+					use.seen = map[concrete]bool{}
+				}
+				if u.NonResourceURL != "" {
+					use.seen[concrete{verb: u.Verb, url: u.NonResourceURL}] = true
+				} else {
+					use.seen[concrete{verb: u.Verb, apiGroup: u.APIGroup, resource: u.CombinedResource()}] = true
+				}
+			}
+		}
+		st.verdict, st.reason = classify(st)
+		states[gi] = st
+	}
+
+	coveredBy := markRedundant(states, applying)
+	suggestions, notes := suggest(states, aggregated, bootstrap)
+
+	res := Result{Window: w}
+	for gi, st := range states {
+		if !opts.IncludeSystem && excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()]) {
+			continue
+		}
+		f := rbac.Finding{
+			Grant:         st.grant,
+			Verdict:       st.verdict,
+			MatchedCount:  st.count,
+			ObservedVerbs: observedVerbs(usage, st.matched),
+			Permissions:   permissions(st),
+			Reason:        st.reason,
+			CoveredBy:     coveredBy[gi],
+			Note:          notes[gi],
+			Suggestion:    suggestions[gi],
+		}
+		res.Findings = append(res.Findings, f)
+	}
+	res.Removals, res.Excluded = removals(states, groupsOf, bootstrap, opts)
+	return res
+}
+
+func classify(st *grantState) (rbac.Verdict, string) {
+	var reasons []string
+	used := false
+	for ti, t := range st.tuples {
+		if st.uses[ti].count > 0 {
+			used = true
+		}
+		for _, r := range t.reasons {
+			if !slices.Contains(reasons, r) {
+				reasons = append(reasons, r)
+			}
+		}
+	}
+	switch {
+	case used:
+		return rbac.Used, ""
+	case len(reasons) > 0:
+		return rbac.Unobservable, strings.Join(reasons, "; ")
+	}
+	return rbac.Unused, ""
+}
+
+func hasReasons(st *grantState) bool {
+	return slices.ContainsFunc(st.tuples, func(t tuple) bool { return len(t.reasons) > 0 })
+}
+
+// markRedundant marks a Used, fully observable grant Redundant when every
+// request it allowed was also allowed by another grant still standing. Grants
+// are visited least-used first, and a grant is only marked while its covering
+// grants remain unmarked, so every request keeps at least one grant that is
+// not Redundant.
+func markRedundant(states []*grantState, applying [][]int) map[int][]rbac.GrantRef {
+	order := make([]int, 0, len(states))
+	for gi, st := range states {
+		if st.verdict == rbac.Used && !hasReasons(st) {
+			order = append(order, gi)
+		}
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Or(cmp.Compare(states[a].count, states[b].count), rbac.CompareGrants(states[a].grant, states[b].grant))
+	})
+	out := map[int][]rbac.GrantRef{}
+	for _, gi := range order {
+		var cover []rbac.GrantRef
+		covered := true
+		for _, ui := range states[gi].matched {
+			other := slices.IndexFunc(applying[ui], func(o int) bool { return o != gi && states[o].verdict != rbac.Redundant })
+			if other < 0 {
+				covered = false
+				break
+			}
+			ref := states[applying[ui][other]].grant.Ref()
+			if !slices.Contains(cover, ref) {
+				cover = append(cover, ref)
+			}
+		}
+		if covered {
+			states[gi].verdict = rbac.Redundant
+			slices.SortFunc(cover, compareGrantRefs)
+			out[gi] = cover
+		}
+	}
+	return out
+}
+
+func compareGrantRefs(a, b rbac.GrantRef) int {
+	return cmp.Or(rbac.CompareRefs(a.Binding, b.Binding), rbac.CompareRefs(a.Role, b.Role), cmp.Compare(a.RuleIndex, b.RuleIndex))
+}
+
+// suggest computes role edits per rule location. Grants whose rules are the
+// same physical rule (directly, or through aggregation) share one location,
+// and an edit is derived from the usage of every grant at that location, so
+// it cannot break another binding of the same role.
+func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]string) {
+	parent := map[rbac.RuleRef]rbac.RuleRef{}
+	var find func(r rbac.RuleRef) rbac.RuleRef
+	find = func(r rbac.RuleRef) rbac.RuleRef {
+		p, ok := parent[r]
+		if !ok || p == r {
+			parent[r] = r
+			return r
+		}
+		root := find(p)
+		parent[r] = root
+		return root
+	}
+	union := func(a, b rbac.RuleRef) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[ra] = rb
+		}
+	}
+	for _, st := range states {
+		find(st.grant.RuleRef())
+		for _, from := range st.grant.AggregatedFrom {
+			union(st.grant.RuleRef(), from)
+		}
+	}
+	members := map[rbac.RuleRef][]int{}
+	for gi, st := range states {
+		root := find(st.grant.RuleRef())
+		members[root] = append(members[root], gi)
+	}
+	isAggregated := func(r rbac.RuleRef) bool {
+		return r.Role.Kind == rbac.KindClusterRole && aggregated[r.Role.Name]
+	}
+
+	suggestions := map[int]*rbac.Suggestion{}
+	notes := map[int]string{}
+	for _, gis := range members {
+		var targets []rbac.RuleRef
+		var parents []string
+		allUnused, anyOtherUse := true, false
+		for _, gi := range gis {
+			st := states[gi]
+			for _, r := range append([]rbac.RuleRef{st.grant.RuleRef()}, st.grant.AggregatedFrom...) {
+				if isAggregated(r) {
+					if !slices.Contains(parents, r.Role.Name) {
+						parents = append(parents, r.Role.Name)
+					}
+				} else if !slices.Contains(targets, r) {
+					targets = append(targets, r)
+				}
+			}
+			if st.verdict != rbac.Unused {
+				allUnused = false
+			}
+			if st.verdict == rbac.Used || st.verdict == rbac.Redundant {
+				anyOtherUse = true
+			}
+		}
+		slices.SortFunc(targets, rbac.CompareRuleRefs)
+		slices.Sort(parents)
+
+		var note string
+		if len(parents) > 0 {
+			if len(targets) == 0 {
+				note = "rule of aggregated ClusterRole " + strings.Join(parents, ", ") + " matches no child role; the aggregation controller overwrites manual edits"
+			} else {
+				note = "aggregated ClusterRole " + strings.Join(parents, ", ") + " copies this rule from the target roles; edit those, not the aggregated role"
+			}
+		}
+
+		for _, t := range targets {
+			if bootstrap[t.Role] {
+				note = strings.TrimPrefix(note+"; ", "; ") + "bootstrap roles (" + autoupdateAnnotation + "=true) are restored by the API server on restart; set the annotation to false before editing"
+				break
+			}
+		}
+
+		var sug *rbac.Suggestion
+		if len(targets) > 0 {
+			if allUnused {
+				sug = &rbac.Suggestion{Action: rbac.RemoveRule, Targets: targets, Note: note}
+			} else if rules, changed := narrow(states, gis); changed {
+				sug = &rbac.Suggestion{Action: rbac.NarrowRule, Targets: targets, Rules: rules, Note: note}
+			}
+		}
+		for _, gi := range gis {
+			if sug != nil {
+				suggestions[gi] = sug
+			}
+			var parts []string
+			switch {
+			case states[gi].verdict == rbac.Unused && anyOtherUse:
+				parts = append(parts, "this rule is used through other bindings of the same role, so it stays in the role; remove this subject from the binding instead")
+			case states[gi].verdict == rbac.Redundant:
+				parts = append(parts, "every request this grant allowed was also allowed by the grants in coveredBy; it can go only while those stay")
+			}
+			if sug == nil && note != "" {
+				parts = append(parts, note)
+			}
+			notes[gi] = strings.Join(parts, ". ")
+		}
+	}
+	return suggestions, notes
+}
+
+// narrow keeps every tuple that is unobservable verbatim, replaces each used,
+// observable tuple by the request shapes actually seen (dropping its
+// wildcards) and drops unused observable tuples.
+func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, bool) {
+	first := states[gis[0]]
+	original := map[concrete]bool{}
+	keep := map[concrete]bool{}
+	for ti, t := range first.tuples {
+		literal := concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
+		original[literal] = true
+		if len(t.reasons) > 0 {
+			keep[literal] = true
+			continue
+		}
+		for _, gi := range gis {
+			for c := range states[gi].uses[ti].seen {
+				keep[c] = true
+			}
+		}
+	}
+	if len(keep) == len(original) {
+		same := true
+		for c := range keep {
+			if !original[c] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil, false
+		}
+	}
+	return compress(keep, first.grant.Rule.ResourceNames), true
+}
+
+// compress folds request shapes into as few rules as possible: shapes with
+// the same verbs are merged by resource, then by API group.
+func compress(keep map[concrete]bool, names []string) []rbacv1.PolicyRule {
+	verbs := map[concrete][]string{}
+	for c := range keep {
+		k := concrete{apiGroup: c.apiGroup, resource: c.resource, url: c.url}
+		verbs[k] = append(verbs[k], c.verb)
+	}
+	type byVerbs struct {
+		verbs string
+		group string
+		url   bool
+	}
+	resources := map[byVerbs][]string{}
+	for k, vs := range verbs {
+		slices.Sort(vs)
+		if k.url != "" {
+			key := byVerbs{verbs: strings.Join(vs, ","), url: true}
+			resources[key] = append(resources[key], k.url)
+			continue
+		}
+		key := byVerbs{verbs: strings.Join(vs, ","), group: k.apiGroup}
+		resources[key] = append(resources[key], k.resource)
+	}
+	groups := map[[2]string][]string{}
+	var rules []rbacv1.PolicyRule
+	for k, rs := range resources {
+		slices.Sort(rs)
+		if k.url {
+			rules = append(rules, rbacv1.PolicyRule{Verbs: strings.Split(k.verbs, ","), NonResourceURLs: rs})
+			continue
+		}
+		key := [2]string{k.verbs, strings.Join(rs, ",")}
+		groups[key] = append(groups[key], k.group)
+	}
+	for k, gs := range groups {
+		slices.Sort(gs)
+		rules = append(rules, rbacv1.PolicyRule{
+			Verbs:         strings.Split(k[0], ","),
+			APIGroups:     gs,
+			Resources:     strings.Split(k[1], ","),
+			ResourceNames: slices.Clone(names),
+		})
+	}
+	slices.SortFunc(rules, func(a, b rbacv1.PolicyRule) int {
+		return cmp.Or(
+			cmp.Compare(strings.Join(a.APIGroups, ","), strings.Join(b.APIGroups, ",")),
+			cmp.Compare(strings.Join(a.Resources, ","), strings.Join(b.Resources, ",")),
+			cmp.Compare(strings.Join(a.NonResourceURLs, ","), strings.Join(b.NonResourceURLs, ",")),
+			cmp.Compare(strings.Join(a.Verbs, ","), strings.Join(b.Verbs, ",")),
+		)
+	})
+	return rules
+}
+
+func observedVerbs(usage []rbac.Usage, matched []int) []string {
+	var out []string
+	for _, ui := range matched {
+		if !slices.Contains(out, usage[ui].Verb) {
+			out = append(out, usage[ui].Verb)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func permissions(st *grantState) []rbac.Permission {
+	out := make([]rbac.Permission, len(st.tuples))
+	for ti, t := range st.tuples {
+		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url, Count: st.uses[ti].count}
+		switch {
+		case p.Count > 0:
+			p.Verdict = rbac.Used
+		case len(t.reasons) > 0:
+			p.Verdict, p.Reason = rbac.Unobservable, strings.Join(t.reasons, "; ")
+		default:
+			p.Verdict = rbac.Unused
+		}
+		out[ti] = p
+	}
+	return out
+}
+
+func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[rbac.ObjectRef]bool, opts Options) ([]Removal, int) {
+	type bindingInfo struct {
+		role     rbac.ObjectRef
+		subjects []rbac.Subject
+		unused   map[rbac.Subject]bool
+	}
+	bindings := map[rbac.ObjectRef]*bindingInfo{}
+	for _, st := range states {
+		g := st.grant
+		b, ok := bindings[g.Binding]
+		if !ok {
+			b = &bindingInfo{role: g.Role, unused: map[rbac.Subject]bool{}}
+			bindings[g.Binding] = b
+		}
+		if _, seen := b.unused[g.Subject]; !seen {
+			b.subjects = append(b.subjects, g.Subject)
+			b.unused[g.Subject] = true
+		}
+		if st.verdict != rbac.Unused {
+			b.unused[g.Subject] = false
+		}
+	}
+
+	var out []Removal
+	excludedSubjects := map[rbac.Subject]bool{}
+	for ref, b := range bindings {
+		whole := true
+		var subjects []rbac.Subject
+		for _, s := range b.subjects {
+			hidden := !opts.IncludeSystem && excluded(s, groupsOf[s.Username()])
+			if hidden {
+				excludedSubjects[s] = true
+			}
+			if !b.unused[s] {
+				whole = false
+			} else if !hidden {
+				subjects = append(subjects, s)
+			}
+		}
+		if len(subjects) == 0 {
+			continue
+		}
+		slices.SortFunc(subjects, rbac.CompareSubjects)
+		rm := Removal{Binding: ref, Role: b.role, WholeBinding: whole, Subjects: subjects}
+		if bootstrap[ref] {
+			rm.Note = "bootstrap binding (" + autoupdateAnnotation + "=true): the API server restores it on restart; set the annotation to false before removing"
+		}
+		out = append(out, rm)
+	}
+	slices.SortFunc(out, func(a, b Removal) int { return rbac.CompareRefs(a.Binding, b.Binding) })
+	return out, len(excludedSubjects)
+}

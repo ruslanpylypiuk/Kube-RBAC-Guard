@@ -170,6 +170,17 @@ type Grant struct {
 
 func (g Grant) RuleRef() RuleRef { return RuleRef{Role: g.Role, RuleIndex: g.RuleIndex} }
 
+// GrantRef names a binding and the role rule it reaches.
+type GrantRef struct {
+	Binding   ObjectRef `json:"binding"`
+	Role      ObjectRef `json:"role"`
+	RuleIndex int       `json:"ruleIndex"`
+}
+
+func (g Grant) Ref() GrantRef {
+	return GrantRef{Binding: g.Binding, Role: g.Role, RuleIndex: g.RuleIndex}
+}
+
 // Verdict is a closed enum. The zero value is invalid and refuses to marshal.
 type Verdict uint8
 
@@ -272,7 +283,7 @@ type Finding struct {
 	// Reason explains an Unobservable verdict.
 	Reason string `json:"reason,omitempty"`
 	// CoveredBy names the grants that also allowed every request of a Redundant grant.
-	CoveredBy  []RuleRef   `json:"coveredBy,omitempty"`
+	CoveredBy  []GrantRef  `json:"coveredBy,omitempty"`
 	Note       string      `json:"note,omitempty"`
 	Suggestion *Suggestion `json:"suggestion,omitempty"`
 }
