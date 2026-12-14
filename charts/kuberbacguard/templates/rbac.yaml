@@ -1,0 +1,34 @@
+{{- include "kuberbacguard.validate" . -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "kuberbacguard.serviceAccountName" . }}
+  labels:
+    {{- include "kuberbacguard.labels" . | nindent 4 }}
+---
+# Read-only: the RBAC snapshot used for object names and by `report`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kuberbacguard.fullname" . }}
+  labels:
+    {{- include "kuberbacguard.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, clusterroles, rolebindings, clusterrolebindings]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kuberbacguard.fullname" . }}
+  labels:
+    {{- include "kuberbacguard.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kuberbacguard.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kuberbacguard.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}

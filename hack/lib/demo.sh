@@ -1,0 +1,122 @@
+# shellcheck shell=bash
+# The demo/excess scenario shared by the end-to-end scripts. The caller sets
+# CTX (kube context) and WORK (scratch directory) before sourcing.
+#
+# ServiceAccount demo/excess is granted get,list,watch,create,delete on pods,
+# get on secrets, and get,create on pods/exec. As that ServiceAccount the
+# scenario runs get pods, get pod, a brief watch, and exec. The pass
+# predicate: get,list,watch pods and get,create pods/exec Used, create,delete
+# pods and get secrets Unused, and a suggestion to narrow pods to get,list,watch.
+
+POD_IMAGE=${POD_IMAGE:-busybox:1.37}
+
+step() { echo "e2e: $*"; }
+k() { kubectl --context "$CTX" "$@"; }
+sa() { kubectl --kubeconfig="$WORK/excess.kubeconfig" --cache-dir="$WORK/kube-cache" "$@"; }
+
+demo_setup() {
+	step "creating demo/excess"
+	k delete namespace demo --ignore-not-found --wait=true >/dev/null
+	k create namespace demo >/dev/null
+	k apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: excess, namespace: demo}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: excess, namespace: demo}
+rules:
+- {apiGroups: [""], resources: [pods], verbs: [get, list, watch, create, delete]}
+- {apiGroups: [""], resources: [secrets], verbs: [get]}
+- {apiGroups: [""], resources: [pods/exec], verbs: [get, create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: excess, namespace: demo}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: excess}
+subjects:
+- {kind: ServiceAccount, name: excess, namespace: demo}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: target, namespace: demo}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - {name: main, image: $POD_IMAGE, imagePullPolicy: IfNotPresent, command: [sleep, "3600"]}
+EOF
+	k -n demo wait --for=condition=Ready pod/target --timeout=180s >/dev/null
+}
+
+# demo_kubeconfig writes $WORK/excess.kubeconfig with a token for demo/excess.
+demo_kubeconfig() {
+	local kcfg=$WORK/excess.kubeconfig server token
+	kubectl config view --raw --minify --context "$CTX" -o json >"$WORK/admin.json"
+	server=$(jq -r '.clusters[0].cluster.server' "$WORK/admin.json")
+	jq -r '.clusters[0].cluster["certificate-authority-data"]' "$WORK/admin.json" | base64 -d >"$WORK/ca.crt"
+	token=$(k -n demo create token excess --duration=10m)
+	kubectl config --kubeconfig="$kcfg" set-cluster e2e --server="$server" --certificate-authority="$WORK/ca.crt" --embed-certs=true >/dev/null
+	kubectl config --kubeconfig="$kcfg" set-credentials excess --token="$token" >/dev/null
+	kubectl config --kubeconfig="$kcfg" set-context e2e --cluster=e2e --user=excess --namespace=demo >/dev/null
+	kubectl config --kubeconfig="$kcfg" use-context e2e >/dev/null
+	[[ $(sa auth whoami -o jsonpath='{.status.userInfo.username}') == system:serviceaccount:demo:excess ]] ||
+		{ echo "e2e: token does not authenticate as the ServiceAccount" >&2; return 1; }
+}
+
+demo_list() { sa get pods >/dev/null; }
+demo_get() { sa get pod target >/dev/null; }
+demo_exec() { sa exec target -- true; }
+
+# demo_watch holds a watch on pods for three seconds.
+demo_watch() {
+	# Background kubectl itself, not the sa function, so kill reaches it.
+	kubectl --kubeconfig="$WORK/excess.kubeconfig" --cache-dir="$WORK/kube-cache" get pods -w >/dev/null 2>&1 &
+	local watch=$!
+	sleep 3
+	kill "$watch" 2>/dev/null || true
+	wait "$watch" 2>/dev/null || true
+}
+
+# demo_check prints one line per predicate check for a JSON report and
+# returns the number of failed checks.
+demo_check() {
+	local report=$1 failures=0 rules
+	rules='.subjects[]
+	| select(.subject == {"kind": "ServiceAccount", "name": "excess", "namespace": "demo"})
+	| .bindings[]
+	| select(.binding == {"kind": "RoleBinding", "namespace": "demo", "name": "excess"}
+		and .role == {"kind": "Role", "namespace": "demo", "name": "excess"})
+	| .rules[]'
+	expect() { # description, jq filter, expected value
+		local got
+		got=$(jq -c "$2" "$report" 2>/dev/null || echo "(no report)")
+		if [[ $got == "$3" ]]; then
+			printf '  PASS  %-36s %s\n' "$1" "$got"
+		else
+			printf '  FAIL  %-36s got %s, want %s\n' "$1" "$got" "$3"
+			failures=$((failures + 1))
+		fi
+	}
+	permission() { # verb resource
+		echo "[$rules | .permissions[] | select(.apiGroup == \"\" and .resource == \"$2\" and .verb == \"$1\") | .verdict]"
+	}
+	rule() { # resource
+		echo "[$rules | select(.rule.resources == [\"$1\"])"
+	}
+	local v
+	for v in get list watch; do expect "$v pods" "$(permission "$v" pods)" '["Used"]'; done
+	for v in get create; do expect "$v pods/exec" "$(permission "$v" pods/exec)" '["Used"]'; done
+	for v in create delete; do expect "$v pods" "$(permission "$v" pods)" '["Unused"]'; done
+	expect "get secrets" "$(permission get secrets)" '["Unused"]'
+	expect "pods/exec rule verdict" "$(rule pods/exec) | .verdict]" '["Used"]'
+	expect "secrets rule verdict" "$(rule secrets) | .verdict]" '["Unused"]'
+	expect "pods rule suggestion" "$(rule pods) | .suggestion | {action, rules}]" \
+		'[{"action":"NarrowRule","rules":[{"verbs":["get","list","watch"],"apiGroups":[""],"resources":["pods"]}]}]'
+	return "$failures"
+}
+
+# demo_markdown prints the demo/excess section of a Markdown report.
+demo_markdown() {
+	sed -n '/^### ServiceAccount:demo\/excess/,/^### /p' "$1" | sed '$d'
+}

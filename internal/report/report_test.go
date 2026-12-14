@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,4 +81,22 @@ func TestGoldenMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "report.golden.md", buf.Bytes())
+}
+
+// The API server retries a rejected batch and then drops it; the report must
+// not claim it is never retried.
+func TestConfidenceWebhookRejections(t *testing.T) {
+	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Rejected: 2}}), "\n")
+	if strings.Contains(got, "does not retry") || !strings.Contains(got, "2 distinct webhook batch(es) were rejected") ||
+		!strings.Contains(got, "retries") {
+		t.Fatalf("confidence:\n%s", got)
+	}
+}
+
+// A delivery refused with 429 is retried; one refused every time is dropped.
+func TestConfidenceWebhookThrottled(t *testing.T) {
+	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Throttled: 3}}), "\n")
+	if !strings.Contains(got, "3 webhook deliveries were refused with 429") {
+		t.Fatalf("confidence:\n%s", got)
+	}
 }

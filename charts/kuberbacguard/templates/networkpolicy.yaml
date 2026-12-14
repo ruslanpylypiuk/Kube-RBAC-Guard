@@ -1,0 +1,35 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $webhook := and (eq .Values.mode "webhook") .Values.networkPolicy.webhookFrom }}
+{{- $metrics := .Values.networkPolicy.metricsFrom }}
+# Admits only the listed peers on each port. A port whose list is empty gets
+# no rule, so nothing can reach it: a rule without `from` would admit every
+# peer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kuberbacguard.fullname" . }}
+  labels:
+    {{- include "kuberbacguard.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kuberbacguard.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  {{- if or $webhook $metrics }}
+  ingress:
+    {{- if $webhook }}
+    - ports:
+        - port: webhook
+      from:
+        {{- toYaml .Values.networkPolicy.webhookFrom | nindent 8 }}
+    {{- end }}
+    {{- with $metrics }}
+    - ports:
+        - port: metrics
+      from:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}

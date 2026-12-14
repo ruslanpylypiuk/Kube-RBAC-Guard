@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
@@ -28,6 +29,21 @@ type Store interface {
 	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
 }
 
+// Observer is told what the collector does, for metrics. It is called with
+// the collector's lock held and must not block.
+type Observer interface {
+	// Event gets counted, denied, skipped or malformed for every event read.
+	Event(result string)
+	Flushed(took time.Duration, err error)
+	PendingKeys(n int)
+}
+
+type nopObserver struct{}
+
+func (nopObserver) Event(string)                 {}
+func (nopObserver) Flushed(time.Duration, error) {}
+func (nopObserver) PendingKeys(int)              {}
+
 type Config struct {
 	Cluster  string
 	SourceID string
@@ -38,7 +54,12 @@ type Config struct {
 	// which resources need object names. Without it no new names are recorded.
 	Snapshot        func(ctx context.Context) (rbac.Snapshot, error)
 	SnapshotRefresh time.Duration
-	Logf            func(format string, args ...any)
+	// IdleGap, when set, records a gap at start if the stored window ended
+	// longer ago than this. A push source sets it: whatever the sender gave
+	// up on while the collector was down is missing.
+	IdleGap  time.Duration
+	Observer Observer
+	Logf     func(format string, args ...any)
 }
 
 type Collector struct {
@@ -54,6 +75,11 @@ type Collector struct {
 	named      map[[2]string]time.Time
 	patterns   []rbac.NamedResource
 	lastEvent  time.Time
+	// failed is the first store error. After it nothing is committed again,
+	// so no event emitted before it can be acknowledged by a later flush. It
+	// is atomic so that Err, which /healthz calls, never waits for a flush.
+	failed atomic.Pointer[error]
+	stop   context.CancelFunc
 }
 
 func New(cfg Config, store Store) *Collector {
@@ -65,6 +91,9 @@ func New(cfg Config, store Store) *Collector {
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.Observer == nil {
+		cfg.Observer = nopObserver{}
 	}
 	return &Collector{cfg: cfg, store: store}
 }
@@ -78,7 +107,41 @@ func (c *Collector) RecordGap(msg string) {
 	c.dirty = true
 }
 
-// Run collects until the source ends or ctx is cancelled, then flushes.
+// RecordBatch counts a webhook delivery in the window. Call it for an
+// accepted batch before the flush that commits its events, so the count
+// commits with them.
+func (c *Collector) RecordBatch(accepted bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if accepted {
+		c.delta.WebhookBatches.Received++
+	} else {
+		c.delta.WebhookBatches.Rejected++
+	}
+	c.dirty = true
+}
+
+// RecordThrottled counts a webhook delivery refused because the collector
+// was busy.
+func (c *Collector) RecordThrottled() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.delta.WebhookBatches.Throttled++
+	c.dirty = true
+}
+
+// Err returns the store error that stopped the collector, if any. It does
+// not take the collector's lock.
+func (c *Collector) Err() error {
+	if err := c.failed.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// Run collects until the source ends or ctx is cancelled, then flushes. A
+// failed flush stops the run: the source rereads from the saved cursor, or
+// the sender retries every delivery that was not acknowledged.
 func (c *Collector) Run(ctx context.Context, src Source) error {
 	_, stored, err := c.store.Usage(ctx, c.cfg.Cluster)
 	if err != nil {
@@ -102,11 +165,17 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	c.resetDelta()
 	c.mu.Unlock()
 
+	if idle := time.Since(stored.End); c.cfg.IdleGap > 0 && !stored.End.IsZero() && idle > c.cfg.IdleGap {
+		c.RecordGap(fmt.Sprintf("no events were received for %s before this start (last event %s); deliveries the sender gave up on in that time are missing",
+			idle.Round(time.Second), stored.End.Format(time.RFC3339)))
+	}
 	c.refreshSnapshot(ctx)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var flushErr error
+	c.mu.Lock()
+	c.stop = cancel
+	c.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -119,11 +188,7 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 			case <-runCtx.Done():
 				return
 			case <-flush.C:
-				if err := c.Flush(runCtx); err != nil && runCtx.Err() == nil {
-					flushErr = err
-					cancel()
-					return
-				}
+				c.Flush(runCtx) // a store error is kept in c.failed and cancels runCtx
 			case <-refresh.C:
 				c.refreshSnapshot(runCtx)
 			}
@@ -133,8 +198,8 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	runErr := src.Run(runCtx, from, c.emit)
 	cancel()
 	<-done
-	if flushErr != nil {
-		return fmt.Errorf("flush: %w", flushErr)
+	if err := c.Err(); err != nil {
+		return fmt.Errorf("flush: %w", err)
 	}
 	final, finalCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer finalCancel()
@@ -151,6 +216,7 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	c.dirty = true
 	if ev == nil {
 		c.delta.EventsMalformed++
+		c.cfg.Observer.Event("malformed")
 		return nil
 	}
 	c.delta.EventsSeen++
@@ -168,8 +234,12 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	switch outcome {
 	case audit.Counted:
 		c.delta.EventsCounted++
+		c.cfg.Observer.Event("counted")
 	case audit.Denied:
 		c.delta.EventsDenied++
+		c.cfg.Observer.Event("denied")
+	default:
+		c.cfg.Observer.Event("skipped")
 	}
 	for _, a := range accesses {
 		u, ok := c.usage[a.Key]
@@ -186,13 +256,21 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 			}
 		}
 	}
+	c.cfg.Observer.PendingKeys(len(c.usage))
 	return nil
 }
 
-// Flush writes the aggregated deltas and the latest cursor in one transaction.
+// Flush writes the aggregated deltas and the latest cursor in one
+// transaction. It returns nil only when everything emitted before the call is
+// committed, so a source that acknowledges deliveries may ack after it. A
+// store error is permanent for this collector and stops its run; a flush
+// interrupted by ctx keeps the deltas for the next one.
 func (c *Collector) Flush(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.Err(); err != nil {
+		return err
+	}
 	if !c.dirty {
 		return nil
 	}
@@ -209,12 +287,23 @@ func (c *Collector) Flush(ctx context.Context) error {
 	cursor.Pending = c.normalizer.Pending()
 	w := c.delta
 	w.NamedResources = slices.Clone(c.patterns)
-	if err := c.store.Flush(ctx, deltas, w, cursor); err != nil {
+	began := time.Now()
+	err := c.store.Flush(ctx, deltas, w, cursor)
+	c.cfg.Observer.Flushed(time.Since(began), err)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.failed.Store(&err)
+			c.cfg.Logf("flush failed, stopping: %v", err)
+			if c.stop != nil {
+				c.stop()
+			}
+		}
 		return err
 	}
 	c.usage = map[rbac.AccessKey]*rbac.Usage{}
 	c.resetDelta()
 	c.dirty = false
+	c.cfg.Observer.PendingKeys(0)
 	return nil
 }
 
