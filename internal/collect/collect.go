@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
@@ -75,8 +76,9 @@ type Collector struct {
 	patterns   []rbac.NamedResource
 	lastEvent  time.Time
 	// failed is the first store error. After it nothing is committed again,
-	// so no event emitted before it can be acknowledged by a later flush.
-	failed error
+	// so no event emitted before it can be acknowledged by a later flush. It
+	// is atomic so that Err, which /healthz calls, never waits for a flush.
+	failed atomic.Pointer[error]
 	stop   context.CancelFunc
 }
 
@@ -128,11 +130,13 @@ func (c *Collector) RecordThrottled() {
 	c.dirty = true
 }
 
-// Err returns the store error that stopped the collector, if any.
+// Err returns the store error that stopped the collector, if any. It does
+// not take the collector's lock.
 func (c *Collector) Err() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.failed
+	if err := c.failed.Load(); err != nil {
+		return *err
+	}
+	return nil
 }
 
 // Run collects until the source ends or ctx is cancelled, then flushes. A
@@ -264,8 +268,8 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 func (c *Collector) Flush(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.failed != nil {
-		return c.failed
+	if err := c.Err(); err != nil {
+		return err
 	}
 	if !c.dirty {
 		return nil
@@ -288,7 +292,7 @@ func (c *Collector) Flush(ctx context.Context) error {
 	c.cfg.Observer.Flushed(time.Since(began), err)
 	if err != nil {
 		if ctx.Err() == nil {
-			c.failed = err
+			c.failed.Store(&err)
 			c.cfg.Logf("flush failed, stopping: %v", err)
 			if c.stop != nil {
 				c.stop()

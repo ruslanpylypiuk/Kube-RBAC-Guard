@@ -14,6 +14,7 @@ import (
 
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
@@ -263,4 +264,41 @@ func TestSharedAuditIDCountsEachRequest(t *testing.T) {
 			t.Fatalf("counts %v, want %v", got, want)
 		}
 	})
+}
+
+type slowStore struct {
+	*store.SQLite
+	entered, release chan struct{}
+}
+
+func (s *slowStore) Flush(ctx context.Context, d []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
+	close(s.entered)
+	<-s.release
+	return s.SQLite.Flush(ctx, d, w, c)
+}
+
+// Liveness reads Err, so it must answer while a slow flush holds the lock.
+func TestErrDoesNotWaitForAFlush(t *testing.T) {
+	st := &slowStore{SQLite: openStore(t, t.TempDir()), entered: make(chan struct{}), release: make(chan struct{})}
+	c := New(Config{Cluster: "kind", SourceID: "webhook", FlushInterval: time.Hour}, st)
+	c.normalizer = audit.NewNormalizer("kind", nil, nil, 0)
+	c.usage = map[rbac.AccessKey]*rbac.Usage{}
+	c.RecordGap("make the collector dirty")
+	flushed := make(chan error, 1)
+	go func() { flushed <- c.Flush(context.Background()) }()
+	<-st.entered
+	answered := make(chan error, 1)
+	go func() { answered <- c.Err() }()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatalf("Err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Err blocked while a flush was in progress")
+	}
+	close(st.release)
+	if err := <-flushed; err != nil {
+		t.Fatal(err)
+	}
 }
