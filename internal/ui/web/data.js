@@ -26,7 +26,7 @@ export async function loadView(idle, etag = '') {
 }
 
 /* Adds an exception (POST with its body) or removes one (DELETE with its id). Resolves to the server's answer;
-   rejects with the server's reason. */
+   rejects with the server's reason and its status. */
 export async function changeException(method, { body, id } = {}) {
   const res = await fetch(EXCEPTIONS_URL + (id ? '/' + encodeURIComponent(id) : ''), {
     method, credentials: 'same-origin', cache: 'no-store',
@@ -37,5 +37,5 @@ export async function changeException(method, { body, id } = {}) {
   if (res.status === 401) throw new Error('Your session has ended. Reload the page to sign in again.');
   let reason = '';
   try { reason = (await res.json()).error || ''; } catch { /* not JSON */ }
-  throw new Error(reason ? reason[0].toUpperCase() + reason.slice(1) + (reason.endsWith('.') ? '' : '.') : `The server answered ${res.status}.`);
+  throw Object.assign(new Error(reason ? reason[0].toUpperCase() + reason.slice(1) + (reason.endsWith('.') ? '' : '.') : `The server answered ${res.status}.`), { status: res.status });
 }

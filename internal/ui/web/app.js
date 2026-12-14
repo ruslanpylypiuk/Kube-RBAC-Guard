@@ -3,12 +3,12 @@ import { $, esc, clamp, plural, f1, iconHtml, markHtml, loadIcons } from './util
 import { loadView, changeException } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
-  subjectKey, scopeText, dateText,
+  subjectKey, scopeText, dateText, untilText,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy, exceptTarget, exceptForm, showAll, grantText } from './panel.js';
+import { drawPanel, handleCopy, exceptTarget, exceptForm, exceptText, showAll, grantText } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
 /* The idle threshold with none in the link. Weekly jobs, such as backups and reports, are the longest common regular
@@ -484,46 +484,97 @@ panel.addEventListener('click', e => {
   }
   const except = e.target.closest('button[data-except]'), remove = e.target.closest('button[data-remove]');
   if (except) return openExcept(except);
-  if (e.target.closest('[data-cancel]')) return closeExcept(true);
   if (remove) return removeException(remove);
   const button = e.target.closest('button.copy');
   if (button && M && M.byId.has(st.pin)) handleCopy(button, M.byId.get(st.pin));
 });
 
 /* ---------- exceptions: added from the pinned panel and chain, removed there and from the list in the header ---------- */
-const motion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-let draft = null; // the open except form: { target, opener }
+const dlg = $('#except'), toasts = $('#toasts');
+let draft = null; // the open except dialog: { target, node, opener, origin }
 
-/* opener is an except button of the panel, or a never-used verb of the pinned chain. The form opens under the panel's
-   head for all findings, in the role or the rule otherwise; a verb of the chain also flashes the rule it opens in. */
+/* The selector that finds opener again after the panel and the chain are drawn anew. */
+function selectorOf(el) {
+  const keys = ['except', 'b', 'r', 'p', 'refs'].filter(k => el.dataset[k] != null);
+  return (el.closest('#chain') ? '#chain ' : '#panel ') + el.tagName.toLowerCase() + keys.map(k => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
+}
+const GAP = 8, EDGE = 12, NARROW = 640;
+/* Next to what opened it: under it, over it, or beside it, whichever has room first; centred in a narrow or short window. */
+function placeExcept() {
+  const a = draft.opener.isConnected ? draft.opener.getBoundingClientRect() : null;
+  const w = dlg.offsetWidth, h = dlg.offsetHeight, W = innerWidth, H = innerHeight;
+  const anchored = !!a && W >= NARROW && h + 2 * EDGE <= H;
+  dlg.classList.toggle('anchored', anchored);
+  dlg.classList.remove('above');
+  if (!anchored) { dlg.style.left = dlg.style.top = ''; return; }
+  const below = a.bottom + GAP + h <= H - EDGE, above = a.top - GAP - h >= EDGE;
+  let left = clamp(a.left + a.width / 2 - w / 2, EDGE, W - w - EDGE), top;
+  if (below || above) top = below ? a.bottom + GAP : a.top - GAP - h;
+  else {
+    left = a.left - GAP - w >= EDGE ? a.left - GAP - w : clamp(a.right + GAP, EDGE, W - w - EDGE);
+    top = clamp(a.top + a.height / 2 - h / 2, EDGE, H - h - EDGE);
+  }
+  dlg.classList.toggle('above', !below && above);
+  dlg.style.left = left + 'px';
+  dlg.style.top = top + 'px';
+}
+/* opener is an except button of the panel, or a never-used verb of the pinned chain. */
 function openExcept(opener) {
   const node = M && M.byId.get(st.pin);
-  if (!node || !node.subject) return;
-  closeExcept(false);
+  if (!node || !node.subject || M.readOnly) return;
+  if (draft) closeExcept(false);
   const target = exceptTarget(opener, node);
-  const slot = target.kind === 'subject' ? panel.querySelector(':scope > .slot')
-    : panel.querySelector(`.role[data-b="${target.b}"] ${target.kind === 'binding' ? '' : `.rule[data-r="${target.r}"] `}> .slot`);
-  if (!slot) return;
-  slot.innerHTML = exceptForm(target, node, M);
-  draft = { target, opener };
+  dlg.innerHTML = exceptForm(target, node, M);
+  draft = { target, node, opener, origin: selectorOf(opener) };
   opener.setAttribute('aria-expanded', 'true');
-  slot.querySelector('input[name="reason"]').focus({ preventScroll: true });
-  slot.scrollIntoView({ block: 'nearest', behavior: motion() });
-  if (!opener.closest('#chain')) return;
-  const section = slot.closest('.rule, .role');
-  section.classList.remove('flash');
-  void section.offsetWidth;
-  section.classList.add('flash');
+  if (!opener.closest('#chain')) opener.scrollIntoView({ block: 'nearest' });
+  dlg.showModal();
+  placeExcept();
+  dlg.querySelector('input[name="reason"]').focus();
 }
 function closeExcept(refocus) {
-  const form = panel.querySelector('form.except');
-  if (form) form.remove();
-  if (draft) {
-    draft.opener.removeAttribute('aria-expanded');
-    if (refocus && draft.opener.isConnected) draft.opener.focus();
-  }
+  if (dlg.open) dlg.close();
+  if (!draft) return;
+  const { opener } = draft;
   draft = null;
+  opener.removeAttribute('aria-expanded');
+  if (refocus && opener.isConnected) opener.focus({ preventScroll: true });
 }
+const exceptBusy = () => !!dlg.querySelector('form.busy');
+/* The words that follow the choices: the target, the effect of the scope, the date it lapses, the button. */
+function syncExcept() {
+  const form = dlg.querySelector('form'), scope = form.elements.scope;
+  const all = draft.target.kind === 'subject' || (!!scope && scope.value === 'subject');
+  const t = exceptText(draft.target, draft.node, all, M.exceptionDurations.find(d => d.name === form.elements.duration.value));
+  dlg.querySelector('.target').textContent = t.what;
+  dlg.querySelector('.effect').textContent = t.effect;
+  dlg.querySelector('.until').textContent = t.until;
+  form.querySelector('.primary').textContent = t.action;
+  form.querySelector('.error').hidden = true;
+}
+dlg.addEventListener('change', () => { if (draft) syncExcept(); });
+dlg.addEventListener('click', e => { if (e.target.closest('[data-cancel]') && !exceptBusy()) closeExcept(true); });
+// a press that starts and ends on the backdrop closes it, a drag out of the reason does not
+let pressedOutside = false;
+dlg.addEventListener('pointerdown', e => { pressedOutside = e.target === dlg; });
+dlg.addEventListener('pointerup', e => { if (pressedOutside && e.target === dlg && !exceptBusy()) closeExcept(true); pressedOutside = false; });
+dlg.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    // the dialog's own: the page's Escape would unpin the panel
+    e.preventDefault();
+    e.stopPropagation();
+    if (!exceptBusy()) closeExcept(true);
+  } else if (e.key === 'Tab') {
+    // focus stays in the dialog: past the last control it goes back to the first
+    const items = [...dlg.querySelectorAll('button:not(:disabled), input:not(:disabled)')].filter(el => el.type !== 'radio' || el.checked);
+    const first = items[0], last = items.at(-1);
+    if (e.shiftKey ? document.activeElement === first : document.activeElement === last) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+  }
+});
+dlg.addEventListener('cancel', e => { e.preventDefault(); if (!exceptBusy()) closeExcept(true); });
+dlg.addEventListener('close', () => { if (draft) closeExcept(true); });
+addEventListener('resize', () => { if (draft) placeExcept(); });
+
 /* After a change the view is fetched again; focus goes to what the change left behind. */
 async function afterChange(...focus) {
   await load(true);
@@ -534,32 +585,89 @@ function busy(el, on) {
   el.classList.toggle('busy', on);
   for (const b of el.querySelectorAll('button')) b.disabled = on;
 }
-panel.addEventListener('submit', async e => {
-  const form = e.target.closest('form.except');
-  if (!form) return;
+dlg.addEventListener('submit', async e => {
   e.preventDefault();
+  const form = e.target;
   if (!draft || form.classList.contains('busy')) return;
-  // Enter in the reason field submits with the first choice, the shortest
-  const duration = (e.submitter && e.submitter.value) || M.exceptionDurations[0].name, error = form.querySelector('.error');
-  const reason = form.elements.reason.value.trim(), target = draft.target;
+  const { target, node, origin } = draft, error = form.querySelector('.error'), primary = form.querySelector('.primary');
+  const all = target.kind === 'subject' || (!!form.elements.scope && form.elements.scope.value === 'subject');
+  const duration = form.elements.duration.value, reason = form.elements.reason.value.trim();
   // a verb of the chain may stand for several permissions: one exception each
-  const bodies = form.elements.scope && form.elements.scope.value === 'subject'
-    ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies;
+  const bodies = all ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies;
+  const label = primary.textContent, created = [];
   busy(form, true);
+  form.setAttribute('aria-busy', 'true');
+  primary.textContent = 'Saving…';
   try {
-    let first = null;
-    for (const body of bodies) {
-      const created = await changeException('POST', { body: { ...body, duration, reason } });
-      first = first || created;
-    }
-    draft = null;
-    await afterChange(`[data-remove="${CSS.escape(first.id)}"]`);
+    for (const body of bodies) created.push(await changeException('POST', { body: { ...body, duration, reason } }));
   } catch (err) {
-    error.textContent = err.message || String(err);
+    const msg = err.message || String(err);
+    error.textContent = created.length ? `${msg} ${created.length} of ${bodies.length} were saved; saving again replaces them.` : msg;
     error.hidden = false;
     busy(form, false);
+    form.removeAttribute('aria-busy');
+    primary.textContent = label;
+    return;
+  }
+  closeExcept(false);
+  showToast(`Excepted ${all ? `all of ${node.name}` : target.short} ${untilText(created[0])}`, created.map(x => x.id), origin);
+  await afterChange(`[data-remove="${CSS.escape(created[0].id)}"]`, 'h2').catch(() => {});
+});
+
+/* ---------- the toast after a save: what was excepted, and Undo, which removes it again ---------- */
+const TOAST_MS = 8000;
+let toastTimer = 0;
+let undoable = null; // what Undo removes: { ids, origin }, origin finding the opener again
+function showToast(text, ids, origin) {
+  clearTimeout(toastTimer);
+  toasts.innerHTML = `<div class="toast">${markHtml('excepted')}<span class="msg">${esc(text)}</span>`
+    + (ids ? `<button class="undo" type="button">Undo</button>` : '')
+    + `<button class="btn icon" type="button" data-dismiss aria-label="Dismiss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button></div>`;
+  undoable = ids ? { ids, origin } : null;
+  armToast(ids ? TOAST_MS : 3000);
+}
+function armToast(ms) {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    const toast = toasts.firstElementChild;
+    // kept while the pointer or focus is on it, and while Undo is under way
+    if (toast && (toast.matches(':hover') || toast.contains(document.activeElement) || toast.classList.contains('busy'))) return armToast(1500);
+    hideToast();
+  }, ms);
+}
+function hideToast() {
+  clearTimeout(toastTimer);
+  const toast = toasts.firstElementChild;
+  if (!toast) return;
+  const had = toast.contains(document.activeElement);
+  toast.remove();
+  undoable = null;
+  if (had) { const h = panel.querySelector('h2'); if (h && document.body.classList.contains('pinned')) h.focus({ preventScroll: true }); }
+}
+toasts.addEventListener('click', async e => {
+  const toast = e.target.closest('.toast');
+  if (!toast) return;
+  if (e.target.closest('[data-dismiss]')) return hideToast();
+  if (!e.target.closest('.undo') || !undoable || toast.classList.contains('busy')) return;
+  const { ids, origin } = undoable;
+  busy(toast, true);
+  try {
+    for (const id of ids) {
+      // already removed elsewhere is as good as undone
+      try { await changeException('DELETE', { id }); } catch (err) { if (err.status !== 404) throw err; }
+    }
+    await load(true);
+    const back = document.querySelector(origin);
+    showToast('Exception removed', null);
+    if (back) back.focus({ preventScroll: true });
+  } catch (err) {
+    busy(toast, false);
+    toast.querySelector('.msg').textContent = `Could not undo: ${err.message || err}`;
+    armToast(TOAST_MS);
   }
 });
+toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); hideToast(); } });
+
 async function removeException(button) {
   const item = button.closest('li');
   busy(item, true);
@@ -752,11 +860,8 @@ excList.addEventListener('click', async e => {
 
 addEventListener('keydown', e => {
   const active = document.activeElement;
-  // typing a reason: no shortcuts, and Escape closes the form, not the panel
-  if (active && active.closest('form.except')) {
-    if (e.key === 'Escape') { e.preventDefault(); closeExcept(true); }
-    return;
-  }
+  // the except dialog answers its own keys
+  if (dlg.open) return;
   const open = popovers.find(p => !p.box.hidden);
   if (e.key === 'Escape' && open) { open.show(false); open.btn.focus(); return; }
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
@@ -803,8 +908,8 @@ async function load(force = false) {
 }
 async function refresh() {
   try {
-    // an open except form is not swept away by a newer view
-    if (!raw || (!document.hidden && !panel.querySelector('form.except'))) await load();
+    // an open except dialog is not swept away by a newer view
+    if (!raw || (!document.hidden && !dlg.open)) await load();
   } catch (err) {
     // a threshold from an old link that the server does not offer: the default, then the whole window
     if (err.status === 400 && st.idle && !raw) {

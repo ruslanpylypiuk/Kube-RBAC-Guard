@@ -2,7 +2,7 @@
    exceptions that keep never-used permissions, with the actions that add and remove them. */
 import {
   CLUSTER, MANAGED_TIP, bindingsOf, roleKey, subjectKey, staysInRole, verbOrder, verdictClass, roleManaged,
-  managedBinding, exceptedTip, untilText, scopeText,
+  managedBinding, exceptedTip, untilText, scopeText, dateText,
 } from './model.js';
 import { esc, plural, fmt, iconHtml, markHtml } from './util.js';
 
@@ -124,7 +124,6 @@ function ruleSection(b, r, model, bi, ri) {
   if (!model.readOnly && !managed && unusedIn(r) > 1) {
     h += `<p class="actions"><button class="link" type="button" data-except="rule" data-b="${bi}" data-r="${ri}">Except the ${unusedIn(r)} never-used permissions of this rule…</button></p>`;
   }
-  h += `<div class="slot"></div>`;
   const sg = r.suggestion, shared = staysInRole(r);
   if (r.coveredBy && r.coveredBy.length) h += `<p class="advice"><b>Redundant.</b> Covered by ${r.coveredBy.map(c => `${esc(c.role.name)} rules[${c.ruleIndex}]`).join(', ')}.</p>`;
   if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason) : r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + `</section>`;
@@ -174,7 +173,7 @@ function roleSection(node, model, b, index) {
   if (roleManaged(b)) h += `<p class="note">To edit anyway, first set the annotation rbac.authorization.kubernetes.io/autoupdate to false.</p>`;
   if (removal) h += removalAdvice(node, removal, model.within);
   if (offer) h += `<p class="actions"><button class="link" type="button" data-except="binding" data-b="${index}">Except everything never used in ${esc(b.role.name)}…</button></p>`;
-  return h + `<div class="slot"></div>` + rules.map((r, ri) => ruleSection(b, r, model, index, ri)).join('') + `</section>`;
+  return h + rules.map((r, ri) => ruleSection(b, r, model, index, ri)).join('') + `</section>`;
 }
 
 /* "Role traefik via ClusterRoleBinding traefik", or for all findings of an identity, every binding of it. */
@@ -191,27 +190,30 @@ function exceptionsSection(node, model) {
     + `</li>`).join('') + `</ul>`;
 }
 
-/* ---------- except: what a clicked action covers, and the form that asks for how long ---------- */
-// labels for the server's exception durations
-const DURATION_LABELS = { '7d': '1 week', '30d': '1 month', never: 'Never warn' };
+/* ---------- except: what a clicked action covers, and the dialog that asks for how long and why ---------- */
+// labels for the server's exception durations; a month is the default, long enough for a monthly job to show up
+const DURATION_LABELS = { '7d': '1 week', '30d': '1 month', never: 'Forever' };
+const DEFAULT_DURATION = '30d';
 
 const identityOf = node => node.type === 'workload' ? `${node.ns}/${node.sa}` : node.ns === CLUSTER ? node.name : `${node.ns}/${node.name}`;
-const allFor = node => `All findings for ${node.name}`;
-const allDetail = node => `every permission ${identityOf(node)} does not use, in every binding, now and later`;
+const permName = p => p.nonResourceURL || p.resource + (p.apiGroup ? '.' + p.apiGroup : '');
+const unusedOf = b => (b.rules || []).reduce((n, r) => n + unusedIn(r), 0);
 
-/* What an except action in the panel of node covers: the request bodies (without duration and reason), a name, and
-   where its form goes: under the panel's head for all findings, else in role b, rule r. el is a button of the panel
-   with data-except, or a never-used verb in the pinned chain with data-refs: [rule, permission] indexes into binding b. */
+/* What an except action in the panel of node covers: the request bodies (without duration and reason), how many findings
+   they hide, and names for it: label for the scope switch, what for the dialog's head, short for the toast. el is a button
+   of the panel with data-except, or a never-used verb in the pinned chain with data-refs: [rule, permission] indexes into
+   binding b. */
 export function exceptTarget(el, node) {
   const d = el.dataset, subject = node.subject.subject;
-  if (d.except === 'subject') return { kind: 'subject', bodies: [{ subject, scope: { kind: 'subject' } }], title: allFor(node), detail: allDetail(node) };
+  if (d.except === 'subject') return { kind: 'subject', bodies: [{ subject, scope: { kind: 'subject' } }], count: node.stats.unused };
   const bi = +d.b, b = bindingsOf(node.subject)[bi], body = { subject, binding: b.binding, role: b.role };
   if (d.except === 'binding') {
-    return { kind: 'binding', b: bi, bodies: [{ ...body, scope: { kind: 'binding' } }], title: `Everything never used in ${b.role.name}`, detail: `through ${b.binding.kind} ${b.binding.name}` };
+    const what = `everything unused in ${b.role.name}`;
+    return { kind: 'binding', bodies: [{ ...body, scope: { kind: 'binding' } }], count: unusedOf(b), label: 'This role', what, short: what };
   }
   if (d.except === 'rule') {
-    const r = b.rules[+d.r];
-    return { kind: 'rule', b: bi, r: +d.r, bodies: [{ ...body, scope: { kind: 'rule', ruleIndex: r.ruleIndex } }], title: `This rule`, detail: `rule ${r.ruleIndex} of ${b.role.name}, its ${unusedIn(r)} never-used permissions` };
+    const r = b.rules[+d.r], what = `rule ${r.ruleIndex} of ${b.role.name}`;
+    return { kind: 'rule', bodies: [{ ...body, scope: { kind: 'rule', ruleIndex: r.ruleIndex } }], count: unusedIn(r), label: 'This rule', what, short: what };
   }
   // one permission, or the several a verb in the chain stands for: one verb of a row of resources, maybe from several rules
   const refs = d.refs ? d.refs.split(' ').map(ref => ref.split('.').map(Number)) : [[+d.r, +d.p]];
@@ -219,26 +221,50 @@ export function exceptTarget(el, node) {
   const bodies = perms.map(({ r, p }) => ({ ...body, scope: p.nonResourceURL
     ? { kind: 'permission', ruleIndex: r.ruleIndex, verb: p.verb, nonResourceURL: p.nonResourceURL }
     : { kind: 'permission', ruleIndex: r.ruleIndex, verb: p.verb, apiGroup: p.apiGroup || '', resource: p.resource } }));
-  const names = [...new Set(bodies.map(x => scopeText(x.scope).replace(/, rule \d+$/, '').replace(/^\S+ /, '')))];
-  const rules = [...new Set(perms.map(x => x.r.ruleIndex))];
+  const names = [...new Set(perms.map(x => permName(x.p)))], rules = [...new Set(perms.map(x => x.r.ruleIndex))];
+  const verb = perms[0].p.verb, n = bodies.length;
   return {
-    kind: 'permission', b: bi, r: refs[0][0], bodies, title: bodies.length === 1 ? 'This permission' : `These ${bodies.length} permissions`,
-    detail: `${perms[0].p.verb} ${names.length > 3 ? names.slice(0, 3).join(', ') + ` +${names.length - 3}` : names.join(', ')}, ${rules.length === 1 ? 'rule' : 'rules'} ${rules.join(', ')} of ${b.role.name}`,
+    kind: 'permission', bodies, count: n, label: n === 1 ? 'This permission' : `These ${n} permissions`,
+    what: `${verb} ${names.length > 3 ? names.slice(0, 3).join(', ') + ` +${names.length - 3}` : names.join(', ')} · ${rules.length === 1 ? 'rule' : 'rules'} ${rules.join(', ')} of ${b.role.name}`,
+    short: n === 1 ? `${verb} ${names[0]}` : `${n} permissions`,
   };
 }
 
-/* The except form: for a finding, a choice between it and all findings of the identity; for all findings, no choice. */
+/* The dialog's words for a scope (all: every finding of the identity) and a duration: the target in its head, the effect
+   under the scope switch, the date under the durations, and the submit button. */
+export function exceptText(target, node, all, duration) {
+  const who = identityOf(node), total = node.stats.unused, rest = Math.max(0, total - target.count);
+  const effect = all
+    ? (total === 1 ? `Hides the 1 unused permission of ${who}, and any that appear later.` : `Hides all ${total} unused permissions of ${who}, including ones that appear later.`)
+    : `Hides ${plural(target.count, 'finding')}.` + (rest ? ` ${rest} other${rest === 1 ? '' : 's'} of ${who} stay${rest === 1 ? 's' : ''} flagged.` : '');
+  return {
+    what: `${all ? 'every unused permission' : target.what} · ${who}`, effect,
+    until: duration && duration.ms ? `Warns again on ${dateText(new Date(Date.now() + duration.ms).toISOString())}.` : 'Never warns again.',
+    action: all ? `Except all of ${node.name}` : `Except ${plural(target.count, 'permission')}`,
+  };
+}
+
+const segment = (name, value, label, checked) => `<label title="${esc(label)}"><input type="radio" name="${name}" value="${esc(value)}"${checked ? ' checked' : ''}>`
+  + `<span>${esc(label)}</span></label>`;
+
+/* The except dialog: for a finding, a switch between it and all findings of the identity; for all findings, no switch.
+   A month is chosen; Enter in the reason saves. The words that follow the choices come from exceptText. */
 export function exceptForm(target, node, model) {
-  const option = (value, title, detail, checked) => `<label><input type="radio" name="scope" value="${value}"${checked ? ' checked' : ''}>`
-    + `<span><b>${esc(title)}</b><small>${esc(detail)}</small></span></label>`;
-  const head = target.kind === 'subject'
-    ? `<p class="except-head"><b>Except all findings for ${esc(node.name)}</b><span>${esc(target.detail)}</span></p>`
-    : `<fieldset class="scopes"><legend>Except</legend>${option('target', target.title, target.detail, true)}${option('subject', allFor(node), allDetail(node), false)}</fieldset>`;
-  return `<form class="except" aria-label="${esc(target.kind === 'subject' ? allFor(node) : 'Except ' + target.detail)}">${head}`
-    + `<p class="note">Stops marking it as a removal candidate for ${esc(identityOf(node))}, for everyone who opens this page. Nothing changes in the cluster.</p>`
-    + `<input name="reason" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Reason, such as: monthly backup job" aria-label="Reason (optional)">`
-    + `<div class="except-actions">${model.exceptionDurations.map(({ name }) => `<button class="btn" type="submit" value="${esc(name)}">${esc(DURATION_LABELS[name] || name)}</button>`).join('')}`
-    + `<button class="btn ghost" type="button" data-cancel>Cancel</button></div><p class="error" role="alert" hidden></p></form>`;
+  const durations = model.exceptionDurations, chosen = (durations.find(d => d.name === DEFAULT_DURATION) || durations[0]).name;
+  const all = target.kind === 'subject', t = exceptText(target, node, all, durations.find(d => d.name === chosen));
+  const scope = all ? `<p class="hint effect">${esc(t.effect)}</p>`
+    : `<fieldset class="field"><legend>Scope</legend><div class="seg">${segment('scope', 'target', target.label, true)}${segment('scope', 'subject', `All of ${node.name}`, false)}</div>`
+      + `<p class="hint effect">${esc(t.effect)}</p></fieldset>`;
+  return `<form class="except" novalidate><header><div><h2 id="exceptTitle">Add exception</h2><p id="exceptTarget" class="target">${esc(t.what)}</p></div>`
+    + `<button class="btn icon" type="button" data-cancel aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button></header>`
+    + `<div class="body">${scope}`
+    + `<fieldset class="field"><legend>Duration</legend><div class="seg">${durations.map(d => segment('duration', d.name, DURATION_LABELS[d.name] || (d.ms ? d.label : 'Forever'), d.name === chosen)).join('')}</div>`
+    + `<p class="hint until">${esc(t.until)}</p></fieldset>`
+    + `<div class="field"><label for="exceptReason">Reason <span>(optional)</span></label>`
+    + `<input id="exceptReason" name="reason" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. monthly backup job"></div>`
+    + `<p class="error" role="alert" hidden></p></div>`
+    + `<footer><p>Visible to everyone using this page. Nothing changes in the cluster.</p>`
+    + `<div class="buttons"><button class="btn" type="button" data-cancel>Cancel</button><button class="btn primary" type="submit">${esc(t.action)}</button></div></footer></form>`;
 }
 
 function pathList(node) {
@@ -273,8 +299,7 @@ export function drawPanel(panel, node, model) {
       + (t.managed ? `<span title="${esc(MANAGED_TIP)}">${markHtml('managed')}<b>${t.managed}</b> managed by Kubernetes</span>` : '')
       + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable</span>` : '') + `</div>`;
     if (t.unused && !model.readOnly) {
-      h += `<p class="except-all"><button class="btn" type="button" data-except="subject">${markHtml('excepted')}Except all for this ${node.type === 'workload' ? 'workload' : 'identity'}…</button></p>`
-        + `<div class="slot"></div>`;
+      h += `<p class="except-all"><button class="btn" type="button" data-except="subject">${markHtml('excepted')}Except all for this ${node.type === 'workload' ? 'workload' : 'identity'}…</button></p>`;
     }
   } else {
     h += `<p class="lede empty">No RBAC binding in this report names this identity, so there is nothing to trim.</p>`;
