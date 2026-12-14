@@ -42,6 +42,7 @@ Roles accumulate permissions. Nobody removes them, because nobody can prove whic
 ✅ **Safe by design -** Permissions the audit log cannot observe are reported as such, never marked for removal.</br>
 ✅ **Actionable -** Partly used rules get the narrower rule that still allows everything observed.</br>
 ✅ **Cheap to run -** One counter per subject and action, not one row per event. 2,500 events become a few hundred rows.</br>
+✅ **See it -** A read-only web UI maps every workload; hover one to see what its ServiceAccount can do and what it never used.</br>
 
 &nbsp;
 
@@ -157,6 +158,7 @@ Every rule gets one verdict:
 kuberbacguard  collect  --audit-log /var/log/kubernetes/audit.log         # tail a log file
 kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # receive the audit webhook
 kuberbacguard  report   --format markdown                                  # or --format json
+kuberbacguard  serve    --listen 127.0.0.1:8080                            # read-only web UI and /api/v1/view
 ```
 
 &nbsp;
@@ -243,6 +245,10 @@ kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
 
 Webhook mode needs a serving certificate and a webhook kubeconfig on each API server. [Read the deployment guide](docs/deploy.md)
 
+<img src="docs/images/web-ui.png" alt="The web UI: a workload is pinned, its access chain shows each rule's verbs as used with request counts or never used, and the side panel shows the rule grid and the narrowed rule as YAML." width="100%">
+
+`--set ui.enabled=true` adds a read-only web UI next to the collector, reached with `kubectl port-forward` by default, or through an Ingress with basic auth, OIDC (Dex, Keycloak, Google, Entra ID, Okta) or an authenticating proxy. [Set up the web UI](docs/deploy.md#web-ui)
+
 &nbsp;
 
 ----
@@ -253,7 +259,8 @@ Webhook mode needs a serving certificate and a webhook kubeconfig on each API se
 make test                  # unit tests
 make chart-check           # helm lint and template assertions
 make e2e-k3s               # grant, use some, collect, assert the report
-make e2e-k3s-incluster     # the same with the chart installed, in file and webhook mode
+make e2e-k3s-ui            # the same, then serve the database and check the UI's view against the report
+make e2e-k3s-incluster     # the same with the chart installed, in file mode with the UI and in webhook mode
 ```
 
 &nbsp;
@@ -343,6 +350,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 
 - [x] **Phase 1.** Audit log collection, rule matching, verdicts, narrowing suggestions, JSON and Markdown reports
 - [x] **Phase 2.** In-cluster collection in file and webhook mode, Helm chart, Prometheus metrics
+- [ ] **Phase 2b.** Read-only web UI: `serve` with sign-in and the view API (built), the map front end (in progress)
 - [ ] **Phase 3.** EKS, AKS and GKE log sources, HTML report, published container image
 - [ ] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first
 - [ ] **Phase 5.** Generated least-privilege Roles, Postgres store, multi-cluster view
@@ -355,7 +363,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 |---|---|
 | [Architecture](docs/architecture.md) | Modules, state ownership, extension points |
 | [Plan and review record](docs/plan.md) | Data shapes, phases, adversarial review findings |
-| [Deployment](docs/deploy.md) | File and webhook mode setup, TLS, NetworkPolicy, measured memory |
+| [Deployment](docs/deploy.md) | File and webhook mode setup, TLS, NetworkPolicy, the web UI and its sign-in modes, measured memory |
 
 &nbsp;
 

@@ -3,8 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
@@ -156,4 +160,179 @@ func TestOpenMigratesPhase1Database(t *testing.T) {
 	if w.EventsSeen != 8 || w.WebhookBatches != (rbac.WebhookBatches{Received: 1}) {
 		t.Fatalf("window after migration = %+v", w)
 	}
+}
+
+func TestOpenReadOnlyMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	if _, err := OpenReadOnly(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want fs.ErrNotExist", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("OpenReadOnly created %s", path)
+	}
+}
+
+// A read-only open neither migrates nor writes.
+func TestOpenReadOnlyNeverWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE windows (cluster TEXT NOT NULL PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	ctx := context.Background()
+	if err := ro.Flush(ctx, nil, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "a"}); err == nil {
+		t.Error("Flush on a read-only store succeeded")
+	}
+	var tables, columns int
+	if err := ro.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table'`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if err := ro.db.QueryRow(`SELECT count(*) FROM pragma_table_info('windows')`).Scan(&columns); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 1 || columns != 1 {
+		t.Fatalf("read-only open changed the schema: %d tables, %d columns in windows", tables, columns)
+	}
+}
+
+// A new database and its -wal and -shm are group-writable whatever the
+// umask, so a reader in the same group can take read locks.
+func TestOpenCreatesGroupWritableFiles(t *testing.T) {
+	old := syscall.Umask(0o027)
+	defer syscall.Umask(old)
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Flush(context.Background(), []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1},
+		rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{path, path + "-wal", path + "-shm"} {
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o660 {
+			t.Errorf("%s has mode %v, want 0660", filepath.Base(f), fi.Mode().Perm())
+		}
+	}
+}
+
+// A database created 0644 by an earlier version, with its -wal and -shm,
+// is group-writable after Open.
+func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(context.Background(), []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1},
+		rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{path, path + "-wal", path + "-shm"}
+	for _, f := range files {
+		if err := os.Chmod(f, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	defer s.Close()
+	for _, f := range files {
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o664 {
+			t.Errorf("%s has mode %v, want 0664", filepath.Base(f), fi.Mode().Perm())
+		}
+	}
+}
+
+// Every read sees the counts and the window of one flush, while a writer
+// in another connection keeps flushing. Each flush adds one counted event
+// and one request, so the two totals are always equal.
+func TestUsageReadsOneFlush(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	flush := func(i int) error {
+		return w.Flush(ctx, []rbac.Usage{usage("get", 1, t0.Add(time.Duration(i)*time.Second))},
+			rbac.Window{Cluster: "kind", EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"})
+	}
+	if err := flush(0); err != nil {
+		t.Fatal(err)
+	}
+	// The writer's connection is closed between runs in production too, so
+	// the reader must also cope with -wal and -shm being absent.
+	w.Close()
+	if w, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	const flushes = 300
+	done := make(chan error, 1)
+	go func() {
+		for i := 1; i <= flushes; i++ {
+			if err := flush(i); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	reads := 0
+	for writing := true; writing; reads++ {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			writing = false
+		default:
+		}
+		us, win, err := r.Usage(ctx, "kind")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var requests int64
+		for _, u := range us {
+			requests += u.Count
+		}
+		if requests != win.EventsCounted {
+			t.Fatalf("read %d tore across flushes: %d requests, window counted %d", reads, requests, win.EventsCounted)
+		}
+		if !writing && requests != flushes+1 {
+			t.Fatalf("final read: %d requests, want %d", requests, flushes+1)
+		}
+	}
+	t.Logf("%d consistent reads during %d flushes", reads, flushes)
 }

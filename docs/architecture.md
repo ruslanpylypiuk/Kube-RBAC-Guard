@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record which RBAC permissions each Kubernetes subject actually uses, from the API server audit log, and report granted-but-unused permissions as removal candidates. This document describes phases 1 and 2 as built (the pipeline, and in-cluster collection from the log file or the audit webhook) and the seams that later phases plug into. The design rationale and the adversarial review record live in [plan.md](plan.md).
+Record which RBAC permissions each Kubernetes subject actually uses, from the API server audit log, and report granted-but-unused permissions as removal candidates. This document describes phases 1, 2 and the server of 2b as built (the pipeline, in-cluster collection from the log file or the audit webhook, and the read-only web UI's server) and the seams that later phases plug into. The design rationale and the adversarial review record live in [plan.md](plan.md).
 
 ## System context
 
@@ -20,17 +20,22 @@ flowchart LR
   rbacapi -- snapshot --> report
   report --> out[JSON / Markdown]
   collect -- /metrics, /healthz --> prom[Prometheus]
+  db -- read-only --> serve[kuberbacguard serve]
+  rbacapi -- snapshot, pods, ReplicaSets, Jobs --> serve
+  serve -- page, /api/v1/view --> browser[browser]
 ```
 
-The tool is read-only toward the cluster. It needs `get, list, watch` on `roles`, `clusterroles`, `rolebindings` and `clusterrolebindings`, and read access to the audit log.
+The tool is read-only toward the cluster. It needs `get, list, watch` on `roles`, `clusterroles`, `rolebindings` and `clusterrolebindings`, and read access to the audit log. The UI also reads `pods`, `replicasets` and `jobs`.
 
 ## Module map
 
-Every package depends only on `rbac`, the domain core, except that `collect` and `source` use the pure `audit` package (`source` only for `audit.RequestID`). Only `cmd/kuberbacguard` wires packages together.
+Every package depends only on `rbac`, the domain core, except that `collect` and `source` use the pure `audit` package (`source` only for `audit.RequestID`), and `ui` assembles the view from `store`, `kube`, `analyze` and `report` behind an `auth` mode. Otherwise only `cmd/kuberbacguard` wires packages together.
 
 ```mermaid
 flowchart TB
-  cmd[cmd/kuberbacguard<br/>flags, wiring] --> collect & source & store & kube & analyze & report & metrics
+  cmd[cmd/kuberbacguard<br/>flags, wiring] --> collect & source & store & kube & analyze & report & metrics & ui
+  ui[internal/ui<br/>view cache, headers,<br/>embedded front end] --> auth[internal/auth<br/>none, basic, oidc, proxy]
+  ui --> store & kube & analyze & report
   collect[internal/collect<br/>aggregation loop, flush timer] --> audit[internal/audit<br/>normalize: event to AccessKeys]
   source[internal/source<br/>file tail, rotation-safe<br/>webhook, ack after commit] --> rbac
   source --> audit
@@ -53,7 +58,9 @@ flowchart TB
 | `source` | Reading a log, or receiving webhook batches, and producing `(event, cursor)` | shell |
 | `metrics` | Prometheus counters fed through `collect.Observer`, `/healthz` | shell |
 | `store` | Persisted counts, windows and cursors | shell |
-| `kube` | Reading RBAC objects from the API or a file | shell |
+| `kube` | Reading RBAC objects from the API or a file; resolving pods to their top-owner workloads (`ResolveWorkloads` is pure) | shell |
+| `ui` | `serve`: the view (report with system subjects flagged, workloads), built once per refresh and cached gzipped; security headers; the embedded front end | shell |
+| `auth` | The UI's sign-in modes: loopback-only `none`, bcrypt `basic` with a verified-credential cache, `oidc` with PKCE and sealed cookies, `proxy` with trusted sources | shell |
 
 ## State ownership
 
@@ -69,6 +76,9 @@ Each piece of state has one owner. This is what makes restarts exact.
 | Webhook batches not yet acknowledged | the API server, which retries any batch not answered `200` | until acknowledged or its retries run out (about two minutes) |
 | Recently delivered `(request, stage)` pairs | `source.Webhook`, a bounded set | process |
 | The first store error | `collect.Collector`; no flush commits after it and the run stops | process |
+| The UI's view, as gzipped JSON | `ui.Server`, rebuilt by one computation at a time; a failed rebuild keeps the last good view | `--refresh` (10 seconds while empty or failing) |
+| Verified basic credentials, by SHA-256 | `auth.Basic` | 5 minutes |
+| Signed-in UI sessions | the browser: an AES-GCM sealed cookie with subject, email and expiry | `--session-ttl` |
 
 A source never persists its own position. It only reports the cursor after each event. Because counts and cursor commit together, a crash rereads exactly the unflushed tail.
 

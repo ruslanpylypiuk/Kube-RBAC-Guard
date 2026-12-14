@@ -6,3 +6,4 @@
 /report*
 bin/
 node_modules/
+.k3s-ui/

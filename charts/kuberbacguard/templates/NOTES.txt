@@ -18,3 +18,13 @@ Write the report from inside the collector pod:
   POD=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }} -o name | head -1)
   kubectl -n {{ .Release.Namespace }} exec "$POD" -- kuberbacguard report \
     --db /data/kuberbacguard.db --cluster {{ .Values.cluster }} --format markdown
+{{- if .Values.ui.enabled }}
+
+The web UI runs next to the collector (auth {{ .Values.ui.auth.mode }}).
+{{- if eq .Values.ui.auth.mode "none" }} Open it through a port-forward:
+
+  kubectl -n {{ .Release.Namespace }} port-forward "$POD" 8080:{{ .Values.ui.port }}
+  open http://localhost:8080/
+{{- else }} Service {{ include "kuberbacguard.fullname" . }}-ui, port {{ .Values.ui.service.port }}; put an Ingress with TLS in front of it.
+{{- end }}
+{{- end }}

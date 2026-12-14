@@ -41,6 +41,125 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 {{- if and .Values.webhook.tls.secretName .Values.webhook.insecureHTTP -}}
 {{- fail "webhook.insecureHTTP conflicts with webhook.tls.secretName" -}}
 {{- end -}}
+{{- if .Values.ui.enabled -}}
+{{- $a := .Values.ui.auth -}}
+{{- if and (has $a.mode (list "basic" "oidc")) (not $a.secretName) -}}
+{{- fail (printf "ui.auth.mode=%s needs ui.auth.secretName (keys: htpasswd for basic; oidc-client-secret and session-key for oidc)" $a.mode) -}}
+{{- end -}}
+{{- $loopbackOnly := true -}}
+{{- range $a.proxy.trustedCIDRs -}}{{- if not (has . (list "127.0.0.0/8" "::1/128")) -}}{{- $loopbackOnly = false -}}{{- end -}}{{- end -}}
+{{- if and (eq $a.mode "proxy") $loopbackOnly (or (not .Values.ui.extraContainers) (eq (toString .Values.ui.service.targetPort) "ui")) -}}
+{{- fail "ui.auth.mode=proxy trusts only loopback: add the proxy to ui.extraContainers and set ui.service.targetPort to its port, or set ui.auth.proxy.trustedCIDRs to an outside proxy's addresses" -}}
+{{- end -}}
+{{- if eq $a.mode "oidc" -}}
+{{- if or (not .Values.ui.externalURL) (not $a.oidc.issuerURL) (not $a.oidc.clientID) -}}
+{{- fail "ui.auth.mode=oidc needs ui.externalURL, ui.auth.oidc.issuerURL and ui.auth.oidc.clientID" -}}
+{{- end -}}
+{{- if not (or $a.oidc.allowedEmails $a.oidc.allowedGroups $a.oidc.allowAny) -}}
+{{- fail "ui.auth.mode=oidc admits nobody: set ui.auth.oidc.allowedEmails or allowedGroups, or allowAny=true" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "kuberbacguard.uiListen" -}}
+{{- if .Values.ui.listen -}}
+{{- .Values.ui.listen -}}
+{{- else if or (eq .Values.ui.auth.mode "none") (and (eq .Values.ui.auth.mode "proxy") .Values.ui.extraContainers) -}}
+{{- printf "127.0.0.1:%v" .Values.ui.port -}}
+{{- else -}}
+{{- printf ":%v" .Values.ui.port -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The UI container: kuberbacguard serve, reading the collector's database.
+It runs as 65532 in the collector's group, so it can take SQLite read locks
+in -shm. Liveness only: a readiness probe would let an unready UI take the
+pod out of the webhook Service. */}}
+{{- define "kuberbacguard.uiContainer" -}}
+{{- $a := .Values.ui.auth -}}
+- name: ui
+  image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  args:
+    - "serve"
+    - {{ printf "--cluster=%s" .Values.cluster | quote }}
+    - "--db=/data/kuberbacguard.db"
+    - {{ printf "--listen=%s" (include "kuberbacguard.uiListen" .) | quote }}
+    - {{ printf "--health-listen=:%v" .Values.ui.healthPort | quote }}
+    - {{ printf "--refresh=%s" .Values.ui.refresh | quote }}
+    - {{ printf "--auth=%s" $a.mode | quote }}
+    {{- if eq $a.mode "basic" }}
+    - "--htpasswd-file=/etc/kuberbacguard/ui/htpasswd"
+    {{- else if eq $a.mode "oidc" }}
+    - {{ printf "--external-url=%s" .Values.ui.externalURL | quote }}
+    - {{ printf "--oidc-issuer-url=%s" $a.oidc.issuerURL | quote }}
+    - {{ printf "--oidc-client-id=%s" $a.oidc.clientID | quote }}
+    - "--oidc-client-secret-file=/etc/kuberbacguard/ui/oidc-client-secret"
+    - "--session-key-file=/etc/kuberbacguard/ui/session-key"
+    - {{ printf "--session-ttl=%s" $a.sessionTTL | quote }}
+    - {{ printf "--oidc-scopes=%s" (join "," $a.oidc.scopes) | quote }}
+    - {{ printf "--oidc-groups-claim=%s" $a.oidc.groupsClaim | quote }}
+    {{- with $a.oidc.allowedEmails }}
+    - {{ printf "--oidc-allowed-emails=%s" (join "," .) | quote }}
+    {{- end }}
+    {{- with $a.oidc.allowedGroups }}
+    - {{ printf "--oidc-allowed-groups=%s" (join "," .) | quote }}
+    {{- end }}
+    {{- if $a.oidc.allowAny }}
+    - "--oidc-allow-any"
+    {{- end }}
+    {{- else if eq $a.mode "proxy" }}
+    - {{ printf "--proxy-user-header=%s" $a.proxy.userHeader | quote }}
+    - {{ printf "--proxy-trusted-cidrs=%s" (join "," $a.proxy.trustedCIDRs) | quote }}
+    {{- end }}
+  {{- with .Values.ui.goMemLimit }}
+  env:
+    - name: GOMEMLIMIT
+      value: {{ . | quote }}
+  {{- end }}
+  ports:
+    - name: ui
+      containerPort: {{ .Values.ui.port }}
+    - name: ui-health
+      containerPort: {{ .Values.ui.healthPort }}
+  livenessProbe:
+    httpGet: {path: /healthz, port: ui-health}
+    periodSeconds: 10
+    failureThreshold: 3
+  securityContext:
+    runAsUser: 65532
+    runAsGroup: 65532
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  {{- with .Values.ui.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  volumeMounts:
+    - name: data
+      mountPath: /data
+    - name: tmp
+      mountPath: /tmp
+    {{- if has $a.mode (list "basic" "oidc") }}
+    - name: ui-auth
+      mountPath: /etc/kuberbacguard/ui
+      readOnly: true
+    {{- end }}
+{{- end -}}
+
+{{/* Every container of the pod: the collector, then the UI and its extras. */}}
+{{- define "kuberbacguard.containers" -}}
+{{ include "kuberbacguard.container" . }}
+{{- if .Values.ui.enabled }}
+{{ include "kuberbacguard.uiContainer" . }}
+{{- with .Values.ui.extraContainers }}
+{{ toYaml . }}
+{{- end }}
+{{- end }}
 {{- end -}}
 
 {{/* The collector container, shared by the DaemonSet and the Deployment. */}}
@@ -133,5 +252,10 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 - name: tls
   secret:
     secretName: {{ .Values.webhook.tls.secretName }}
+{{- end }}
+{{- if and .Values.ui.enabled (has .Values.ui.auth.mode (list "basic" "oidc")) }}
+- name: ui-auth
+  secret:
+    secretName: {{ .Values.ui.auth.secretName }}
 {{- end }}
 {{- end -}}

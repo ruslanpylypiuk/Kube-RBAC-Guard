@@ -1,0 +1,94 @@
+/* The view from GET /api/v1/view, joined into map nodes: one per workload, one per identity that no workload runs as. */
+
+export const CLUSTER = '*';
+
+export const subjectKey = s => s.kind === 'ServiceAccount' ? `sa:${s.namespace}/${s.name}` : `${s.kind.toLowerCase()}:${s.name}`;
+export const bindingKey = b => `${b.kind}/${b.namespace || ''}/${b.name}`;
+export const roleKey = b => `${b.role.kind}/${b.role.kind === 'Role' ? b.role.namespace || b.binding.namespace || '' : ''}/${b.role.name}`;
+
+const VERBS = ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete', 'deletecollection'];
+export const verbOrder = verb => { const i = VERBS.indexOf(verb); return i < 0 ? VERBS.length : i; };
+
+export const bindingsOf =subject => (subject && subject.bindings) || [];
+
+export function countPerms(subject) {
+  const c = { used: 0, unused: 0, unobs: 0, total: 0 };
+  for (const b of bindingsOf(subject)) for (const r of b.rules || []) for (const p of r.permissions || []) {
+    c.total++;
+    if (p.verdict === 'Used') c.used++; else if (p.verdict === 'Unused') c.unused++; else c.unobs++;
+  }
+  return c;
+}
+
+// A rule that other subjects still use through the same role stays in the role, whatever this subject did with it.
+export const staysInRole = rule => /stays in the role/.test(rule.note || '');
+
+function countActions(subject) {
+  const a = { remove: 0, narrow: 0 };
+  for (const b of bindingsOf(subject)) for (const r of b.rules || []) {
+    const action = r.suggestion && r.suggestion.action;
+    if (staysInRole(r)) continue;
+    if (action === 'RemoveRule') a.remove++; else if (action === 'NarrowRule') a.narrow++;
+  }
+  return a;
+}
+
+/* Nothing to draw until the collector has stored events and the report has subjects. */
+export function isEmpty(view) {
+  const r = view && view.report;
+  if (!r || !(r.subjects || []).length) return true;
+  const w = r.window || {};
+  return !(w.eventsSeen || w.eventsCounted);
+}
+
+export function buildModel(view) {
+  const report = view.report;
+  const subjects = report.subjects || [];
+  const subjectBy = new Map(subjects.map(s => [subjectKey(s.subject), s]));
+  const nodes = [], byId = new Map(), running = new Set();
+  const add = (node, ...ids) => {
+    node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
+    node.stats = countPerms(node.subject);
+    node.actions = countActions(node.subject);
+    byId.set(node.id, node);
+    nodes.push(node);
+  };
+
+  for (const w of view.workloads || []) {
+    const skey = `sa:${w.namespace}/${w.serviceAccount}`;
+    running.add(skey);
+    add({
+      type: 'workload', kind: w.kind, name: w.name, ns: w.namespace, sa: w.serviceAccount, pods: w.pods || [],
+      subject: subjectBy.get(skey) || null, skey, system: false,
+    }, `${w.namespace}/${w.name}`, `${w.namespace}/${w.kind.toLowerCase()}:${w.name}`);
+  }
+  for (const s of subjects) {
+    const skey = subjectKey(s.subject);
+    if (running.has(skey)) continue;
+    const { kind, name, namespace } = s.subject;
+    const isSA = kind === 'ServiceAccount';
+    add({
+      type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [],
+      subject: s, skey, system: !!s.system,
+    }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
+  }
+
+  // role -> ids of the nodes that hold it
+  const shares = new Map();
+  for (const n of nodes) for (const b of bindingsOf(n.subject)) {
+    const k = roleKey(b);
+    if (!shares.has(k)) shares.set(k, new Set());
+    shares.get(k).add(n.id);
+  }
+  // subject -> bindings that can be deleted whole
+  const removable = new Map();
+  for (const r of report.removableBindings || []) {
+    if (!r.wholeBinding) continue;
+    for (const s of r.subjects || []) {
+      const k = subjectKey(s);
+      if (!removable.has(k)) removable.set(k, new Map());
+      removable.get(k).set(bindingKey(r.binding), r.note || '');
+    }
+  }
+  return { report, nodes, byId, shares, removable, systemIdentities: nodes.filter(n => n.system).length };
+}

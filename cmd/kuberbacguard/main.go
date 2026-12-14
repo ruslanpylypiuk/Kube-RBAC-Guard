@@ -16,6 +16,7 @@ const usage = `usage: kuberbacguard <command> [flags]
 commands:
   collect   read the audit log and record which permissions each subject used
   report    compare recorded usage with the live RBAC snapshot
+  serve     serve the read-only web UI and its API
 
 Run "kuberbacguard <command> -h" for the flags of a command.
 `
@@ -36,6 +37,8 @@ func main() {
 		err = runCollect(ctx, os.Args[2:])
 	case "report":
 		err = runReport(ctx, os.Args[2:], os.Stdout)
+	case "serve":
+		err = runServe(ctx, os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return

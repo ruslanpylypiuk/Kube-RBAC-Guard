@@ -1,6 +1,6 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of two modes, installed by the Helm chart in [`charts/kuberbacguard`](../charts/kuberbacguard). Both modes write the same SQLite store on a PersistentVolumeClaim, and `report` runs inside the collector pod.
+The collector runs inside the cluster in one of two modes, installed by the Helm chart in [`charts/kuberbacguard`](../charts/kuberbacguard). Both modes write the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it.
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
@@ -26,7 +26,7 @@ helm install kbg charts/kuberbacguard -n kuberbacguard --create-namespace \
   --set image.repository=registry.example.com/kuberbacguard --set image.tag=0.2.0
 ```
 
-The pod runs as root with every capability dropped, a read-only root filesystem and no privilege escalation, because the API server writes the log as root with mode `0600`. Set `file.auditLogDir` if your `--audit-log-path` is elsewhere. The cursor (inode and offset) is saved with the counts, so a restarted pod resumes where the last commit ended, across log rotation.
+The collector runs as root with every capability dropped, a read-only root filesystem and no privilege escalation, because the API server writes the log as root with mode `0600`. Its primary group is 65532, which it shares with the optional [web UI](#web-ui). Set `file.auditLogDir` if your `--audit-log-path` is elsewhere. The cursor (inode and offset) is saved with the counts, so a restarted pod resumes where the last commit ended, across log rotation.
 
 File mode supports one API server: the store is one ReadWriteOnce volume. On a control plane with several servers, use webhook mode, which receives every server's events in one place.
 
@@ -117,6 +117,138 @@ The API server's batches reach the pod through the NodePort, and kube-proxy rewr
 - when the collector can run on a node without an API server, each control-plane node's CNI address in the pod network as a `/32` (with flannel, the `flannel.1` address, `10.42.<n>.0` on k3s). Listing the whole pod CIDR would admit every pod.
 
 k3s's network policy controller (kube-router) always admits traffic whose source is the pod's own node, so on a single-server k3s the API server reaches the webhook even with an empty `webhookFrom`; other CNIs may not. The kubelet's probes and `kubectl get --raw .../proxy/metrics` also come from the node. Verified on k3s with `make e2e-k3s-incluster`: the API server delivers with `webhookFrom` set to the node's address, and a pod in another namespace cannot connect to either port.
+
+## Web UI
+
+`kuberbacguard serve` shows which permissions each subject used, read-only, as a page and as `GET /api/v1/view`. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It opens the collector's database read-only and never writes it; it has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
+
+| `ui.auth.mode` | Who gets in | Reached through |
+|---|---|---|
+| `none` (default) | anyone allowed to port-forward to the pod (`pods/portforward`) | `kubectl port-forward` to the pod's loopback |
+| `basic` | users in an htpasswd file of bcrypt hashes | an Ingress with TLS to Service `<release>-kuberbacguard-ui` |
+| `oidc` | users of your identity provider who are in the allow lists | an Ingress with TLS |
+| `proxy` | users an authenticating proxy, such as an oauth2-proxy sidecar, signed in | an Ingress to the proxy |
+
+Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `get, list, watch` on pods, ReplicaSets and Jobs, to resolve pods to their Deployment, DaemonSet, StatefulSet, Job or CronJob. It still has no write verb.
+
+The UI runs as user 65532. To share the SQLite database with the collector, which runs as root in file mode, the pod runs both with primary group 65532 and `fsGroup: 65532`, and the collector creates the database with mode `0660`, so the UI can take its read locks in the `-shm` file.
+
+Every response carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-KRG-Auth` with the auth mode; `/api/*` and `/auth/*` also carry `Cache-Control: no-store`.
+
+### Port-forward (auth none)
+
+```bash
+helm upgrade --install kbg charts/kuberbacguard -n kuberbacguard --reuse-values --set ui.enabled=true
+POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
+kubectl -n kuberbacguard port-forward "$POD" 8080:8080
+open http://localhost:8080/
+```
+
+With `none` the UI listens on the pod's `127.0.0.1` only, so Kubernetes RBAC on `pods/portforward` is the gate, and it refuses a request whose `Host` is not `localhost` or a loopback address, so a web page whose name resolves to `127.0.0.1` cannot read it (DNS rebinding). `serve --auth none` refuses to start on any other address.
+
+### OIDC with Dex behind an Ingress
+
+Register the UI as a client in Dex, with the callback under the UI's public origin:
+
+```yaml
+staticClients:
+  - id: kuberbacguard
+    name: KubeRBACGuard
+    redirectURIs: [https://rbac.example.com/auth/callback]
+    secret: <client secret>
+```
+
+Store the client secret and a session key, then install:
+
+```bash
+kubectl -n kuberbacguard create secret generic kbg-ui \
+  --from-literal=oidc-client-secret='<client secret>' \
+  --from-literal=session-key="$(openssl rand -base64 32)"
+```
+
+```yaml
+ui:
+  enabled: true
+  externalURL: https://rbac.example.com
+  auth:
+    mode: oidc
+    secretName: kbg-ui
+    oidc:
+      issuerURL: https://dex.example.com
+      clientID: kuberbacguard
+      scopes: [openid, email, profile, groups]   # Dex sends groups only when asked
+      allowedGroups: [platform-team]
+      # allowedEmails: [alice@example.com]
+networkPolicy:
+  enabled: true
+  uiFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+```
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: kbg-ui, namespace: kuberbacguard}
+spec:
+  ingressClassName: nginx
+  tls: [{hosts: [rbac.example.com], secretName: rbac-example-com-tls}]
+  rules:
+    - host: rbac.example.com
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: kbg-kuberbacguard-ui, port: {number: 80}}}}
+```
+
+How sign-in works: the Authorization Code flow with PKCE and `response_mode=query`. The state, nonce and PKCE verifier live in a sealed cookie for 10 minutes, and the redirect URI is built from `ui.externalURL`, never from the request's `Host`. The ID token is checked against the issuer's keys, its audience and its nonce. A user is let in when their email is in `allowedEmails` and `email_verified` is true, or one of their groups (claim `groupsClaim`) is in `allowedGroups`; with both lists empty the UI refuses to start unless `allowAny: true`. The session is an AES-GCM sealed cookie (`__Host-krg_session`, `HttpOnly; Secure; SameSite=Lax`) holding only the subject, email and expiry, valid for `ui.auth.sessionTTL` (default 8h). Sessions are stateless: sign-out (`POST /auth/logout`, same origin only) clears the cookie, but a copied cookie stays valid until it expires. Replacing `session-key` signs everyone out. The issuer is contacted at the first sign-in, not at start, so an unreachable issuer never stops the UI.
+
+Other issuers: Keycloak and Okta work the same way. Google sends no groups claim, so use `allowedEmails`. Entra ID sends group object IDs, and its group overage claim (more than about 200 groups) is not supported.
+
+### Basic auth
+
+```bash
+htpasswd -nbB alice '<password>' > htpasswd      # bcrypt only; other hash types are refused at start
+kubectl -n kuberbacguard create secret generic kbg-ui --from-file=htpasswd
+helm upgrade --install kbg charts/kuberbacguard -n kuberbacguard --reuse-values \
+  --set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui
+```
+
+Put the same Ingress with TLS in front of it: Basic credentials travel with every request. A verified credential is remembered for 5 minutes by its SHA-256, so bcrypt runs once per user, not per request, and at most two bcrypt checks run at once, so a password-guessing client costs at most two cores and locks nobody out.
+
+### Behind oauth2-proxy (proxy)
+
+The UI reads the signed-in user from `X-Forwarded-Email` (`ui.auth.proxy.userHeader`), and only from connections from `ui.auth.proxy.trustedCIDRs`, by default loopback: an oauth2-proxy sidecar in the same pod. Any other source gets `403`. Point the Service at the sidecar; with a sidecar the UI listens on loopback only:
+
+```yaml
+ui:
+  enabled: true
+  auth: {mode: proxy}
+  service: {targetPort: oauth2-proxy}
+  extraContainers:
+    - name: oauth2-proxy
+      image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
+      args:
+        - --http-address=0.0.0.0:4180
+        - --upstream=http://127.0.0.1:8080/
+        - --provider=oidc
+        - --oidc-issuer-url=https://dex.example.com
+        - --client-id=kuberbacguard
+        - --redirect-url=https://rbac.example.com/oauth2/callback
+        - --email-domain=example.com
+      envFrom:
+        - secretRef: {name: kbg-oauth2-proxy}   # OAUTH2_PROXY_CLIENT_SECRET, OAUTH2_PROXY_COOKIE_SECRET
+      ports: [{name: oauth2-proxy, containerPort: 4180}]
+      securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+networkPolicy:
+  enabled: true
+  uiFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+```
+
+For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trustedCIDRs` to the addresses it connects from, never to the whole pod network, because any pod could then set the header. The chart refuses proxy mode when only loopback is trusted and no sidecar is configured, since nothing could then sign in.
+
+### UI memory
+
+Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes.
 
 ## Report
 

@@ -1,6 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $webhook := and (eq .Values.mode "webhook") .Values.networkPolicy.webhookFrom }}
 {{- $metrics := .Values.networkPolicy.metricsFrom }}
+{{- $ui := and .Values.ui.enabled (ne .Values.ui.auth.mode "none") .Values.networkPolicy.uiFrom }}
 # Admits only the listed peers on each port. A port whose list is empty gets
 # no rule, so nothing can reach it: a rule without `from` would admit every
 # peer.
@@ -15,7 +16,7 @@ spec:
     matchLabels:
       {{- include "kuberbacguard.selectorLabels" . | nindent 6 }}
   policyTypes: [Ingress]
-  {{- if or $webhook $metrics }}
+  {{- if or $webhook $metrics $ui }}
   ingress:
     {{- if $webhook }}
     - ports:
@@ -28,6 +29,12 @@ spec:
         - port: metrics
       from:
         {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- if $ui }}
+    - ports:
+        - port: {{ .Values.ui.service.targetPort }}
+      from:
+        {{- toYaml .Values.networkPolicy.uiFrom | nindent 8 }}
     {{- end }}
   {{- else }}
   ingress: []

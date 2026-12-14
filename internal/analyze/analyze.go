@@ -204,7 +204,8 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 
 	res := Result{Window: w}
 	for gi, st := range states {
-		if !opts.IncludeSystem && excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()]) {
+		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
+		if system && !opts.IncludeSystem {
 			continue
 		}
 		f := rbac.Finding{
@@ -217,6 +218,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			CoveredBy:     coveredBy[gi],
 			Note:          notes[gi],
 			Suggestion:    suggestions[gi],
+			System:        system,
 		}
 		res.Findings = append(res.Findings, f)
 	}

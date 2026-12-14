@@ -18,6 +18,11 @@ var update = flag.Bool("update", false, "rewrite golden files")
 
 func fixtureReport(t *testing.T) Report {
 	t.Helper()
+	return fixtureReportWith(t, analyze.Options{})
+}
+
+func fixtureReportWith(t *testing.T, opts analyze.Options) Report {
+	t.Helper()
 	snap, err := kube.ReadSnapshotFile("testdata/snapshot.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +38,7 @@ func fixtureReport(t *testing.T) Report {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		t.Fatal(err)
 	}
-	res := analyze.Analyze(snap, in.Usage, in.Window, analyze.Options{})
+	res := analyze.Analyze(snap, in.Usage, in.Window, opts)
 	return Build(res, time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
 }
 
@@ -81,6 +86,39 @@ func TestGoldenMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "report.golden.md", buf.Bytes())
+}
+
+// A report with system subjects flags them, and every other subject reads
+// exactly as in the default report.
+func TestIncludeSystemFlagsSubjectsOnly(t *testing.T) {
+	def, all := fixtureReport(t), fixtureReportWith(t, analyze.Options{IncludeSystem: true})
+	plain := map[rbac.Subject]SubjectReport{}
+	for _, s := range def.Subjects {
+		plain[s.Subject] = s
+	}
+	system := 0
+	for _, s := range all.Subjects {
+		if s.System {
+			system++
+			if _, ok := plain[s.Subject]; ok {
+				t.Errorf("%s is in the default report but flagged system", s.Subject)
+			}
+			continue
+		}
+		want, ok := plain[s.Subject]
+		if !ok {
+			t.Errorf("%s is not system but missing from the default report", s.Subject)
+			continue
+		}
+		got, _ := json.Marshal(s)
+		exp, _ := json.Marshal(want)
+		if !bytes.Equal(got, exp) {
+			t.Errorf("%s differs with IncludeSystem:\n got %s\nwant %s", s.Subject, got, exp)
+		}
+	}
+	if system == 0 || len(all.Subjects)-system != len(def.Subjects) {
+		t.Fatalf("%d subjects, %d system, default has %d", len(all.Subjects), system, len(def.Subjects))
+	}
 }
 
 // The API server retries a rejected batch and then drops it; the report must

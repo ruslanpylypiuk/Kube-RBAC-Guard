@@ -31,7 +31,8 @@ file:
   start: beginning
   pollInterval: 1s
   # The API server writes the log as root with mode 0600, so the collector
-  # runs as root with every capability dropped.
+  # runs as root with every capability dropped. Its primary group is 65532,
+  # shared with the UI container, which runs as 65532.
   runAsUser: 0
   affinity:
     nodeAffinity:
@@ -79,16 +80,76 @@ webhook:
 metrics:
   port: 9090
 
-# Ingress policy: only the listed peers may reach the webhook and the metrics
-# port; an empty list admits nobody to that port. The API server's batches
-# arrive through the NodePort from a node address, so list the control-plane
-# nodes in webhookFrom (see docs/deploy.md#networkpolicy).
+# Read-only web UI (kuberbacguard serve), a second container in the
+# collector's pod that reads the same database. See docs/deploy.md#web-ui.
+ui:
+  enabled: false
+  port: 8080
+  # /healthz for the liveness probe, on all addresses even when the UI
+  # listens on loopback.
+  healthPort: 8081
+  # Default: 127.0.0.1:<port> with auth none, :<port> otherwise.
+  listen: ""
+  refresh: 5m
+  # The UI's public origin, such as https://rbac.example.com. Required for oidc.
+  externalURL: ""
+  auth:
+    # none: no sign-in. The UI listens on the pod's loopback only and is
+    #   reached with kubectl port-forward, so RBAC on pods/portforward is the gate.
+    # basic: htpasswd with bcrypt hashes (htpasswd -B), key htpasswd of secretName.
+    # oidc: OpenID Connect; keys oidc-client-secret and session-key of secretName
+    #   (session-key: openssl rand -base64 32).
+    # proxy: the user header set by a proxy connecting from proxy.trustedCIDRs,
+    #   such as oauth2-proxy in extraContainers.
+    mode: none
+    secretName: ""
+    sessionTTL: 8h
+    oidc:
+      issuerURL: ""
+      clientID: ""
+      # Add groups for issuers, such as Dex, that send groups only on request.
+      scopes: [openid, email, profile]
+      # Who may sign in: a verified email in allowedEmails or a group in
+      # allowedGroups. Both empty refuse to start unless allowAny.
+      allowedEmails: []
+      allowedGroups: []
+      groupsClaim: groups
+      allowAny: false
+    proxy:
+      userHeader: X-Forwarded-Email
+      trustedCIDRs: [127.0.0.0/8, "::1/128"]
+  service:
+    type: ClusterIP
+    port: 80
+    # The container port the Service sends to: the UI's own (ui), or an auth
+    # proxy's from extraContainers.
+    targetPort: ui
+  # More containers in the pod, such as oauth2-proxy for auth mode proxy.
+  extraContainers: []
+  # Its own memory limit, so an out-of-memory UI never restarts the collector.
+  goMemLimit: 100MiB
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
+# Ingress policy: only the listed peers may reach the webhook, the metrics
+# port and the UI; an empty list admits nobody to that port. The API
+# server's batches arrive through the NodePort from a node address, so list
+# the control-plane nodes in webhookFrom (see docs/deploy.md#networkpolicy).
+# uiFrom applies when the UI is enabled with an auth mode other than none:
+# list the Ingress controller.
 networkPolicy:
   enabled: false
   webhookFrom: []
   #  - ipBlock: {cidr: 10.0.0.0/24}
   metricsFrom: []
   #  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  uiFrom: []
+  #  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
 
 serviceAccount:
   name: ""

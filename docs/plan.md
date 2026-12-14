@@ -193,6 +193,77 @@ Built as planned, with these differences:
 
 Out of scope for phase 2: high availability for webhook mode (needs `store.Postgres`, phase 5), and authentication of webhook callers beyond TLS and a NetworkPolicy example.
 
+## Phase 2b: web UI
+
+Goal: an operator opens a page and sees every Role and ClusterRole in the cluster, which of its permissions were used in the window and which were not, and drills from the cluster down to a single binding and rule. Read-only. Sign-in with the common schemes. Collection is never affected by the UI.
+
+### Interaction: calm map, detail on focus
+
+Chosen after three prototype rounds (tables and lists, then a node-link graph and a zoomable treemap, all rejected by the operator as tables or as overloaded). The default screen is a dark map: namespaces as soft regions, one ring per workload with the Kubernetes resource icon inside (Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod), the ring's arc the share of its granted permissions never used. ServiceAccounts with no running pod, users and groups are smaller secondary nodes. No edges, roles or permissions are drawn until the operator hovers a node: then everything else dims and that node's chain appears beside it, workload, ServiceAccount, binding, role, and one row per rule with a chip per verb (used with its request count, never used, unobservable). Click pins it and opens a panel with the chain in text, a resources by verbs grid per rule, and the narrowed rule as copyable YAML. Icons: the Kubernetes community icon set (Apache-2.0).
+
+### Data shape: `GET /api/v1/view`
+
+Each node is one subject, so the existing subject-centric report already holds every chain with per-subject verdicts, and no role-level rollup is needed.
+
+```
+View        report     report.Report, built with IncludeSystem: true; each subjects[] entry gains
+                       system bool (the default exclusion list matched it), so the "hide system" toggle
+                       is a per-node filter and never changes a verdict
+            workloads  [] {namespace, kind, name, serviceAccount, pods []string}
+                       pods resolved to their top owner: Pod -> ReplicaSet -> Deployment, Pod -> Job -> CronJob,
+                       DaemonSet, StatefulSet; a pod without an owner is its own workload
+            generatedAt
+```
+
+The client joins workloads to report subjects by `system:serviceaccount:<namespace>:<serviceAccount>`. A ServiceAccount used by several workloads shows its chain on each. The server reads pods, ReplicaSets and Jobs with `list` (added to the chart's read-only ClusterRole; still no write verbs).
+
+### Server: `kuberbacguard serve`
+
+- New subcommand. `store.OpenReadOnly` (no schema or migrations, `query_only`, `Usage` read in one transaction so a read never tears across a flush). Until the database exists, or while it has no events, the API returns an empty state and the page says "waiting for the collector"; `serve` never crash-loops on a missing file.
+- RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). The view is computed once per refresh behind one in-flight computation and cached as gzipped JSON bytes; requests serve the bytes.
+- Routes on `--listen`: `GET /` (embedded UI), `GET /api/v1/view`, `/auth/*`. `GET /healthz` on a separate `--health-listen` address, so kubelet probes work when the UI listens on loopback.
+- Front end embedded with `go:embed`, vanilla ES modules and CSS, no build step and no CDN (air-gapped clusters, strict CSP).
+- Chart: a second container in the collector's pod, `ui.enabled: false` by default. It shares the PVC and ServiceAccount (read-only RBAC is enough). It has a liveness probe and no readiness probe, discovers the OIDC issuer lazily, and has its own `ui.resources` and `GOMEMLIMIT`, so an unready or OOM-killed UI never takes the pod out of the webhook Service. It runs as non-root even in file mode: the pod sets `fsGroup`, and the collector creates the database group-writable (umask `0007`), so the UI can write the `-shm` file. A `ui` Service and `networkPolicy.uiFrom` admit the Ingress controller.
+
+### Authentication: `--auth`
+
+| Mode | How | When |
+|---|---|---|
+| `none` | No sign-in. Refused unless `--listen` is a loopback address. The Host header must be `localhost` or a loopback IP (DNS rebinding). | Default. `kubectl port-forward` reaches the pod's loopback, so Kubernetes RBAC on `pods/portforward` is the gate. Also local use. |
+| `basic` | HTTP Basic against an htpasswd file of bcrypt hashes only (other hash types refused at start). A verified credential is cached for 5 minutes by its SHA-256, so bcrypt runs once per user, not per request. At most two bcrypt checks run at once; others wait, so failed logins cost CPU only one core's worth and lock nobody out. | Small teams behind an Ingress with TLS. |
+| `oidc` | Authorization Code with PKCE. `state`, `nonce` and the verifier live in a 10-minute sealed cookie. The ID token is verified against the issuer's JWKS. `--external-url` is required and builds the redirect URI, never the Host header. Response mode `query`. Allow lists `--oidc-allowed-emails` (requires `email_verified`) and `--oidc-allowed-groups` with a configurable `--oidc-groups-claim`. Both empty refuses to start unless `--oidc-allow-any`. Works with Dex, Keycloak, Google (no groups claim: use emails), Entra ID (groups are object IDs; overage not supported), Okta. | SSO. |
+| `proxy` | Reads the user from a configurable header (`--proxy-user-header`, default `X-Forwarded-Email`) only from `--proxy-trusted-cidrs`, default loopback, which fits oauth2-proxy run as a sidecar. | Behind oauth2-proxy, Pomerium, Envoy ext-authz. |
+
+Sessions (oidc): an AES-GCM sealed cookie with subject, email and expiry only (the allow decision is made at login, so groups never bloat the cookie past 4 KB). Key from a Secret, `HttpOnly; Secure; SameSite=Lax`, `--session-ttl` default 8h. Sessions are stateless, so a stolen cookie stays valid until expiry after logout; the TTL is the bound. Logout is a `POST` with an Origin check, and post-login redirects accept relative paths only.
+
+Headers on every response: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/api/*` and `/auth/*`. Every signed-in user sees everything: the page is a map of who can do what, so the allow lists decide who may see it.
+
+Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the read-only ClusterRole does not have), per-viewer filtering, report downloads (the CLI writes them), and any write (applying a suggested rule).
+
+### Verification (2b server)
+
+- [x] Report: `subjects[].system` is set only with `IncludeSystem`; the default JSON report changes by that field alone (the golden diff is ten `"system": false` lines, Markdown unchanged), and in a report with system subjects every other subject is byte-identical to the default report. (`internal/analyze`, `internal/report` `TestIncludeSystemFlagsSubjectsOnly`.)
+- [x] Store: `OpenReadOnly` creates no file, schema or column and refuses writes; `Usage` reads window and rows in one transaction, tested against a writer flushing in another connection (the test fails without the transaction). (`internal/store`.)
+- [x] Workloads: table tests for ReplicaSet to Deployment, Job to CronJob, DaemonSet, StatefulSet, ownerless and static pods, missing owners, and one owner with two ServiceAccounts. (`internal/kube`.)
+- [x] Server: the headers on every response, 401s and 404s included; content types; gzip negotiation; one computation for concurrent requests and one per refresh; a canceled request does not cancel it; empty states for a missing database and one without events; the last good view survives a failure. (`internal/ui`.)
+- [x] Auth, each mode with the attacks above: `none` refuses non-loopback listeners and foreign `Host` headers; `basic` refuses SHA, MD5, crypt, SHA-512 and plain hashes, caches only verified credentials for 5 minutes and runs at most two bcrypt checks; `oidc` against an in-process issuer: PKCE verified by the token endpoint, redirect URI from `--external-url` whatever the `Host`, missing or wrong state, missing, tampered, expired or swapped login cookie, wrong nonce, `email_verified` false, allow lists by email and by group, tampered and expired sessions, open redirects, logout without or with a foreign `Origin`, lazy discovery; `proxy` refuses a forged header from an untrusted address. (`internal/auth`.)
+- [x] Chart: `make chart-check` renders every auth mode, asserts the UI has a liveness probe and no readiness probe, runs as 65532 in group 65532, gets a Service and a `uiFrom` rule only when not `none`, and that no rendering grants a verb other than `get, list, watch`.
+- [x] Live on k3s: `make e2e-k3s-ui` serves the collected database on the host with `none` and then `basic` (401 without and with a wrong password, 200 with it): `kube-system/traefik` is a Deployment and `demo/excess` reads exactly as `report` has it and passes the phase 1 predicate. `make e2e-k3s-incluster` (file mode) runs the UI container next to the collector, the collection predicate still holds, and the view fetched through a port-forward passes the same checks. UI container peak memory: 16 MiB ([deploy.md](deploy.md#ui-memory)).
+- [ ] The map front end (in progress separately; `internal/ui/web` holds a placeholder).
+
+Built as planned, with these differences:
+
+- The database is group-writable because `store.Open` creates it with mode `0660`, not because of a umask: SQLite creates the file `0644`, a umask only removes bits, and SQLite gives `-wal` and `-shm` the database's mode. The file-mode pod runs the collector with primary group 65532 (`runAsGroup`), shared with the UI.
+- The ClusterRole gains `get, list, watch` on pods, ReplicaSets and Jobs only when `ui.enabled`.
+- The empty state is the contract's shape with `report.window.eventsSeen` 0, and it is rebuilt within 10 seconds rather than after a whole `--refresh`. A failed rebuild keeps serving the last good view; with none, `/api/v1/view` answers `503` with `{"error": ...}` for 10 seconds before trying again. A failure to list workloads gives a view without workloads, logged; a failure to read the RBAC snapshot is an error.
+- A workload is one top owner and one ServiceAccount, so a rollout that changes the ServiceAccount shows two. A static pod (owned by its Node) is its own workload, and a ReplicaSet owned by another controller (an Argo Rollout) resolves to that controller.
+- The `ui` Service and `uiFrom` exist only for auth modes other than `none`, whose listener is the pod's loopback. `ui.extraContainers` and `ui.service.targetPort` carry the oauth2-proxy sidecar, and the pod names `collect` as kubectl's default container.
+- `--external-url` must be an origin (no path), over https except for a loopback host. Cookies use the `__Host-` prefix. An unknown basic user still costs one bcrypt check at the file's highest cost, so timing does not reveal which users exist.
+
+### Review record (2b)
+
+Interrogated by Claude Fable 5.2, Claude Opus 5.5 and Gemini 4 Neon at medium effort. Folded in: system-subject filtering must not change verdicts (now a per-subject flag on a subject-centric view, which also removed the role rollup the reviewers found underspecified: per-binding verdicts, aggregated children, `usedBy`), read-only store open (the existing `Open` migrates), empty-database state, readiness of the UI container gating the webhook Service, non-root UI with a root collector sharing `-shm`, healthz off loopback, OIDC fail-closed, cookie size, `email_verified`, configured redirect URI, sealed `state`/PKCE cookie, DNS rebinding in `none`, bcrypt cost per request, proxy header names and trusted sources, CSP directives, `uiFrom` in the NetworkPolicy. Rejected: cutting `basic` (all three proposed it; kept because the operator asked for basic auth, with the cost and lockout problems fixed by caching and a bcrypt concurrency cap instead of per-IP limits) and cutting `proxy` (kept, trusting loopback by default). Kubernetes token sign-in deferred.
+
 ## Later phases
 
 - Phase 2 follow-up: optional audit policy rule at `level: Request` for `subjectaccessreviews` only, which makes kubelet checks (`nodes/*`) observable.
