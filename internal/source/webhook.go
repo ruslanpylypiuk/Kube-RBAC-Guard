@@ -14,6 +14,7 @@ import (
 
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -31,7 +32,7 @@ type Webhook struct {
 	CertFile, KeyFile string
 	// MaxBodyBytes caps a request body; a larger one gets 413. Default 32 MiB.
 	MaxBodyBytes int64
-	// DedupeCapacity bounds the recently delivered (auditID, stage) pairs used
+	// DedupeCapacity bounds the recently delivered (request, stage) pairs used
 	// to drop redelivered events. Eviction can only double-count an event,
 	// never drop one. Default 65536.
 	DedupeCapacity int
@@ -193,8 +194,8 @@ func (h *webhookHandler) emitNew(events []*auditv1.Event) error {
 	cursor := rbac.Cursor{Source: h.w.ID()}
 	for _, ev := range events {
 		key := ""
-		if ev != nil && ev.AuditID != "" {
-			key = string(ev.AuditID) + "/" + string(ev.Stage)
+		if id := requestID(ev); id != "" {
+			key = id + "/" + string(ev.Stage)
 			if h.seen.has(key) {
 				continue
 			}
@@ -207,6 +208,13 @@ func (h *webhookHandler) emitNew(events []*auditv1.Event) error {
 		}
 	}
 	return nil
+}
+
+func requestID(ev *auditv1.Event) string {
+	if ev == nil {
+		return ""
+	}
+	return audit.RequestID(ev)
 }
 
 // decodeEventList decodes an audit.k8s.io/v1 EventList. An item that does not

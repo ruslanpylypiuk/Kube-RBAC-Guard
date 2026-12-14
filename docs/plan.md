@@ -159,7 +159,7 @@ Data shapes added:
 Webhook source   receives audit.k8s.io/v1 EventList over HTTP(S), POST only, body size capped
                  Ack contract: the HTTP 200 is sent only after the batch's counts are committed by Store.Flush.
                  The API server retries non-2xx responses, so no batch is acked and then lost.
-                 Duplicate deliveries of the same auditID are counted once (the existing bounded LRU).
+                 Duplicate deliveries of the same request are counted once (the existing bounded LRU).
                  Cursor: none. The window records webhook batches received, rejected and failed.
 Mode             file | webhook, one per collector process (flag), never both
 Metrics          kuberbacguard_events_total{result=counted|denied|skipped|malformed}
@@ -184,7 +184,8 @@ Verification:
 
 Built as planned, with these differences:
 
-- Redeliveries are dropped by a separate bounded set of `(auditID, stage)` in `source.Webhook`, not the normalizer's LRU. That LRU pairs a request's stages, so it would count a redelivered single-stage event again.
+- Redeliveries are dropped by a separate bounded set of `(request, stage)` in `source.Webhook`, not the normalizer's LRU. That LRU pairs a request's stages, so it would count a redelivered single-stage event again.
+- A request is identified by auditID plus requestReceivedTimestamp, user, impersonated user, verb and requestURI (`audit.RequestID`), in both the webhook set and the normalizer's stage pairing. The API server takes auditID verbatim from a client's `Audit-ID` header, so auditID alone let one request hide another and report a used grant as `Unused`.
 - A failed flush stops the collector for good (it answers `500` to every waiting batch and exits), so a later flush can never commit a batch that was refused. Batches answered `500` therefore appear in `kuberbacguard_webhook_batches_total{code="500"}` only; the window records batches received and rejected.
 - Rejected batches (`400`, `413`) are not retried by the API server, so the report lists them under Confidence. A webhook collector that starts more than a minute after its last stored event records a gap, because the API server stops retrying after about two minutes.
 - File mode keeps the store on one ReadWriteOnce volume, so it supports a single API server. Several API servers use webhook mode.

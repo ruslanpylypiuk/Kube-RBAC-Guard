@@ -26,13 +26,14 @@ The tool is read-only toward the cluster. It needs `get, list, watch` on `roles`
 
 ## Module map
 
-Every package depends only on `rbac`, the domain core. Only `cmd/kuberbacguard` wires packages together.
+Every package depends only on `rbac`, the domain core, except that `collect` and `source` use the pure `audit` package (`source` only for `audit.RequestID`). Only `cmd/kuberbacguard` wires packages together.
 
 ```mermaid
 flowchart TB
   cmd[cmd/kuberbacguard<br/>flags, wiring] --> collect & source & store & kube & analyze & report & metrics
   collect[internal/collect<br/>aggregation loop, flush timer] --> audit[internal/audit<br/>normalize: event to AccessKeys]
   source[internal/source<br/>file tail, rotation-safe<br/>webhook, ack after commit] --> rbac
+  source --> audit
   metrics[internal/metrics<br/>Prometheus, /healthz]
   store[internal/store<br/>SQLite, one-tx Flush] --> rbac
   kube[internal/kube<br/>snapshot loader] --> rbac
@@ -66,12 +67,12 @@ Each piece of state has one owner. This is what makes restarts exact.
 | Which resources keep object names | `collect`, refreshed from the snapshot | process |
 | RBAC state | the cluster, read fresh by `report` | never cached |
 | Webhook batches not yet acknowledged | the API server, which retries any batch not answered `200` | until acknowledged or its retries run out (about two minutes) |
-| Recently delivered `(auditID, stage)` pairs | `source.Webhook`, a bounded set | process |
+| Recently delivered `(request, stage)` pairs | `source.Webhook`, a bounded set | process |
 | The first store error | `collect.Collector`; no flush commits after it and the run stops | process |
 
 A source never persists its own position. It only reports the cursor after each event. Because counts and cursor commit together, a crash rereads exactly the unflushed tail.
 
-The webhook has no position to save, because the sender keeps what was not acknowledged. Its handler emits a batch's events, then calls `Collector.Flush` and answers `200` only if that flush, which started after the emits, committed. Flush holds the collector's lock for the whole transaction, so concurrent batches share a commit. A failed flush is permanent for the process: every waiting and later batch gets `500`, the run stops, Kubernetes restarts the pod, and the API server's retries land in a fresh collector, so nothing acknowledged was lost and nothing failed was counted. A redelivered event whose `(auditID, stage)` is still in the delivered set is dropped; it is acknowledged only after a flush, which also commits the original. The set lives in memory, so a batch committed just before a crash and redelivered after it counts twice. That only raises a count; it cannot create an `Unused`.
+The webhook has no position to save, because the sender keeps what was not acknowledged. Its handler emits a batch's events, then calls `Collector.Flush` and answers `200` only if that flush, which started after the emits, committed. Flush holds the collector's lock for the whole transaction, so concurrent batches share a commit. A failed flush is permanent for the process: every waiting and later batch gets `500`, the run stops, Kubernetes restarts the pod, and the API server's retries land in a fresh collector, so nothing acknowledged was lost and nothing failed was counted. A request is identified by `audit.RequestID`: its auditID plus requestReceivedTimestamp, user, impersonated user, verb and requestURI, because the API server takes auditID verbatim from a client's `Audit-ID` header and distinct requests can share one. The normalizer pairs a request's stages by this identity in both modes. A redelivered event whose `(request, stage)` is still in the delivered set is dropped; it is acknowledged only after a flush, which also commits the original. The set lives in memory, so a batch committed just before a crash and redelivered after it counts twice. That only raises a count; it cannot create an `Unused`.
 
 ## Seams
 
@@ -90,7 +91,7 @@ type Store interface {
 
 | Later need | Implementation | Cursor |
 |---|---|---|
-| Webhook audit backend (phase 2, built) | `source.Webhook`: HTTPS receiver of `EventList` batches, acknowledged after `Flush` commits | none (push). Redeliveries dedupe by `(auditID, stage)` |
+| Webhook audit backend (phase 2, built) | `source.Webhook`: HTTPS receiver of `EventList` batches, acknowledged after `Flush` commits | none (push). Redeliveries dedupe by `(request, stage)` |
 | EKS (phase 3) | `source.CloudWatch` | log stream token and timestamp |
 | AKS (phase 3) | `source.EventHub` or Log Analytics query on `AKSAudit` | partition offset or timestamp |
 | GKE (phase 3) | `source.CloudLogging` | timestamp and insert ID |

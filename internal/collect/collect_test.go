@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -221,4 +222,45 @@ func TestCrashLosesOnlyTheUnflushedBatch(t *testing.T) {
 			t.Fatalf("flush at event %d", flushAt)
 		}
 	}
+}
+
+// The API server takes Audit-ID from a client header verbatim, so distinct
+// requests can share an auditID. Each must count once, while the later stage
+// of one request, or a redelivered batch, must not count again.
+func TestSharedAuditIDCountsEachRequest(t *testing.T) {
+	lines := []string{
+		line("shared", "ResponseStarted", "watch", "system:serviceaccount:demo:a", "configmaps", 1, "allow"),
+		line("shared", "ResponseComplete", "get", "system:serviceaccount:demo:b", "secrets", 2, "allow"),
+		line("shared", "ResponseComplete", "watch", "system:serviceaccount:demo:a", "configmaps", 1, "allow"),
+		line("shared", "ResponseComplete", "get", "alice", "pods", 3, "allow"),
+	}
+	want := map[string]int64{"a watch configmaps": 1, "b get secrets": 1, "alice get pods": 1}
+	counts := func(us []rbac.Usage) map[string]int64 {
+		out := map[string]int64{}
+		for _, u := range us {
+			out[u.Subject.Name+" "+u.Verb+" "+u.Resource] += u.Count
+		}
+		return out
+	}
+
+	t.Run("file", func(t *testing.T) {
+		us, _ := uninterrupted(t, lines)
+		if got := counts(us); !reflect.DeepEqual(got, want) {
+			t.Fatalf("counts %v, want %v", got, want)
+		}
+	})
+	t.Run("webhook", func(t *testing.T) {
+		st := openStore(t, t.TempDir())
+		run := startWebhook(t, st)
+		for range 2 {
+			if code := run.post(t, eventList(lines)); code != http.StatusOK {
+				t.Fatalf("POST = %d", code)
+			}
+		}
+		run.finish(t)
+		us, _ := result(t, st)
+		if got := counts(us); !reflect.DeepEqual(got, want) {
+			t.Fatalf("counts %v, want %v", got, want)
+		}
+	})
 }
