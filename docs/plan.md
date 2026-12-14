@@ -201,6 +201,14 @@ Goal: an operator opens a page and sees every Role and ClusterRole in the cluste
 
 Chosen after three prototype rounds (tables and lists, then a node-link graph and a zoomable treemap, all rejected by the operator as tables or as overloaded). The default screen is a dark map: namespaces as soft regions, one ring per workload with the Kubernetes resource icon inside (Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod), the ring's arc the share of its granted permissions never used. ServiceAccounts with no running pod, users and groups are smaller secondary nodes. No edges, roles or permissions are drawn until the operator hovers a node: then everything else dims and that node's chain appears beside it, workload, ServiceAccount, binding, role, and one row per rule with a chip per verb (used with its request count, never used, unobservable). Click pins it and opens a panel with the chain in text, a resources by verbs grid per rule, and the narrowed rule as copyable YAML. Icons: the Kubernetes community icon set (Apache-2.0).
 
+Changed after the operator used it on k3s:
+
+- Never used is amber everywhere and never struck through: a marker highlight behind the verb in the chain and the legend, with the hollow dot kept as the shape cue, and the same amber for the ring arcs, the meter, the counts, the tags and the grid cells. Used stays a green dot with its count, unobservable a grey dashed dot in italics.
+- "Unused if idle for" in the header: whole window, 1h, 6h, 24h, 7d or 30d, offering only thresholds shorter than what the collector has seen. The choice is in the hash (`idle=24h`), refetches the view, and the chain, panel, legend and footer say "not used in 24h" instead of "never used".
+- "Hide system identities" (on by default) also hides every workload and ServiceAccount in `kube-system`, and counts them.
+- The map pans and zooms: drag with the mouse or one finger, zoom with the wheel or a pinch around the pointer, or with the footer's zoom out, zoom level, zoom in and fit buttons, and the keys `+`, `-` and `0`. Zoom stays between half the fit scale and 3x, and part of the map always stays on screen. A drag never counts as a click. The focused chain moves with its node while the camera moves and is redrawn at the new scale once it settles. The camera is in the hash (`zoom=1.60&at=x,y`, the map point at the window's centre), survives data refreshes and resizes, and resets on fit and on opening or leaving a namespace. Pinning or picking a search hit still slides the map so the node and its chain are in view. The page opens fitted.
+- The header and the footer (legend, status line, zoom controls) are opaque bars, so the map moves under them.
+
 ### Data shape: `GET /api/v1/view`
 
 Each node is one subject, so the existing subject-centric report already holds every chain with per-subject verdicts, and no role-level rollup is needed.
@@ -213,6 +221,14 @@ View        report     report.Report, built with IncludeSystem: true; each subje
                        pods resolved to their top owner: Pod -> ReplicaSet -> Deployment, Pod -> Job -> CronJob,
                        DaemonSet, StatefulSet; a pod without an owner is its own workload
             generatedAt
+
+GET /api/v1/view?idle=1h|6h|24h|7d|30d     absent or empty: the whole window; any other value: 400
+            a permission counts as used only if its last use is within idle before window.end
+            (the end, not the clock, so a stopped collector still gives a meaningful view): usage
+            is filtered before analyze, so verdicts, narrowed rules, removable bindings and the
+            summary agree. report.window.start becomes max(start, end - idle), window.observedFrom
+            keeps the collector's start, and confidence[0] names the threshold. Request counts
+            still include earlier requests of the same kind.
 ```
 
 The client joins workloads to report subjects by `system:serviceaccount:<namespace>:<serviceAccount>`. A ServiceAccount used by several workloads shows its chain on each. The server reads pods, ReplicaSets and Jobs with `list` (added to the chart's read-only ClusterRole; still no write verbs).
@@ -220,7 +236,7 @@ The client joins workloads to report subjects by `system:serviceaccount:<namespa
 ### Server: `kuberbacguard serve`
 
 - New subcommand. `store.OpenReadOnly` (no schema or migrations, `query_only`, `Usage` read in one transaction so a read never tears across a flush). Until the database exists, or while it has no events, the API returns an empty state and the page says "waiting for the collector"; `serve` never crash-loops on a missing file.
-- RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). The view is computed once per refresh behind one in-flight computation and cached as gzipped JSON bytes; requests serve the bytes.
+- RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). Each idle preset's view (and the whole window's) is computed when first asked for, behind one in-flight computation per preset, and cached as gzipped JSON bytes; requests serve the bytes. All cached views go stale together at each refresh, so at most six are held.
 - Routes on `--listen`: `GET /` (embedded UI), `GET /api/v1/view`, `/auth/*`. `GET /healthz` on a separate `--health-listen` address, so kubelet probes work when the UI listens on loopback.
 - Front end embedded with `go:embed`, vanilla ES modules and CSS, no build step and no CDN (air-gapped clusters, strict CSP).
 - Chart: a second container in the collector's pod, `ui.enabled: false` by default. It shares the PVC and ServiceAccount (read-only RBAC is enough). It has a liveness probe and no readiness probe, discovers the OIDC issuer lazily, and has its own `ui.resources` and `GOMEMLIMIT`, so an unready or OOM-killed UI never takes the pod out of the webhook Service. It runs as non-root even in file mode: the pod sets `fsGroup`, and the collector creates the database group-writable (umask `0007`), so the UI can write the `-shm` file. A `ui` Service and `networkPolicy.uiFrom` admit the Ingress controller.
@@ -249,7 +265,8 @@ Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the re
 - [x] Auth, each mode with the attacks above: `none` refuses non-loopback listeners and foreign `Host` headers; `basic` refuses SHA, MD5, crypt, SHA-512 and plain hashes, caches only verified credentials for 5 minutes and runs at most two bcrypt checks; `oidc` against an in-process issuer: PKCE verified by the token endpoint, redirect URI from `--external-url` whatever the `Host`, missing or wrong state, missing, tampered, expired or swapped login cookie, wrong nonce, `email_verified` false, allow lists by email and by group, tampered and expired sessions, open redirects, logout without or with a foreign `Origin`, lazy discovery; `proxy` refuses a forged header from an untrusted address. (`internal/auth`.)
 - [x] Chart: `make chart-check` renders every auth mode, asserts the UI has a liveness probe and no readiness probe, runs as 65532 in group 65532, gets a Service and a `uiFrom` rule only when not `none`, and that no rendering grants a verb other than `get, list, watch`.
 - [x] Live on k3s: `make e2e-k3s-ui` serves the collected database on the host with `none` and then `basic` (401 without and with a wrong password, 200 with it): `kube-system/traefik` is a Deployment and `demo/excess` reads exactly as `report` has it and passes the phase 1 predicate. `make e2e-k3s-incluster` (file mode) runs the UI container next to the collector, the collection predicate still holds, and the view fetched through a port-forward passes the same checks. UI container peak memory: 16 MiB ([deploy.md](deploy.md#ui-memory)).
-- [ ] The map front end (in progress separately; `internal/ui/web` holds a placeholder).
+- [x] Idle threshold: a permission last used before end minus the threshold reads Unused with it and Used without; the narrowed rule and the removable bindings follow, the window starts at the threshold with `observedFrom` set, and a threshold longer than the window changes nothing (`TestLoaderIdleThreshold`). Other values answer 400 without building a view; each preset is built once, and one first asked for late in a refresh goes stale with the others (`TestViewPerIdlePreset`).
+- [x] The map front end, checked in headless Chrome against the k3s database: screenshots of the overview, hover, pinned panel, `idle=1h`, light theme and a zoomed and panned camera; and, driven over the DevTools protocol, a drag from a node pans without pinning while the chain stays under the node, a click still pins, the wheel zooms around the pointer, ctrl+wheel (pinch), `+`, `-`, `0` and the buttons, a drag on empty map keeps the pin and a click there unpins, a search hit is brought into view after zooming away, the hash restores camera and pin, and a drag on a namespace bubble does not open it while a click does.
 
 Built as planned, with these differences:
 

@@ -122,6 +122,8 @@ k3s's network policy controller (kube-router) always admits traffic whose source
 
 `kuberbacguard serve` shows which permissions each subject used, read-only, as a page and as `GET /api/v1/view`. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It opens the collector's database read-only and never writes it; it has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
 
+The page's "Unused if idle for" control, or `GET /api/v1/view?idle=1h|6h|24h|7d|30d`, counts a permission as used only if it was last used within that long before the end of the audit window, so a permission used last week but not since reads as unused with `24h`. The verdicts, narrowed rules and removable bindings all follow the threshold; any other value answers 400. "Hide system identities" hides control-plane subjects and everything in `kube-system`.
+
 | `ui.auth.mode` | Who gets in | Reached through |
 |---|---|---|
 | `none` (default) | anyone allowed to port-forward to the pod (`pods/portforward`) | `kubectl port-forward` to the pod's loopback |
@@ -248,7 +250,7 @@ For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trus
 
 ### UI memory
 
-Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes.
+Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes. Each idle threshold the page asks for is one more view, built on its first request and cached until the same refresh, so at most six are held (16 KB gzipped each here); two thresholds asked for at the same moment are built at the same time, which can double the peak (inferred).
 
 ## Report
 

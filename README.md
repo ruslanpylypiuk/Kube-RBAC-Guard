@@ -245,7 +245,7 @@ kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
 
 Webhook mode needs a serving certificate and a webhook kubeconfig on each API server. [Read the deployment guide](docs/deploy.md)
 
-<img src="docs/images/web-ui.png" alt="The web UI: a workload is pinned, its access chain shows each rule's verbs as used with request counts or never used, and the side panel shows the rule grid and the narrowed rule as YAML." width="100%">
+<img src="docs/images/web-ui.png" alt="The web UI: a workload is pinned, its access chain shows each rule's verbs as used with request counts or never used (highlighted yellow), and the side panel shows the rule grid and the narrowed rule as YAML." width="100%">
 
 `--set ui.enabled=true` adds a read-only web UI next to the collector, reached with `kubectl port-forward` by default, or through an Ingress with basic auth, OIDC (Dex, Keycloak, Google, Entra ID, Okta) or an authenticating proxy. [Set up the web UI](docs/deploy.md#web-ui)
 
