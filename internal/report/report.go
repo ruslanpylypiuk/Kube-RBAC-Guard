@@ -124,7 +124,7 @@ func confidence(w rbac.Window) []string {
 			len(w.Gaps), strings.Join(w.Gaps, "; ")))
 	}
 	if n := w.WebhookBatches.Rejected; n > 0 {
-		out = append(out, fmt.Sprintf("%d webhook batch(es) were rejected as malformed or too large, and the API server does not retry them; their events are missing and may show as Unused.", n))
+		out = append(out, fmt.Sprintf("%d distinct webhook batch(es) were rejected as malformed or too large. The API server retries a rejected batch for about 80 seconds and then drops it, so their events are missing and may show as Unused.", n))
 	}
 	if w.EventsMalformed > 0 {
 		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))

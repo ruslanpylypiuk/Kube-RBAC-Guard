@@ -32,7 +32,7 @@ File mode supports one API server: the store is one ReadWriteOnce volume. On a c
 
 ## Webhook mode
 
-The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, answers `500` if the commit failed (the API server retries those) and `400` or `413` for a batch it cannot read (the API server drops those; the report says how many). Redelivered events are counted once.
+The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read. The API server retries every non-`2xx` answer the same way, about five attempts over about 80 seconds, and then drops the batch. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.
 
 1. Create a serving certificate whose subject alternative names include `127.0.0.1`, and store it as a TLS Secret:
 

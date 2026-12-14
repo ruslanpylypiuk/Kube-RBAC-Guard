@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -21,8 +23,9 @@ import (
 // Webhook receives the API server's audit webhook backend
 // (--audit-webhook-config-file): audit.k8s.io/v1 EventLists POSTed over
 // HTTP(S). A batch is answered 200 only after Commit reports its events
-// stored. The API server retries 5xx and drops 4xx, so a batch is never
-// acknowledged and then lost.
+// stored, so a batch is never acknowledged and then lost. The API server
+// retries every non-2xx answer, 400 and 413 included, about five times over
+// about 80 seconds, then drops the batch.
 type Webhook struct {
 	// Listen is the address to serve on, unless Listener is set.
 	Listen   string
@@ -39,7 +42,8 @@ type Webhook struct {
 	// Commit returns nil once everything emitted so far is durably stored.
 	Commit func(ctx context.Context) error
 	// Batch, when set, is told about every POSTed EventList: accepted ones
-	// before Commit, rejected ones before their 4xx.
+	// before Commit, rejected ones before their 4xx. A rejected body that
+	// was already rejected recently is a retry and is not reported again.
 	Batch func(accepted bool)
 	// Answered, when set, is told the status code of every response.
 	Answered func(code int)
@@ -49,6 +53,7 @@ type Webhook struct {
 const (
 	defaultMaxBodyBytes   = 32 << 20
 	defaultDedupeCapacity = 65536
+	rejectedCapacity      = 1024
 )
 
 func (w *Webhook) ID() string { return "webhook" }
@@ -119,6 +124,9 @@ type webhookHandler struct {
 	// emitted.
 	mu   sync.Mutex
 	seen *recent
+	// rejected holds hashes of recently rejected bodies, so the sender's
+	// retries of one bad batch are reported once.
+	rejected *recent
 }
 
 func (w *Webhook) handler(emit func(*auditv1.Event, rbac.Cursor) error) http.Handler {
@@ -126,7 +134,7 @@ func (w *Webhook) handler(emit func(*auditv1.Event, rbac.Cursor) error) http.Han
 	if capacity <= 0 {
 		capacity = defaultDedupeCapacity
 	}
-	return &webhookHandler{w: w, emit: emit, seen: newRecent(capacity)}
+	return &webhookHandler{w: w, emit: emit, seen: newRecent(capacity), rejected: newRecent(rejectedCapacity)}
 }
 
 func (h *webhookHandler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -154,7 +162,8 @@ func (h *webhookHandler) handle(rw http.ResponseWriter, r *http.Request) (int, e
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(rw, r.Body, limit))
 	if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
-		return h.reject(http.StatusRequestEntityTooLarge, fmt.Errorf("body over %d bytes", limit))
+		// A retry sends the same body, so its first limit bytes identify it.
+		return h.reject(http.StatusRequestEntityTooLarge, body, fmt.Errorf("body over %d bytes", limit))
 	}
 	if err != nil {
 		// The sender went away; it retries what it did not see acknowledged.
@@ -162,7 +171,7 @@ func (h *webhookHandler) handle(rw http.ResponseWriter, r *http.Request) (int, e
 	}
 	events, err := decodeEventList(body)
 	if err != nil {
-		return h.reject(http.StatusBadRequest, err)
+		return h.reject(http.StatusBadRequest, body, err)
 	}
 	if h.w.Batch != nil {
 		h.w.Batch(true)
@@ -178,11 +187,22 @@ func (h *webhookHandler) handle(rw http.ResponseWriter, r *http.Request) (int, e
 	return http.StatusOK, nil
 }
 
-func (h *webhookHandler) reject(code int, err error) (int, error) {
+func (h *webhookHandler) reject(code int, body []byte, err error) (int, error) {
+	sum := sha256.Sum256(body)
+	key := strconv.Itoa(code) + "/" + string(sum[:])
+	h.mu.Lock()
+	retry := h.rejected.has(key)
+	if !retry {
+		h.rejected.add(key)
+	}
+	h.mu.Unlock()
+	if retry {
+		return code, err
+	}
 	if h.w.Batch != nil {
 		h.w.Batch(false)
 	}
-	h.w.logf("rejected an audit batch with %d, its events are lost: %v", code, err)
+	h.w.logf("rejected an audit batch with %d; the API server retries it, then drops it and its events: %v", code, err)
 	return code, err
 }
 

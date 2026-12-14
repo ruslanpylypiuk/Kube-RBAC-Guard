@@ -113,10 +113,12 @@ type Window struct {
 }
 
 // WebhookBatches counts webhook deliveries. Received batches were committed
-// with their events. Rejected ones were answered 4xx, which the API server
-// does not retry, so their events are missing. Batches answered 5xx are
-// retried by the API server and are counted only in metrics, because the
-// store that would record them is what failed.
+// with their events. Rejected counts distinct batches answered 400 or 413:
+// the API server retries those like any error, about five times over about
+// 80 seconds, and then drops them, so their events are missing. Retries of
+// a rejected batch the collector still remembers are not counted again.
+// Batches answered 5xx are counted only in metrics, because the store that
+// would record them is what failed.
 type WebhookBatches struct {
 	Received int64 `json:"received"`
 	Rejected int64 `json:"rejected"`

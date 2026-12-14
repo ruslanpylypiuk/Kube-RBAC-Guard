@@ -38,13 +38,16 @@ type webhookRun struct {
 	done chan error
 }
 
-func startWebhook(t *testing.T, st Store) *webhookRun {
+func startWebhook(t *testing.T, st Store, opts ...func(*source.Webhook)) *webhookRun {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := &source.Webhook{Listener: ln}
+	for _, o := range opts {
+		o(w)
+	}
 	c := New(Config{Cluster: "kind", SourceID: w.ID(), FlushInterval: time.Hour}, st)
 	w.Commit, w.Batch = c.Flush, c.RecordBatch
 	ctx, cancel := context.WithCancel(context.Background())
@@ -217,6 +220,31 @@ func TestWebhookRejectedBatchesAreRecorded(t *testing.T) {
 	_, w := result(t, st)
 	if w.WebhookBatches != (rbac.WebhookBatches{Received: 1, Rejected: 1}) || w.EventsSeen != int64(len(valid)) {
 		t.Fatalf("window = %+v", w)
+	}
+}
+
+// The API server retries every error, 400 and 413 included, up to five
+// times. Retries of one rejected batch record one rejection.
+func TestWebhookRetriedRejectionCountsOnce(t *testing.T) {
+	st := openStore(t, t.TempDir())
+	run := startWebhook(t, st, func(w *source.Webhook) { w.MaxBodyBytes = 2048 })
+	malformed := []byte(`{"kind":"EventList"`)
+	tooBig := eventList(stream(8))
+	for range 5 {
+		if code := run.post(t, malformed); code != http.StatusBadRequest {
+			t.Fatalf("malformed = %d", code)
+		}
+		if code := run.post(t, tooBig); code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("too big = %d", code)
+		}
+	}
+	if code := run.post(t, []byte(`{"kind":"EventList","apiVersion":"v1"}`)); code != http.StatusBadRequest {
+		t.Fatal("a different malformed batch was not rejected")
+	}
+	run.finish(t)
+	_, w := result(t, st)
+	if w.WebhookBatches != (rbac.WebhookBatches{Rejected: 3}) {
+		t.Fatalf("batches = %+v, want 3 distinct rejections", w.WebhookBatches)
 	}
 }
 
