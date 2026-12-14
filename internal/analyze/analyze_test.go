@@ -230,3 +230,24 @@ func TestExclusionDoesNotHideUsage(t *testing.T) {
 		t.Errorf("IncludeSystem: %d findings, want 4", len(all.Findings))
 	}
 }
+
+func TestExcludedControlPlaneSubjects(t *testing.T) {
+	user := func(n string) rbac.Subject { return rbac.Subject{Kind: rbac.KindUser, Name: n} }
+	cases := []struct {
+		s    rbac.Subject
+		want bool
+	}{
+		{user("system:kube-scheduler"), true},
+		{user("system:k3s-controller"), true},
+		{user("k3s-cloud-controller-manager"), true},
+		{user("kube-apiserver"), true},
+		{sa("kube-system", "coredns"), true},
+		{sa("demo", "excess"), false},
+		{user("alice"), false},
+	}
+	for _, c := range cases {
+		if got := excluded(c.s, nil); got != c.want {
+			t.Errorf("excluded(%v) = %v, want %v", c.s, got, c.want)
+		}
+	}
+}

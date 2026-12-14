@@ -114,6 +114,10 @@ var exclusions = []struct {
 	{Kind: rbac.KindUser, Name: "system:node:*"},
 	{Kind: rbac.KindUser, Name: "system:apiserver"},
 	{Kind: rbac.KindUser, Name: "system:anonymous"},
+	// k3s control plane
+	{Kind: rbac.KindUser, Name: "system:k3s-*"},
+	{Kind: rbac.KindUser, Name: "k3s-cloud-controller-manager"},
+	{Kind: rbac.KindUser, Name: "kube-apiserver"},
 	{Kind: rbac.KindGroup, Name: "system:masters"},
 	{Kind: rbac.KindGroup, Name: "system:nodes"},
 	{Kind: rbac.KindServiceAccount, Name: "*", Namespace: "kube-system"},
