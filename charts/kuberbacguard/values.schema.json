@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "mode": {"enum": ["file", "webhook"]},
+    "cluster": {"type": "string", "minLength": 1},
+    "extraArgs": {"type": "array", "items": {"type": "string"}},
+    "goMemLimit": {"type": "string"},
+    "webhook": {
+      "type": "object",
+      "properties": {
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "maxBodyBytes": {
+          "description": "Largest accepted batch in bytes, as a plain integer (2097152, not 2Mi).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxConcurrentBatches": {"type": "integer", "minimum": 1},
+        "insecureHTTP": {"type": "boolean"}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}}
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "webhookFrom": {"type": "array"},
+        "metricsFrom": {"type": "array"}
+      }
+    }
+  }
+}

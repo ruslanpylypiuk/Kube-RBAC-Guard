@@ -1,0 +1,254 @@
+package source
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+func eventList(items ...string) []byte {
+	return []byte(`{"kind":"EventList","apiVersion":"audit.k8s.io/v1","metadata":{},"items":[` + strings.Join(items, ",") + `]}`)
+}
+
+func item(id, stage string) string {
+	return fmt.Sprintf(`{"level":"Metadata","auditID":%q,"stage":%q,"verb":"get","requestURI":"/healthz","user":{"username":"u"}}`, id, stage)
+}
+
+type hookRecorder struct {
+	mu      sync.Mutex
+	events  []*auditv1.Event
+	commits int
+	batches []bool
+	codes   []int
+}
+
+func (r *hookRecorder) emit(ev *auditv1.Event, _ rbac.Cursor) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, ev)
+	return nil
+}
+
+func (r *hookRecorder) delivered() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, ev := range r.events {
+		if ev == nil {
+			out = append(out, "<malformed>")
+		} else {
+			out = append(out, string(ev.AuditID)+"/"+string(ev.Stage))
+		}
+	}
+	return out
+}
+
+// serve runs w on a loopback port and returns its base URL.
+func serve(t *testing.T, w *Webhook, rec *hookRecorder, scheme string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Listener = ln
+	if w.Commit == nil {
+		w.Commit = func(context.Context) error {
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			rec.commits++
+			return nil
+		}
+	}
+	w.Batch = func(accepted bool) { rec.mu.Lock(); rec.batches = append(rec.batches, accepted); rec.mu.Unlock() }
+	w.Answered = func(code int) { rec.mu.Lock(); rec.codes = append(rec.codes, code); rec.mu.Unlock() }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx, rbac.Cursor{}, rec.emit) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+	return scheme + "://" + ln.Addr().String() + "/"
+}
+
+// post sends one request on its own connection, so no idle connection holds
+// up the server's shutdown.
+func post(t *testing.T, client *http.Client, url string, body []byte) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Close = true
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestWebhookAcceptsAndDedupesRedeliveries(t *testing.T) {
+	rec := &hookRecorder{}
+	url := serve(t, &Webhook{}, rec, "http")
+	batch := eventList(item("a", "ResponseStarted"), item("b", "ResponseComplete"), item("a", "ResponseComplete"))
+	for range 2 {
+		if code := post(t, http.DefaultClient, url, batch); code != http.StatusOK {
+			t.Fatalf("POST = %d", code)
+		}
+	}
+	if code := post(t, http.DefaultClient, url, eventList(item("b", "ResponseComplete"), item("c", "ResponseComplete"))); code != http.StatusOK {
+		t.Fatalf("POST = %d", code)
+	}
+	want := "a/ResponseStarted b/ResponseComplete a/ResponseComplete c/ResponseComplete"
+	if got := strings.Join(rec.delivered(), " "); got != want {
+		t.Fatalf("emitted %s, want %s", got, want)
+	}
+	if rec.commits != 3 || fmt.Sprint(rec.batches) != "[true true true]" {
+		t.Fatalf("commits %d, batches %v", rec.commits, rec.batches)
+	}
+}
+
+func TestWebhookRejectsBadRequests(t *testing.T) {
+	rec := &hookRecorder{}
+	url := serve(t, &Webhook{MaxBodyBytes: 512}, rec, "http")
+	big := eventList(item("a", "ResponseComplete"), item("b", "ResponseComplete"), item("c", "ResponseComplete"),
+		item("d", "ResponseComplete"), item("e", "ResponseComplete"))
+	for _, tc := range []struct {
+		name string
+		body []byte
+		want int
+	}{
+		{"over the cap", big, http.StatusRequestEntityTooLarge},
+		{"not JSON", []byte(`{"kind":"EventList",`), http.StatusBadRequest},
+		{"wrong kind", []byte(`{"kind":"Event","apiVersion":"audit.k8s.io/v1"}`), http.StatusBadRequest},
+		{"wrong version", []byte(`{"kind":"EventList","apiVersion":"audit.k8s.io/v1beta1","items":[]}`), http.StatusBadRequest},
+	} {
+		if got := post(t, http.DefaultClient, url, tc.body); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Close = true
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodPost {
+		t.Errorf("GET = %d, Allow %q", resp.StatusCode, resp.Header.Get("Allow"))
+	}
+	if len(rec.events) != 0 || rec.commits != 0 {
+		t.Fatalf("rejected requests emitted %d events, %d commits", len(rec.events), rec.commits)
+	}
+	if fmt.Sprint(rec.batches) != "[false false false false]" || fmt.Sprint(rec.codes) != "[413 400 400 400 405]" {
+		t.Fatalf("batches %v, codes %v", rec.batches, rec.codes)
+	}
+}
+
+// One undecodable item is emitted as malformed; the rest of the batch counts.
+func TestWebhookMalformedItemKeepsTheBatch(t *testing.T) {
+	rec := &hookRecorder{}
+	url := serve(t, &Webhook{}, rec, "http")
+	if code := post(t, http.DefaultClient, url, eventList(item("a", "ResponseComplete"), `{"auditID":5}`, item("b", "ResponseComplete"))); code != http.StatusOK {
+		t.Fatalf("POST = %d", code)
+	}
+	if got := strings.Join(rec.delivered(), " "); got != "a/ResponseComplete <malformed> b/ResponseComplete" {
+		t.Fatalf("emitted %s", got)
+	}
+}
+
+func TestWebhookFailedCommitIsNotAcknowledged(t *testing.T) {
+	rec := &hookRecorder{}
+	w := &Webhook{Commit: func(context.Context) error { return fmt.Errorf("disk full") }}
+	url := serve(t, w, rec, "http")
+	if code := post(t, http.DefaultClient, url, eventList(item("a", "ResponseComplete"))); code != http.StatusInternalServerError {
+		t.Fatalf("POST = %d, want 500", code)
+	}
+}
+
+func TestWebhookServesTLS(t *testing.T) {
+	dir := t.TempDir()
+	certPEM := writeSelfSigned(t, dir)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+
+	rec := &hookRecorder{}
+	url := serve(t, &Webhook{CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key")}, rec, "https")
+	if code := post(t, client, url, eventList(item("a", "ResponseComplete"))); code != http.StatusOK {
+		t.Fatalf("POST over TLS = %d", code)
+	}
+	if code := post(t, http.DefaultClient, strings.Replace(url, "https", "http", 1), eventList()); code != http.StatusBadRequest || len(rec.batches) != 1 {
+		t.Fatalf("plain HTTP on the TLS port = %d, batches %v", code, rec.batches)
+	}
+}
+
+func writeSelfSigned(t *testing.T, dir string) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "kuberbacguard-test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tls.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPEM
+}
+
+func TestRecentForgetsOldestFirst(t *testing.T) {
+	r := newRecent(2)
+	r.add("a")
+	r.add("b")
+	r.add("c")
+	if r.has("a") || !r.has("b") || !r.has("c") {
+		t.Fatalf("after a, b, c with capacity 2: a=%v b=%v c=%v", r.has("a"), r.has("b"), r.has("c"))
+	}
+	r.add("d")
+	if r.has("b") || !r.has("c") || !r.has("d") {
+		t.Fatal("second eviction did not drop b")
+	}
+}

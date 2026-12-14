@@ -1,0 +1,107 @@
+# file: a DaemonSet on control-plane nodes tails the API server audit log.
+# webhook: a single-replica Deployment receives the API server audit webhook.
+mode: file
+
+# Cluster name recorded with every access; pass the same name to `report`.
+cluster: default
+
+image:
+  repository: kuberbacguard
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+flushInterval: 10s
+snapshotRefresh: 5m
+extraArgs: []
+
+# SQLite database. One collector writes it, so the volume is ReadWriteOnce.
+persistence:
+  size: 1Gi
+  storageClass: ""
+  # Use an existing claim instead of creating one.
+  existingClaim: ""
+
+file:
+  # Host directory holding the audit log (--audit-log-path), mounted read-only.
+  auditLogDir: /var/log/kubernetes
+  auditLogFile: audit.log
+  # Where to start without a saved cursor: beginning or end.
+  start: beginning
+  pollInterval: 1s
+  # The API server writes the log as root with mode 0600, so the collector
+  # runs as root with every capability dropped.
+  runAsUser: 0
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+      effect: NoSchedule
+    - key: CriticalAddonsOnly
+      operator: Exists
+
+webhook:
+  port: 8443
+  # Larger batches get 413. The API server sends at most 400 events a batch
+  # by default (--audit-webhook-batch-max-size), about 0.5 MiB at Metadata
+  # level. Memory grows with maxBodyBytes x maxConcurrentBatches: raise the
+  # memory limit with either (see docs/deploy.md).
+  maxBodyBytes: 2097152
+  # Batches read at once. Another waits up to 5s for a slot, then gets 429,
+  # which the API server retries.
+  maxConcurrentBatches: 4
+  tls:
+    # A kubernetes.io/tls Secret with tls.crt and tls.key. Its certificate must
+    # name the address the API server's webhook kubeconfig uses.
+    secretName: ""
+  # Serve plain HTTP instead of TLS. Audit events then cross the network unencrypted.
+  insecureHTTP: false
+  service:
+    # The API server runs on the host network, so it reaches the collector
+    # through a NodePort on 127.0.0.1 (kube-proxy iptables mode).
+    type: NodePort
+    port: 443
+    nodePort: 30443
+  affinity: {}
+  tolerations: []
+  nodeSelector: {}
+
+metrics:
+  port: 9090
+
+# Ingress policy: only the listed peers may reach the webhook and the metrics
+# port; an empty list admits nobody to that port. The API server's batches
+# arrive through the NodePort from a node address, so list the control-plane
+# nodes in webhookFrom (see docs/deploy.md#networkpolicy).
+networkPolicy:
+  enabled: false
+  webhookFrom: []
+  #  - ipBlock: {cidr: 10.0.0.0/24}
+  metricsFrom: []
+  #  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+
+serviceAccount:
+  name: ""
+
+podAnnotations: {}
+# Soft memory limit for the Go runtime (GOMEMLIMIT), below the container's
+# memory limit so garbage collection runs before the kernel kills the pod.
+# Keep it about 80% of resources.limits.memory; empty leaves it unset.
+goMemLimit: 100MiB
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi

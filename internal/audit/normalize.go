@@ -5,6 +5,8 @@ package audit
 
 import (
 	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"net/url"
 	"slices"
@@ -190,17 +192,41 @@ func impersonation(cluster string, ev *auditv1.Event, request rbac.AccessKey, ke
 	return out
 }
 
+// RequestID identifies the request an event belongs to. The API server takes
+// auditID from the client's Audit-ID header verbatim, so distinct requests can
+// share one; the identity adds what every stage of one request repeats: when
+// it was received, by whom, the verb and the URI. It is empty when the event
+// has no auditID. The fields are hashed to keep the pending set, which is
+// saved in the cursor, small.
+func RequestID(ev *auditv1.Event) string {
+	if ev.AuditID == "" {
+		return ""
+	}
+	impersonated := ""
+	if ev.ImpersonatedUser != nil {
+		impersonated = ev.ImpersonatedUser.Username
+	}
+	h := sha256.New()
+	for _, f := range []string{
+		ev.RequestReceivedTimestamp.UTC().Format(time.RFC3339Nano), ev.User.Username, impersonated, ev.Verb, ev.RequestURI,
+	} {
+		h.Write([]byte(f))
+		h.Write([]byte{0})
+	}
+	return string(ev.AuditID) + "/" + hex.EncodeToString(h.Sum(nil)[:12])
+}
+
 // Normalizer counts each request once. Watch, exec, log and proxy requests
-// emit ResponseStarted and ResponseComplete with one auditID; open watches
+// emit ResponseStarted and ResponseComplete for one request; open watches
 // emit only ResponseStarted. A request is counted at its first counted stage,
-// and its auditID stays pending until a later stage arrives.
+// and its RequestID stays pending until a later stage arrives.
 type Normalizer struct {
 	cluster  string
 	keepName KeepNameFunc
 	pending  *idSet
 }
 
-// DefaultPendingCapacity bounds the in-flight auditID set. Eviction can only
+// DefaultPendingCapacity bounds the in-flight request set. Eviction can only
 // double-count a request, never drop one.
 const DefaultPendingCapacity = 65536
 
@@ -217,7 +243,7 @@ func NewNormalizer(cluster string, keepName KeepNameFunc, pending []string, capa
 
 // Normalize classifies an event and returns the accesses it contributes.
 func (n *Normalizer) Normalize(ev *auditv1.Event) (Outcome, []Access) {
-	id := string(ev.AuditID)
+	id := RequestID(ev)
 	switch {
 	case id == "" && (ev.Stage == auditv1.StageResponseStarted || ev.Stage == auditv1.StageResponseComplete || ev.Stage == auditv1.StagePanic):
 		// Without an ID the stages cannot be paired; counting twice is safe, skipping is not.
@@ -244,7 +270,7 @@ func (n *Normalizer) Normalize(ev *auditv1.Event) (Outcome, []Access) {
 	return Ignored, accesses
 }
 
-// Pending returns the in-flight auditIDs, oldest first, for the cursor.
+// Pending returns the in-flight RequestIDs, oldest first, for the cursor.
 func (n *Normalizer) Pending() []string { return n.pending.items() }
 
 type idSet struct {

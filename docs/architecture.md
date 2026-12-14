@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record which RBAC permissions each Kubernetes subject actually uses, from the API server audit log, and report granted-but-unused permissions as removal candidates. This document describes the phase 1 foundation as built and the seams that later phases plug into. The design rationale and the adversarial review record live in [plan.md](plan.md).
+Record which RBAC permissions each Kubernetes subject actually uses, from the API server audit log, and report granted-but-unused permissions as removal candidates. This document describes phases 1 and 2 as built (the pipeline, and in-cluster collection from the log file or the audit webhook) and the seams that later phases plug into. The design rationale and the adversarial review record live in [plan.md](plan.md).
 
 ## System context
 
@@ -13,24 +13,28 @@ flowchart LR
     api -- RBAC objects --> rbacapi[RBAC API]
   end
   log -- tail, cursor --> collect[kuberbacguard collect]
+  api -- webhook EventList, 200 after commit --> collect
   rbacapi -. resourceNames hints, every 5m .-> collect
   collect -- Flush: counts + window + cursor, one tx --> db[(SQLite)]
   db --> report[kuberbacguard report]
   rbacapi -- snapshot --> report
   report --> out[JSON / Markdown]
+  collect -- /metrics, /healthz --> prom[Prometheus]
 ```
 
 The tool is read-only toward the cluster. It needs `get, list, watch` on `roles`, `clusterroles`, `rolebindings` and `clusterrolebindings`, and read access to the audit log.
 
 ## Module map
 
-Every package depends only on `rbac`, the domain core. Only `cmd/kuberbacguard` wires packages together.
+Every package depends only on `rbac`, the domain core, except that `collect` and `source` use the pure `audit` package (`source` only for `audit.RequestID`). Only `cmd/kuberbacguard` wires packages together.
 
 ```mermaid
 flowchart TB
-  cmd[cmd/kuberbacguard<br/>flags, wiring] --> collect & source & store & kube & analyze & report
+  cmd[cmd/kuberbacguard<br/>flags, wiring] --> collect & source & store & kube & analyze & report & metrics
   collect[internal/collect<br/>aggregation loop, flush timer] --> audit[internal/audit<br/>normalize: event to AccessKeys]
-  source[internal/source<br/>file tail, rotation-safe] --> rbac
+  source[internal/source<br/>file tail, rotation-safe<br/>webhook, ack after commit] --> rbac
+  source --> audit
+  metrics[internal/metrics<br/>Prometheus, /healthz]
   store[internal/store<br/>SQLite, one-tx Flush] --> rbac
   kube[internal/kube<br/>snapshot loader] --> rbac
   analyze[internal/analyze<br/>grants x usage to Findings<br/>tables.go: data tables] --> rbac
@@ -45,8 +49,9 @@ flowchart TB
 | `audit` | Audit event to `AccessKey`s: stage dedupe, allow-only, impersonation split, implied checks, query stripping, subject parsing | yes |
 | `analyze` | `Analyze(Snapshot, []Usage, Window, Options) Result`, plus the data tables: unobservable verbs and resources, implied checks, subject exclusions | yes |
 | `report` | Rendering a `Result` | yes |
-| `collect` | The in-memory aggregate between flushes and the flush schedule | shell |
-| `source` | Reading a log and producing `(event, cursor)` | shell |
+| `collect` | The in-memory aggregate between flushes, the flush schedule, and the commit a push source waits on | shell |
+| `source` | Reading a log, or receiving webhook batches, and producing `(event, cursor)` | shell |
+| `metrics` | Prometheus counters fed through `collect.Observer`, `/healthz` | shell |
 | `store` | Persisted counts, windows and cursors | shell |
 | `kube` | Reading RBAC objects from the API or a file | shell |
 
@@ -61,8 +66,13 @@ Each piece of state has one owner. This is what makes restarts exact.
 | Resume position | `Store`, written in the same transaction as the counts it covers | the window |
 | Which resources keep object names | `collect`, refreshed from the snapshot | process |
 | RBAC state | the cluster, read fresh by `report` | never cached |
+| Webhook batches not yet acknowledged | the API server, which retries any batch not answered `200` | until acknowledged or its retries run out (about two minutes) |
+| Recently delivered `(request, stage)` pairs | `source.Webhook`, a bounded set | process |
+| The first store error | `collect.Collector`; no flush commits after it and the run stops | process |
 
 A source never persists its own position. It only reports the cursor after each event. Because counts and cursor commit together, a crash rereads exactly the unflushed tail.
+
+The webhook has no position to save, because the sender keeps what was not acknowledged. Its handler emits a batch's events, then calls `Collector.Flush` and answers `200` only if that flush, which started after the emits, committed. Flush holds the collector's lock for the whole transaction, so concurrent batches share a commit. A failed flush is permanent for the process: every waiting and later batch gets `500`, the run stops, Kubernetes restarts the pod, and the API server's retries land in a fresh collector, so nothing acknowledged was lost and nothing failed was counted. A request is identified by `audit.RequestID`: its auditID plus requestReceivedTimestamp, user, impersonated user, verb and requestURI, because the API server takes auditID verbatim from a client's `Audit-ID` header and distinct requests can share one. The normalizer pairs a request's stages by this identity in both modes. A redelivered event whose `(request, stage)` is still in the delivered set is dropped; it is acknowledged only after a flush, which also commits the original. The set lives in memory, so a batch committed just before a crash and redelivered after it counts twice. That only raises a count; it cannot create an `Unused`.
 
 ## Seams
 
@@ -81,7 +91,7 @@ type Store interface {
 
 | Later need | Implementation | Cursor |
 |---|---|---|
-| Webhook audit backend (phase 2) | `source.Webhook`: HTTP receiver of `EventList` batches | none (push). Duplicate deliveries dedupe by `auditID` |
+| Webhook audit backend (phase 2, built) | `source.Webhook`: HTTPS receiver of `EventList` batches, acknowledged after `Flush` commits | none (push). Redeliveries dedupe by `(request, stage)` |
 | EKS (phase 3) | `source.CloudWatch` | log stream token and timestamp |
 | AKS (phase 3) | `source.EventHub` or Log Analytics query on `AKSAudit` | partition offset or timestamp |
 | GKE (phase 3) | `source.CloudLogging` | timestamp and insert ID |
@@ -102,8 +112,10 @@ A is chosen because it has the fewest moving parts that work today, and B is A p
 | Cluster | Collector runs as | Log access |
 |---|---|---|
 | kind, k3d (local) | host process | bind-mounted audit directory (`.kind-audit/`, `.k3s-audit/`) |
-| k3s, kubeadm | DaemonSet on server nodes (phase 2) | `hostPath` `/var/log/kubernetes`, read-only |
-| Any self-managed | Deployment (phase 2) | API server `--audit-webhook-config-file` |
+| k3s, kubeadm, one API server | DaemonSet on control-plane nodes (Helm chart, `mode: file`) | `hostPath` `/var/log/kubernetes`, read-only |
+| Any self-managed, including several API servers | single-replica Deployment and NodePort Service (Helm chart, `mode: webhook`) | API server `--audit-webhook-config-file` pointing at `https://127.0.0.1:<nodePort>/` |
+
+Installation, the webhook kubeconfig and metrics are in [deploy.md](deploy.md).
 | EKS, AKS, GKE | Deployment or job outside the cluster (phase 3) | cloud log API with read-only IAM |
 
 ## Local testing on k3s
@@ -111,10 +123,14 @@ A is chosen because it has the fewest moving parts that work today, and B is A p
 Yes. k3s runs the standard API server with the same RBAC authorizer and audit backend, so the tool works unchanged. k3s is Linux-only, so on macOS it runs in Docker through k3d. Verified on 14 Dec 2026 with k3d v5.9.0 and k3s v1.35.5+k3s1: `make e2e-k3s` passes the same pass predicate as kind (11 of 11 checks).
 
 ```bash
-make k3s-up      # k3d cluster krg-k3s with the audit policy, log in .k3s-audit/
-make e2e-k3s     # the same e2e script against context k3d-krg-k3s
+make k3s-up             # k3d cluster krg-k3s: audit log in .k3s-audit/, and the audit webhook
+                        # posting to 127.0.0.1:30443 with certificates from .k3s-webhook/
+make e2e-k3s            # phase 1: the collector as a host process
+make e2e-k3s-incluster  # phase 2: the chart in file mode (with a collector restart) and webhook mode
 make k3s-down
 ```
+
+`make e2e-k3s-incluster` builds the image, loads it with `k3d image import`, and for each mode installs the chart, runs the demo/excess scenario, runs `report` inside the collector pod and asserts the same pass predicate as phase 1. In file mode it stops the collector pod mid-run and issues the watch while no collector runs, so `watch pods` Used proves the restarted pod resumed from its cursor. Verified on 14 Dec 2026 with k3d v5.9.0 and k3s v1.35.5+k3s1: both modes pass.
 
 On a Linux host or VM with plain k3s, set the same flags in `/etc/rancher/k3s/config.yaml`:
 

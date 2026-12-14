@@ -1,0 +1,56 @@
+{{- if eq .Values.mode "webhook" }}
+# A single replica: SQLite has one writer. High availability needs a shared
+# store (phase 5). Recreate keeps two pods from opening the database at once;
+# the API server retries batches sent while the pod restarts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kuberbacguard.fullname" . }}
+  labels:
+    {{- include "kuberbacguard.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "kuberbacguard.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kuberbacguard.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "kuberbacguard.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 45
+      containers:
+        {{- include "kuberbacguard.container" . | nindent 8 }}
+      volumes:
+        {{- include "kuberbacguard.volumes" . | nindent 8 }}
+      {{- with .Values.webhook.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.webhook.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.webhook.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
