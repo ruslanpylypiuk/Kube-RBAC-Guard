@@ -113,6 +113,10 @@ check "UI with basic listens on all addresses behind a ui Service" \
 	test "$(uic Deployment '.args[] | select(. == "--listen=*")' "$ui_basic")/$(yq 'select(.kind == "Service" and .metadata.name == "kbg-kuberbacguard-ui") | .spec.ports[0].targetPort' <<<"$ui_basic")" = "--listen=:8080/ui"
 check "UI reads its secret files read-only" \
 	test "$(uic Deployment '.volumeMounts[] | select(.name == "ui-auth") | .readOnly' "$ui_basic")/$(yq 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "ui-auth") | .secret.secretName' <<<"$ui_basic")" = true/kbg-ui
+check "UI writes exceptions by default, through a writable data mount" \
+	test "$(uic DaemonSet '.args[] | select(. == "--read-only")' "$ui_none")/$(uic DaemonSet '.volumeMounts[] | select(.name == "data") | .readOnly // false' "$ui_none")" = /false
+check "ui.readOnly refuses exception writes" \
+	test "$(uic DaemonSet '.args[] | select(. == "--read-only")' "$(helm template kbg "$CHART" --set mode=file --set ui.enabled=true --set ui.readOnly=true)")" = --read-only
 check "UI has a liveness probe and no readiness probe" \
 	test "$(uic DaemonSet '[has("livenessProbe"), has("readinessProbe")] | join(",")' "$ui_none")" = true,false
 check "UI runs as 65532, non-root, in both modes" \

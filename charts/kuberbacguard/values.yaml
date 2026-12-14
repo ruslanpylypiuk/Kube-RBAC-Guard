@@ -80,10 +80,15 @@ webhook:
 metrics:
   port: 9090
 
-# Read-only web UI (kuberbacguard serve), a second container in the
-# collector's pod that reads the same database. See docs/deploy.md#web-ui.
+# Web UI (kuberbacguard serve), a second container in the collector's pod
+# that reads the same database. See docs/deploy.md#web-ui.
 ui:
   enabled: false
+  # Refuse exception writes and hide their actions. The UI never writes the
+  # cluster; when false it writes exceptions to the database, so the data
+  # volume stays writable for the ui container either way (SQLite read locks
+  # live in the -shm file).
+  readOnly: false
   port: 8080
   # /healthz for the liveness probe, on all addresses even when the UI
   # listens on loopback.
