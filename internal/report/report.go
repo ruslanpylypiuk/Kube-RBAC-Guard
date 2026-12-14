@@ -37,7 +37,11 @@ type Summary struct {
 }
 
 type SubjectReport struct {
-	Subject  rbac.Subject    `json:"subject"`
+	Subject rbac.Subject `json:"subject"`
+	// System is true when the default exclusion list matched the subject. It
+	// is set only in a report built with analyze.Options.IncludeSystem and
+	// never changes a verdict.
+	System   bool            `json:"system"`
 	Bindings []BindingReport `json:"bindings"`
 }
 
@@ -79,7 +83,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	for _, f := range findings {
 		g := f.Grant
 		if n := len(r.Subjects); n == 0 || r.Subjects[n-1].Subject != g.Subject {
-			r.Subjects = append(r.Subjects, SubjectReport{Subject: g.Subject})
+			r.Subjects = append(r.Subjects, SubjectReport{Subject: g.Subject, System: f.System})
 		}
 		sr := &r.Subjects[len(r.Subjects)-1]
 		if n := len(sr.Bindings); n == 0 || sr.Bindings[n-1].Binding != g.Binding || sr.Bindings[n-1].Role != g.Role {

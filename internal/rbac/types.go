@@ -303,4 +303,7 @@ type Finding struct {
 	CoveredBy  []GrantRef  `json:"coveredBy,omitempty"`
 	Note       string      `json:"note,omitempty"`
 	Suggestion *Suggestion `json:"suggestion,omitempty"`
+	// System is true when the default exclusion list matched the subject.
+	// Such findings appear only with Options.IncludeSystem.
+	System bool `json:"system,omitempty"`
 }

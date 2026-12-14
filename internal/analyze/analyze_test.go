@@ -226,8 +226,29 @@ func TestExclusionDoesNotHideUsage(t *testing.T) {
 	if res.Excluded != 3 {
 		t.Errorf("excluded %d, want 3", res.Excluded)
 	}
-	if all := Analyze(s, usage, window(), Options{IncludeSystem: true}); len(all.Findings) != 4 {
-		t.Errorf("IncludeSystem: %d findings, want 4", len(all.Findings))
+	if res.Findings[0].System {
+		t.Error("a group grant is not a system finding")
+	}
+	all := Analyze(s, usage, window(), Options{IncludeSystem: true})
+	if len(all.Findings) != 4 {
+		t.Fatalf("IncludeSystem: %d findings, want 4", len(all.Findings))
+	}
+	// IncludeSystem flags the excluded subjects and changes no verdict.
+	system := map[string]bool{}
+	for _, f := range all.Findings {
+		system[f.Grant.Subject.Name] = f.System
+		if f.Grant.Subject.Name == "readers" && (f.Verdict != res.Findings[0].Verdict || f.MatchedCount != res.Findings[0].MatchedCount) {
+			t.Errorf("IncludeSystem changed the readers finding: %+v", f)
+		}
+	}
+	want := map[string]bool{"readers": false, "ctrl": true, "system:node:n1": true, "root": true}
+	if len(system) != len(want) {
+		t.Fatalf("system flags %v, want %v", system, want)
+	}
+	for name, w := range want {
+		if system[name] != w {
+			t.Errorf("System for %s = %v, want %v", name, system[name], w)
+		}
 	}
 }
 
