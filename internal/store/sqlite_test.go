@@ -231,6 +231,41 @@ func TestOpenCreatesGroupWritableFiles(t *testing.T) {
 	}
 }
 
+// A database created 0644 by an earlier version, with its -wal and -shm,
+// is group-writable after Open.
+func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(context.Background(), []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1},
+		rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{path, path + "-wal", path + "-shm"}
+	for _, f := range files {
+		if err := os.Chmod(f, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	defer s.Close()
+	for _, f := range files {
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o664 {
+			t.Errorf("%s has mode %v, want 0664", filepath.Base(f), fi.Mode().Perm())
+		}
+	}
+}
+
 // Every read sees the counts and the window of one flush, while a writer
 // in another connection keeps flushing. Each flush adds one counted event
 // and one request, so the two totals are always equal.

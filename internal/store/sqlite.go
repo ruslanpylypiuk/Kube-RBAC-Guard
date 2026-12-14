@@ -66,7 +66,9 @@ type SQLite struct{ db *sql.DB }
 // Open opens the database for writing, creating the file, its schema and any
 // missing columns. A new file gets mode 0660, and SQLite gives the -wal and
 // -shm files the database's mode, so a reader running as another member of
-// the file's group can take its read locks in -shm.
+// the file's group can take its read locks in -shm. An existing database and
+// its -wal and -shm are made group-writable too, so a database written by an
+// earlier version becomes readable without a manual chmod.
 func Open(path string) (*SQLite, error) {
 	if err := create(path); err != nil {
 		return nil, err
@@ -90,6 +92,7 @@ func Open(path string) (*SQLite, error) {
 func create(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o660)
 	if errors.Is(err, fs.ErrExist) {
+		groupWritable(path)
 		return nil
 	}
 	if err != nil {
@@ -422,4 +425,14 @@ func nonNilNamed(s []rbac.NamedResource) []rbac.NamedResource {
 		return []rbac.NamedResource{}
 	}
 	return s
+}
+
+// groupWritable adds group read and write to the database files that exist.
+// It is best effort: a volume that refuses chmod leaves the modes as they are.
+func groupWritable(path string) {
+	for _, f := range []string{path, path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(f); err == nil {
+			_ = os.Chmod(f, fi.Mode().Perm()|0o060)
+		}
+	}
 }

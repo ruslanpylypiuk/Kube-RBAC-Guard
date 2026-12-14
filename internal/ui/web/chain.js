@@ -1,0 +1,296 @@
+/* The access chain of the focused node: identity, binding, role, then one row per group of resources with a chip per verb. */
+import { bindingsOf, roleKey, verbOrder } from './model.js';
+import { screenOf } from './layout.js';
+import { setCamera } from './map.js';
+import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg, verdictClass } from './util.js';
+
+const F_PILL = `600 12px ${UI}`, F_CAP = `11px ${UI}`, F_SUM = `600 12px ${UI}`, F_MORE = `11.5px ${UI}`;
+const F_RES = `500 12.5px ${UI}`, F_GROUP = `12.5px ${UI}`, F_CHIP = `12.5px ${UI}`, F_COUNT = `11px ${UI}`;
+const ROW_H = 28, HEAD = 36, GROUP_GAP = 16, GROUP_MIN = 76;
+const PILL_ICON = 31, LINK = 30, VIA = 18, ROLE_GAP = 24, BRACKET = 26, CARD_PAD = 14, CHIP_GAP = 14;
+const MAX_ROLES = 4;
+// status dot and the gap after it
+const DOT = 11;
+// widest verb grid before chips flow instead
+const MAX_ALIGNED = 340;
+// widths the chain may take, roomiest first; the first set that fits the window is used
+const LIMITS = [{ role: 240, resources: 236, chips: 5 }, { role: 200, resources: 208, chips: 5 }, { role: 170, resources: 180, chips: 4 }];
+const EDGE = 12;
+const NO_ROLES = 'No role bindings in this report';
+// --panel-w in app.css
+const PANEL_W = 468;
+
+/* One row per set of resources that share an API group and the same verdict for every verb. */
+function rowsFor(binding) {
+  const resources = new Map();
+  for (const rule of binding.rules || []) for (const p of rule.permissions || []) {
+    const name = p.nonResourceURL || p.resource, group = p.nonResourceURL ? 'url' : (p.apiGroup || '');
+    const key = group + '|' + name;
+    if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
+    const verbs = resources.get(key).verbs, seen = verbs.get(p.verb);
+    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0 });
+    else { seen.count += p.count || 0; if (p.verdict === 'Used') seen.verdict = 'Used'; }
+  }
+  const rows = new Map();
+  for (const res of resources.values()) {
+    const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
+    const signature = res.group + '|' + verbs.map(v => v.verb + ':' + v.verdict).join(',');
+    const row = rows.get(signature);
+    if (!row) rows.set(signature, { group: res.group, names: [res.name], verbs: verbs.map(v => ({ ...v })) });
+    else { row.names.push(res.name); row.verbs.forEach((v, i) => v.count += verbs[i].count); }
+  }
+  return [...rows.values()];
+}
+
+function resourceLabel(row, max) {
+  if (row.names.length === 1 && row.names[0] === '*' && (row.group === '*' || row.group === 'url')) {
+    const text = row.group === 'url' ? 'all non-resource URLs' : 'all resources';
+    return { group: '', groupW: 0, text, w: tw(text, F_RES) };
+  }
+  const group = row.group === 'url' || !row.group ? '' : row.group.replace(/\.k8s\.io$/, '') + '/';
+  const groupW = group ? tw(group, F_GROUP) : 0;
+  const room = max - groupW;
+  let k = row.names.length, text;
+  for (; k >= 1; k--) {
+    text = row.names.slice(0, k).join(', ') + (k < row.names.length ? ` +${row.names.length - k}` : '');
+    if (tw(text, F_RES) <= room) break;
+  }
+  if (k < 1) text = fit(row.names[0], F_RES, room - (row.names.length > 1 ? 26 : 0)) + (row.names.length > 1 ? ` +${row.names.length - 1}` : '');
+  return { group, groupW, text, w: groupW + tw(text, F_RES) };
+}
+
+function chipsFor(row, max) {
+  const shown = row.verbs.length > max ? row.verbs.slice(0, max - 1) : row.verbs;
+  let x = 0;
+  const chips = shown.map(v => {
+    const cls = verdictClass(v.verdict);
+    const count = cls === 'used' && v.count ? fmt(v.count) : '';
+    const verb = v.verb === '*' ? 'any verb' : v.verb;
+    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls };
+    x += chip.w + CHIP_GAP;
+    return chip;
+  });
+  if (shown.length < row.verbs.length) {
+    const rest = `+${row.verbs.length - shown.length}`;
+    chips.push({ x: x + 2, w: tw(rest, F_CHIP), verb: rest, count: '', cls: 'rest' });
+    x += 2 + tw(rest, F_CHIP) + CHIP_GAP;
+  }
+  return { chips, w: x - CHIP_GAP };
+}
+
+/* Puts each verb in its own column across all rows of the chain, so get, list and watch line up.
+   Falls back to the flowing layout when the columns would be too wide. */
+function alignVerbs(rows) {
+  const widths = new Map();
+  for (const row of rows) for (const c of row.chips) if (c.cls !== 'rest') widths.set(c.verb, Math.max(widths.get(c.verb) || 0, c.w));
+  const verbs = [...widths.keys()].sort((a, b) => verbOrder(a) - verbOrder(b));
+  const total = verbs.reduce((sum, v) => sum + widths.get(v) + CHIP_GAP, 0);
+  if (total > MAX_ALIGNED) return;
+  const at = new Map();
+  let x = 0;
+  for (const v of verbs) { at.set(v, x); x += widths.get(v) + CHIP_GAP; }
+  for (const row of rows) {
+    let end = 0;
+    for (const c of row.chips) {
+      c.x = c.cls === 'rest' ? end + 2 : at.get(c.verb);
+      end = Math.max(end, c.x + c.w + CHIP_GAP);
+    }
+    row.w = end - CHIP_GAP;
+  }
+}
+
+const moreRows = n => `+${plural(n, 'more row')} in the panel`;
+
+/* Sizes of everything in the chain, before it is placed beside the node. room is the height it may take;
+   rows that do not fit are left to the panel. */
+function plan(node, room, limits) {
+  const bindings = bindingsOf(node.subject), shown = bindings.slice(0, MAX_ROLES);
+  const all = shown.map(rowsFor);
+  const maxLines = clamp(Math.floor((room - HEAD - 24 - (shown.length - 1) * GROUP_GAP) / ROW_H), shown.length, 12);
+  const share = Math.max(1, Math.floor(maxLines / Math.max(1, shown.length)));
+  let spare = maxLines - all.reduce((sum, rows) => sum + Math.min(rows.length, share), 0);
+  const roles = shown.map((b, i) => {
+    let take = Math.min(all[i].length, share);
+    const extra = Math.min(all[i].length - take, Math.max(0, spare));
+    take += extra; spare -= extra;
+    if (all[i].length > take && take > 1) take -= 1;
+    const name = fit(b.role.name, F_PILL, limits.role);
+    const scope = b.binding.kind === 'ClusterRoleBinding' ? 'cluster-wide' : `in ${b.binding.namespace || node.ns}`;
+    return {
+      b, key: roleKey(b), name, pillW: PILL_ICON + tw(name, F_PILL) + 12, via: `${b.binding.kind} · ${scope}`,
+      rows: all[i].slice(0, take).map(row => ({ label: resourceLabel(row, limits.resources), ...chipsFor(row, limits.chips) })), more: all[i].length - take,
+    };
+  });
+
+  alignVerbs(roles.flatMap(r => r.rows));
+
+  const workload = node.type === 'workload';
+  const sa = {
+    kind: workload ? 'ServiceAccount' : node.kind,
+    name: fit(workload ? node.sa : node.name, F_PILL, 190),
+    cap: workload ? 'ServiceAccount' : node.kind === 'ServiceAccount' ? 'ServiceAccount · no running pod' : node.kind,
+  };
+  sa.w = PILL_ICON + tw(sa.name, F_PILL) + 12;
+  sa.colW = Math.max(sa.w, tw(sa.cap, F_CAP) + 4);
+  if (!roles.length) return { limits, sa, roles, more: 0, w: sa.colW + LINK + tw(NO_ROLES, F_MORE), h: 80 };
+
+  const t = node.stats;
+  const sum = [['used', t.used, 'used'], ['unused', t.unused, 'never used'], ['unobs', t.unobs, 'unobservable']]
+    .filter(part => part[1] || part[0] !== 'unobs')
+    .map(([cls, n, label]) => ({ cls, n, label, w: 13 + tw(`${n} ${label}`, F_SUM) + 16 }));
+  const more = bindings.length - shown.length;
+  const sumW = sum.reduce((a, part) => a + part.w, 0) + (more ? tw(`+${plural(more, 'more role')}`, F_MORE) : -16);
+
+  const roleW = Math.max(...roles.map(r => Math.max(r.pillW, tw(r.b.role.kind, F_CAP) + 4, tw(r.via, F_CAP) + 4)));
+  const labelW = Math.max(0, ...roles.flatMap(r => r.rows.map(row => row.label.w)));
+  const chipsW = Math.max(sumW - labelW - 14, ...roles.flatMap(r => r.rows.map(row => row.w)), ...roles.map(r => r.more ? tw(moreRows(r.more), F_MORE) - labelW - 14 : 0));
+  const cardW = BRACKET + labelW + 14 + chipsW + CARD_PAD;
+  let y = HEAD + 6;
+  for (const r of roles) {
+    r.lines = r.rows.length + (r.more ? 1 : 0);
+    r.h = Math.max(GROUP_MIN, r.lines * ROW_H);
+    r.top = y; r.mid = y + r.h / 2;
+    y += r.h + GROUP_GAP;
+  }
+  return { limits, sa, roles, sum, more, roleW, labelW, chipsW, cardW, w: sa.colW + LINK + VIA + 8 + roleW + ROLE_GAP + cardW, h: y - GROUP_GAP + 6 };
+}
+
+const curveH = (x1, y1, x2, y2) => { const d = (x2 - x1) / 2; return `M${f1(x1)},${f1(y1)}C${f1(x1 + d)},${f1(y1)} ${f1(x2 - d)},${f1(y2)} ${f1(x2)},${f1(y2)}`; };
+const curveV = (x1, y1, x2, y2) => { const m = (y1 + y2) / 2; return `M${f1(x1)},${f1(y1)}C${f1(x1)},${f1(m)} ${f1(x2)},${f1(m)} ${f1(x2)},${f1(y2)}`; };
+const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
+
+/* The chain unfolds to the right of the node, to the left when the right has no room, above or below as a last resort.
+   A pinned chain shares the screen with the panel, so the map slides left to keep it in view. */
+export function drawChain({ mapEl, chainEl }, node, L, pinned) {
+  const p = L.pos.get(node.id);
+  const viewW = L.W - (pinned ? PANEL_W : 0), top = 70, bottom = L.H - 50;
+  let sp = screenOf(L, p);
+  const reach = sp.r + 32;
+  const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;
+  const plans = LIMITS.map(limits => plan(node, bottom - top, limits));
+  const roomiest = fits => plans.find(fits) || plans[plans.length - 1];
+  let c;
+  if (pinned) {
+    const base = sp.x - L.shift, leftmost = Math.max(sp.r + 30, 66);
+    c = roomiest(c => leftmost + reach + c.w + EDGE <= viewW);
+    const want = Math.min(0, Math.max(viewW - reach - c.w - EDGE - base, leftmost - base));
+    if (want !== L.shift) { setCamera(mapEl, L, want); sp = screenOf(L, p); }
+  } else {
+    c = plans.find(c => fitsRight(c) || fitsLeft(c)) || roomiest(c => c.w <= viewW - EDGE * 2);
+  }
+  const workload = node.type === 'workload';
+  const labelH = (p.r + 18) * L.s + (workload ? 22 : 8);
+  const besideY = () => clamp(sp.y - c.h / 2 - (c.roles.length ? HEAD / 2 : 0), top, Math.max(top, bottom - c.h));
+  let x0, y0, saY, mode;
+  if (fitsRight(c)) { mode = 'right'; x0 = sp.x + reach; saY = sp.y; y0 = besideY(); }
+  else if (fitsLeft(c)) { mode = 'left'; x0 = sp.x - reach - c.w; saY = sp.y; y0 = besideY(); }
+  else {
+    const roomAbove = sp.y - sp.r - 34 - top, roomBelow = bottom - (sp.y + labelH + 48);
+    mode = c.h <= roomAbove || (c.h > roomBelow && roomAbove > roomBelow) ? 'above' : 'below';
+    const room = mode === 'above' ? roomAbove : roomBelow;
+    if (c.h > room) c = plan(node, room, c.limits);
+    x0 = clamp(sp.x - c.sa.w / 2, EDGE, Math.max(EDGE, viewW - c.w - EDGE));
+    // the identity lines up with the role nearest the node, so the first link runs straight
+    if (mode === 'above') {
+      y0 = Math.max(top, sp.y - sp.r - 34 - c.h);
+      saY = c.roles.length ? y0 + c.roles[c.roles.length - 1].mid : y0 + c.h - 14;
+    } else {
+      y0 = Math.min(sp.y + labelH + 48, Math.max(top, bottom - c.h));
+      saY = c.roles.length ? y0 + c.roles[0].mid : y0 + 14;
+    }
+  }
+  const rtl = mode === 'left';
+  const col = rtl
+    ? { card: 0, row: CARD_PAD, chips: CARD_PAD + c.labelW + 14, bracket: c.cardW - 12, role: c.cardW + ROLE_GAP, via: c.cardW + ROLE_GAP + c.roleW + 8, sa: c.w - c.sa.w }
+    : { sa: 0, via: c.sa.colW + LINK, role: c.sa.colW + LINK + VIA + 8 };
+  if (!rtl) {
+    col.card = col.role + (c.roleW || 0) + ROLE_GAP;
+    col.bracket = col.card + 12;
+    col.row = col.card + BRACKET;
+    col.chips = col.row + (c.labelW || 0) + 14;
+  }
+
+  let links = '', out = '', step = 0;
+  const delay = () => `d${Math.min(step, 9)}`;
+  const stage = inner => { const g = `<g class="stage ${delay()}${rtl ? ' rtl' : ''}">${inner}</g>`; step++; return g; };
+  const link = d => { links += `<path class="link ${delay()}" pathLength="1" d="${d}"/>`; };
+  const cap = (text, px, pw, y, attrs = '') => `<text class="cap" ${attrs} x="${f1(rtl ? px + pw - 4 : px + 4)}" y="${f1(y)}"${rtl ? ' text-anchor="end"' : ''}>${esc(text)}</text>`;
+  const pill = (cls, px, py, pw, kind, name, attrs = '') => `<g class="pill ${cls}" ${attrs}><rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
+    + iconSvg(kind, px + 16, py, 18) + `<text x="${f1(px + PILL_ICON)}" y="${f1(py + 4)}">${esc(name)}</text></g>`;
+
+  if (workload) {
+    const pods = node.kind === 'Pod' ? 'bare pod' : `${node.kind} · ${plural(node.pods.length, 'pod')}`;
+    out += `<text class="kind" x="${f1(sp.x)}" y="${f1(sp.y + (p.r + 18) * L.s + 17)}">${esc(pods)}</text>`;
+  }
+
+  // node -> identity
+  const sx = x0 + col.sa, saOut = rtl ? sx : sx + c.sa.w;
+  if (mode === 'right') link(line(sp.x + sp.r + 8, sp.y, sx, saY));
+  else if (rtl) link(line(sp.x - sp.r - 8, sp.y, sx + c.sa.w, saY));
+  else if (mode === 'above') link(curveV(sp.x, sp.y - sp.r - 8, sx + c.sa.w / 2, saY + 14));
+  else link(curveV(sp.x, sp.y + labelH, sx + c.sa.w / 2, saY - 32));
+  out += stage(cap(c.sa.cap, sx, c.sa.w, saY - 21) + pill('', sx, saY, c.sa.w, c.sa.kind, c.sa.name));
+
+  if (!c.roles.length) {
+    const tx = x0 + (rtl ? 0 : c.sa.colW + LINK);
+    link(rtl ? line(saOut, saY, tx + tw(NO_ROLES, F_MORE) + 8, saY) : line(saOut, saY, tx - 8, saY));
+    out += stage(`<text class="more" x="${f1(tx)}" y="${f1(saY + 4)}">${NO_ROLES}</text>`);
+    chainEl.innerHTML = links + out;
+    return;
+  }
+
+  // the card behind the permission rows, with the totals as its header
+  const cardX = x0 + col.card, cardEdge = rtl ? cardX + c.cardW : cardX;
+  let head = '', hx = x0 + col.row;
+  for (const part of c.sum) {
+    head += markSvg(part.cls, hx + 4, y0 + 19) + `<text class="sum" x="${f1(hx + 13)}" y="${f1(y0 + 23)}"><tspan class="n">${part.n}</tspan> ${part.label}</text>`;
+    hx += part.w;
+  }
+  if (c.more) head += `<text class="more" x="${f1(hx)}" y="${f1(y0 + 23)}">+${plural(c.more, 'more role')}</text>`;
+  out += stage(`<rect class="card" x="${f1(cardX)}" y="${f1(y0)}" width="${f1(c.cardW)}" height="${f1(c.h)}" rx="14"/>`
+    + `<path class="rule-line" d="${line(cardX, y0 + HEAD, cardX + c.cardW, y0 + HEAD)}"/>` + head);
+
+  c.roles.forEach((r, ri) => {
+    const py = y0 + r.mid, rx = x0 + col.role + (rtl ? c.roleW - r.pillW : 0);
+    const roleIn = rtl ? rx + r.pillW : rx, roleOut = rtl ? rx : rx + r.pillW;
+    const viaX = x0 + col.via + VIA / 2;
+    // identity -> binding -> role -> card
+    const gap = rtl ? -VIA / 2 - 2 : VIA / 2 + 2;
+    link(curveH(saOut, saY, viaX - gap, py));
+    link(line(viaX + gap, py, roleIn, py));
+    link(line(roleOut, py, cardEdge, py));
+    const b = r.b.binding;
+    out += stage(`<g class="via-icon"><title>${esc(b.kind)} ${esc(b.name)}</title><circle cx="${f1(viaX)}" cy="${f1(py)}" r="12"/>${iconSvg(b.kind, viaX, py, VIA)}</g>`
+      + cap(r.b.role.kind, rx, r.pillW, py - 21) + pill('role', rx, py, r.pillW, r.b.role.kind, r.name, `data-role="${esc(r.key)}"`)
+      + cap(r.via, rx, r.pillW, py + 31, `data-via="${esc(r.via)}"`));
+
+    const first = y0 + r.top + (r.h - r.lines * ROW_H) / 2 + ROW_H / 2, last = first + (r.lines - 1) * ROW_H;
+    const bx = x0 + col.bracket, k = rtl ? -6 : 6;
+    let group = `<path class="bracket" d="${line(cardEdge, py, r.lines > 1 ? bx : bx + k, py)}`
+      + (r.lines > 1 ? `M${f1(bx + k)},${f1(first)}Q${f1(bx)},${f1(first)} ${f1(bx)},${f1(first + 6)}L${f1(bx)},${f1(last - 6)}Q${f1(bx)},${f1(last)} ${f1(bx + k)},${f1(last)}` : '') + `"/>`;
+    if (ri) group += `<path class="rule-line" d="${line(cardX, y0 + r.top - GROUP_GAP / 2, cardX + c.cardW, y0 + r.top - GROUP_GAP / 2)}"/>`;
+    out += stage(group);
+    r.rows.forEach((row, j) => {
+      const ry = first + j * ROW_H, lx = x0 + col.row, cx = x0 + col.chips;
+      let s = (row.label.group ? `<text class="grp" x="${f1(lx)}" y="${f1(ry + 4)}">${esc(row.label.group)}</text>` : '')
+        + `<text class="res" x="${f1(lx + row.label.groupW)}" y="${f1(ry + 4)}">${esc(row.label.text)}</text>`;
+      for (const chip of row.chips) {
+        const x = cx + chip.x;
+        if (chip.cls === 'rest') { s += `<text class="c rest" x="${f1(x)}" y="${f1(ry + 4)}">${esc(chip.verb)}</text>`; continue; }
+        s += `<g class="c ${chip.cls}">${markSvg(chip.cls, x + 3, ry, 3)}`
+          + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text></g>`;
+      }
+      out += stage(s);
+    });
+    if (r.more) out += stage(`<text class="more" x="${f1(x0 + col.row)}" y="${f1(first + r.rows.length * ROW_H + 4)}">${moreRows(r.more)}</text>`);
+  });
+  chainEl.innerHTML = links + out;
+
+  // nodes that sit under the chain fade further, so its text stays clean
+  const left = x0 + (mode === 'right' ? col.via : 0) - 12, right = x0 + (rtl ? col.via + VIA : c.w) + 12;
+  for (const q of L.pos.values()) {
+    if (!q.el || q === p) continue;
+    const s = screenOf(L, q);
+    if (s.x + s.r > left && s.x - s.r < right && s.y + s.r > y0 - 8 && s.y - s.r < y0 + c.h + 8) q.el.classList.add('under');
+  }
+}

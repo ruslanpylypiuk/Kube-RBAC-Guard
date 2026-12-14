@@ -104,9 +104,10 @@ func TestStaticFiles(t *testing.T) {
 	s, _ := newServer(auth.None{}, static(viewWith(1)))
 	h := s.Handler()
 	for path, want := range map[string]string{
-		"/":          "text/html; charset=utf-8",
-		"/app.js":    "text/javascript; charset=utf-8",
-		"/style.css": "text/css; charset=utf-8",
+		"/":              "text/html; charset=utf-8",
+		"/app.js":        "text/javascript; charset=utf-8",
+		"/app.css":       "text/css; charset=utf-8",
+		"/icons/k8s.svg": "image/svg+xml",
 	} {
 		w := get(h, path)
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != want {

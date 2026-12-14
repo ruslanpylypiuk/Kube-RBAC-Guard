@@ -1,0 +1,66 @@
+/* The calm map: regions, one ring per workload with its Kubernetes icon inside, smaller rings for identities. */
+import { CLUSTER } from './model.js';
+import { PAD } from './layout.js';
+import { esc, clamp, plural, f1, iconSvg } from './util.js';
+
+const MIN_ICON = 10;
+
+/* r: radius, pct: share of permissions never used, drawn as the arc from twelve o'clock. */
+export function ring(r, pct, width) {
+  const track = `<circle class="track" r="${f1(r)}" stroke-width="${f1(width)}"/>`;
+  if (!(pct > 0)) return track;
+  return track + `<circle class="arc" r="${f1(r)}" stroke-width="${f1(width)}" pathLength="100" stroke-dasharray="${f1(Math.max(1.5, pct))} 100" transform="rotate(-90)"/>`;
+}
+
+function nodeMarkup(it, bx, by) {
+  const n = it.n, c = n.stats, workload = n.type === 'workload';
+  const pct = c.total ? c.unused / c.total * 100 : 0;
+  const what = workload ? `${n.kind} ${n.name} in ${n.ns}` : `${n.kind} ${n.name}${n.ns === CLUSTER ? '' : ' in ' + n.ns}, no running pod`;
+  const aria = c.total ? `${what}, ${c.unused} of ${c.total} permissions never used` : `${what}, no RBAC grants`;
+  const width = !workload ? 1.6 : it.compact ? 2.2 : Math.max(2.6, it.r * .15);
+  const iconSize = (it.r - width / 2 - (it.compact || !workload ? 1.8 : 3.2)) * 2;
+  return `<g class="node ${n.type}${c.total ? '' : ' empty'}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(aria)}" transform="translate(${f1(bx + it.x)},${f1(by + it.y)})">`
+    + `<circle class="hit" r="${f1(it.r + 12)}"/><circle class="halo" r="${f1(it.r + 6)}"/><circle class="core" r="${f1(it.r)}"/>`
+    + (c.total ? ring(it.r, pct, width) : `<circle class="bare" r="${f1(it.r)}" stroke-width="1.3"/>`)
+    + (iconSize >= MIN_ICON ? iconSvg(n.kind, 0, 0, iconSize) : '')
+    + (it.label ? `<text y="${f1(it.r + (workload ? 18 : 15))}">${esc(it.label)}</text>` : '')
+    + `</g>`;
+}
+
+/* A crowded namespace collapses to a disc with one dot per workload. */
+function bubbleMarkup(b) {
+  const region = b.region, R = b.rad, cx = b.x + b.w / 2, cy = b.y + 138 - R;
+  const k = (R - 9) / Math.sqrt(b.n), dot = clamp(k * .4, 1.1, 2.8);
+  let dots = '';
+  for (let i = 0; i < b.n; i++) {
+    const angle = i * 2.39996, d = k * Math.sqrt(i + .5);
+    dots += `<circle class="dot" cx="${f1(Math.cos(angle) * d)}" cy="${f1(Math.sin(angle) * d)}" r="${f1(dot)}"/>`;
+  }
+  const pct = region.stats.total ? region.stats.unused / region.stats.total * 100 : 0;
+  const sub = region.workloads.length ? plural(region.workloads.length, 'workload') : plural(region.identities.length, 'identity', 'identities');
+  return `<g class="bubble${region.workloads.length ? '' : ' secondary'}" data-ns="${esc(region.ns)}" tabindex="0" role="button" aria-label="Open ${esc(region.title)}, ${sub}" transform="translate(${f1(cx)},${f1(cy)})">`
+    + `<circle class="disc" r="${f1(R)}"/>${dots}` + (region.workloads.length ? ring(R + 6, pct, 3) : '')
+    + `<text y="${f1(R + 28)}">${esc(region.title)}</text><text class="sub" y="${f1(R + 44)}">${sub}</text></g>`;
+}
+
+function regionMarkup(b) {
+  const namespaced = b.region.ns !== CLUSTER, x = b.x + PAD - 6;
+  return `<g class="region"><rect x="${f1(b.x)}" y="${f1(b.y)}" width="${f1(b.w)}" height="${f1(b.h)}" rx="22"/>`
+    + (namespaced ? iconSvg('Namespace', x + 8, b.y + 23, 16) : '')
+    + `<text x="${f1(x + (namespaced ? 22 : 0))}" y="${f1(b.y + 27)}">${esc(b.region.title)}<tspan class="sub" dx="10">${esc(b.region.sub)}</tspan></text>`
+    + b.items.map(it => nodeMarkup(it, b.x, b.y)).join('') + `</g>`;
+}
+
+export function setCamera(mapEl, L, shift) {
+  L.shift = shift;
+  mapEl.style.transform = `translate(${f1(L.tx + shift)}px, ${f1(L.ty)}px) scale(${L.s.toFixed(4)})`;
+}
+
+export function drawMap(mapEl, L) {
+  mapEl.classList.add('snap');
+  mapEl.innerHTML = L.bubbles ? L.bubbles.map(bubbleMarkup).join('') : L.blocks.map(regionMarkup).join('');
+  setCamera(mapEl, L, 0);
+  mapEl.getBoundingClientRect(); // flush, so a fresh layout does not animate in from the old camera
+  mapEl.classList.remove('snap');
+  for (const el of mapEl.querySelectorAll('.node')) L.pos.get(el.dataset.id).el = el;
+}

@@ -1,17 +1,66 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" class="booting">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>KubeRBACGuard</title>
-<link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/svg+xml" href="icons/logo.svg">
+<link rel="stylesheet" href="app.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header>
-  <h1>KubeRBACGuard</h1>
-  <form id="logout" method="post" action="/auth/logout" hidden><button>Sign out</button></form>
+<header class="bar">
+  <div class="brand">
+    <img src="icons/logo.svg" alt="">
+    <strong>KubeRBACGuard</strong>
+    <span id="cluster"></span>
+  </div>
+  <div class="search">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+    <input id="q" type="search" placeholder="Find a workload or identity" autocomplete="off" spellcheck="false"
+           aria-label="Find a workload or identity" aria-controls="results" aria-expanded="false" role="combobox">
+    <kbd>/</kbd>
+    <ul id="results" role="listbox" hidden></ul>
+  </div>
+  <div class="tools">
+    <label class="switch">
+      <input id="sys" type="checkbox" checked>
+      <span class="track" aria-hidden="true"></span>
+      <span id="sysLabel">Hide system identities</span>
+    </label>
+    <button id="theme" class="btn icon" type="button" aria-label="Switch between dark and light">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 0 0 11z" class="fill"/></svg>
+    </button>
+    <form id="signout" method="post" action="auth/logout" hidden>
+      <button class="btn" type="submit">Sign out</button>
+    </form>
+  </div>
 </header>
-<main id="app"><p class="muted">Loading…</p></main>
+
+<main id="stage">
+  <nav id="crumb" hidden>
+    <button id="up" class="btn" type="button">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+      All namespaces
+    </button>
+  </nav>
+  <svg id="svg" role="group" aria-label="Cluster map of workloads and identities">
+    <g id="map"></g>
+    <g id="chain"></g>
+  </svg>
+  <section id="status" aria-live="polite" hidden>
+    <svg viewBox="-38 -38 76 76" aria-hidden="true">
+      <circle class="track" r="32" stroke-width="5"/>
+      <circle class="arc" r="32" stroke-width="5" pathLength="100" stroke-dasharray="24 100" stroke-linecap="round"/>
+    </svg>
+    <h1 id="statusTitle"></h1>
+    <p id="statusText"></p>
+    <button id="statusAction" class="btn" type="button" hidden></button>
+  </section>
+  <footer class="legend" id="legend"></footer>
+</main>
+
+<aside id="panel" aria-label="Access details"></aside>
 </body>
 </html>
