@@ -1,0 +1,6 @@
+apiVersion: v2
+name: kuberbacguard
+description: Records which RBAC permissions each subject uses, from the API server audit log, and reports granted-but-unused ones.
+type: application
+version: 0.2.0
+appVersion: "0.2.0"

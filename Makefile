@@ -1,7 +1,8 @@
 CLUSTER ?= kuberbacguard
 BIN := bin/kuberbacguard
+IMAGE ?= kuberbacguard:dev
 
-.PHONY: build test vet e2e kind-up kind-down
+.PHONY: build test vet e2e kind-up kind-down image chart-check
 
 build:
 	go build -o $(BIN) ./cmd/kuberbacguard
@@ -11,6 +12,12 @@ test:
 
 vet:
 	go vet ./...
+
+image:
+	docker build -t $(IMAGE) .
+
+chart-check:
+	./hack/chart-check.sh
 
 kind-up:
 	mkdir -p .kind-audit

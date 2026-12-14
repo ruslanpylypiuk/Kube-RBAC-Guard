@@ -1,0 +1,13 @@
+KubeRBACGuard is collecting in {{ .Values.mode }} mode for cluster "{{ .Values.cluster }}".
+{{- if eq .Values.mode "webhook" }}
+
+Point the API server at the webhook (--audit-webhook-config-file) with a
+kubeconfig whose server is https://127.0.0.1:{{ .Values.webhook.service.nodePort }}/ and whose
+certificate-authority-data signs the certificate in Secret {{ .Values.webhook.tls.secretName | default "(insecure HTTP)" }}.
+{{- end }}
+
+Write the report from inside the collector pod:
+
+  POD=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }} -o name | head -1)
+  kubectl -n {{ .Release.Namespace }} exec "$POD" -- kuberbacguard report \
+    --db /data/kuberbacguard.db --cluster {{ .Values.cluster }} --format markdown
