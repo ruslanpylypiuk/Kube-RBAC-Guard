@@ -50,6 +50,9 @@ type View struct {
 	// ExceptionDurations are the durations an exception may be set for,
 	// shortest first; 0 seconds never lapses.
 	ExceptionDurations []Length `json:"exceptionDurations"`
+	// DataLoss are the report's confidence lines that say activity is
+	// missing from the window, which the page puts in front.
+	DataLoss []string `json:"dataLoss,omitempty"`
 }
 
 // Length is a named length the API accepts.
@@ -138,6 +141,7 @@ func (in Inputs) View(idle time.Duration) View {
 	usage, window := recent(in.Usage, in.Window, idle)
 	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At)})
 	v.Report = report.Build(res, in.At)
+	v.DataLoss = report.DataLoss(window)
 	return v
 }
 

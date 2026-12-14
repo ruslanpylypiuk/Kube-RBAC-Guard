@@ -149,6 +149,14 @@ func confidence(w rbac.Window) []string {
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
 		"Unobservable grants can be exercised without an audit event credited to the subject. They are never proposed for removal.",
 	}
+	return append(out, DataLoss(w)...)
+}
+
+// DataLoss lists what the collector missed in the window, one line per
+// cause; activity it missed may show as Unused. The confidence lines end
+// with them.
+func DataLoss(w rbac.Window) []string {
+	var out []string
 	if len(w.NamedResources) == 0 {
 		out = append(out, "Object names were not recorded, so every grant with resourceNames is Unobservable.")
 	}

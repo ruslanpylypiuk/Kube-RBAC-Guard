@@ -58,8 +58,7 @@ function showStatus(kind, title, text, action) {
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
   $('#foot').hidden = true;
-  $('#notice').hidden = true;
-  document.body.classList.remove('noticed');
+  $('#notice').hidden = $('#loss').hidden = true;
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
   document.body.classList.remove('pinned');
   $('#crumb').hidden = true;
@@ -101,7 +100,8 @@ function render() {
 }
 
 function redraw() {
-  const top = $('#notice').hidden ? 0 : $('#notice').offsetHeight;
+  const top = $('#notices').offsetHeight;
+  document.body.style.setProperty('--notices-h', top + 'px');
   L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight, top });
   st.ns = L.ns;
   if (!L.visible.length) {
@@ -132,21 +132,20 @@ function drawIdle() {
   $('#idleBox').classList.toggle('on', !!M.idle);
 }
 
-/* Until the collector has seen a week, says that rarer use looks like no use. Dismissed once per collection. */
+/* Activity the collector missed, which may show as never used: always in front, never dismissed.
+   Until the collector has seen a week, says that rarer use looks like no use: dismissed once per collection. */
 const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).start}`;
 function drawNotice() {
+  $('#lossText').innerHTML = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>Some activity is missing from the audit log.</b> '}${esc(line)}</p>`).join('');
+  $('#loss').hidden = !M.dataLoss.length;
   const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
-  const show = ms > 0 && ms < SHORT_WINDOW_MS && stored(NOTICE_KEY) !== noticeKey();
-  const text = 'Permissions used less often, such as by daily jobs or weekly backups, show as never used. Collect for at least 7 days before removing anything.';
-  $('#noticeText').innerHTML = `<b>Observed for ${esc(span(w))}.</b> ${text}`;
-  $('#noticeText').title = `Observed for ${span(w)}. ${text}`;
-  $('#notice').hidden = !show;
-  document.body.classList.toggle('noticed', show);
+  $('#noticeText').innerHTML = `<b>Observed for ${esc(span(w))}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
+    + 'Collect for at least 7 days before removing anything.';
+  $('#notice').hidden = !(ms > 0 && ms < SHORT_WINDOW_MS && stored(NOTICE_KEY) !== noticeKey());
 }
 $('#noticeClose').addEventListener('click', () => {
   try { localStorage.setItem(NOTICE_KEY, noticeKey()); } catch { /* private mode: dismissed for this page */ }
   $('#notice').hidden = true;
-  document.body.classList.remove('noticed');
   if (M) redraw();
 });
 

@@ -3,7 +3,6 @@
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --ease: cubic-bezier(.16, 1, .3, 1);
   --panel-w: 468px;
-  --notice-h: 34px;
 }
 [data-theme="dark"] {
   color-scheme: dark;
@@ -95,17 +94,24 @@ body.blank .search, body.blank .switch, body.blank .idle { visibility: hidden; }
   padding: 0 24px; transition: right .42s var(--ease);
   background: var(--surface); border-bottom: 1px solid var(--line);
 }
-body.pinned .bar, body.pinned #foot, body.pinned #notice { right: min(var(--panel-w), 100vw); }
+body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--panel-w), 100vw); }
 
-/* a short audit window: a quiet strip under the header until dismissed */
-#notice {
-  position: fixed; top: 60px; left: 0; right: 0; height: var(--notice-h); z-index: 4;
-  display: flex; align-items: center; gap: 9px; padding: 0 8px 0 24px; transition: right .42s var(--ease);
-  background: var(--surface); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12.5px;
+/* strips under the header: activity missing from the audit window, in front; a short window, quiet until dismissed */
+#notices { position: fixed; top: 60px; left: 0; right: 0; z-index: 4; transition: right .42s var(--ease); }
+#notice, #loss {
+  display: flex; align-items: flex-start; gap: 9px; padding: 8px 8px 8px 24px;
+  background: var(--surface); border-bottom: 1px solid var(--line); font-size: 12.5px;
 }
-#notice > svg { flex: none; width: 15px; height: 15px; fill: none; stroke: var(--faint); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-#notice p { flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#notice b { color: var(--ink); font-weight: 600; }
+#notice > svg, #loss > svg { flex: none; width: 15px; height: 15px; margin-top: 1px; fill: none; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+#notice { align-items: center; min-height: 34px; padding-block: 4px; color: var(--muted); }
+#notice > svg { stroke: var(--faint); }
+#notice p { flex: 1; min-width: 0; margin: 0; text-wrap: pretty; }
+#notice b, #loss b { color: var(--ink); font-weight: 600; }
+#loss { color: var(--ink); box-shadow: inset 3px 0 0 var(--unused); padding-right: 24px; }
+#loss > svg { stroke: var(--unused); }
+#loss > div { flex: 1; min-width: 0; max-height: 30vh; overflow-y: auto; }
+#loss p { margin: 0; max-width: 120ch; text-wrap: pretty; overflow-wrap: anywhere; }
+#loss p + p { margin-top: 4px; }
 #notice .btn { flex: none; width: 26px; height: 26px; border-radius: 7px; border-color: transparent; background: none; color: var(--muted); }
 #notice .btn:hover { border-color: var(--line); color: var(--ink); }
 #notice .btn svg { width: 14px; height: 14px; }
@@ -187,8 +193,7 @@ body.pinned .bar, body.pinned #foot, body.pinned #notice { right: min(var(--pane
 #map, #chain { transform-origin: 0 0; transition: transform .45s var(--ease); }
 #map.snap, #chain.snap, #svg.moving #map, #svg.moving #chain { transition: none; }
 
-#crumb { position: absolute; top: 66px; left: 24px; z-index: 2; }
-body.noticed #crumb { top: calc(66px + var(--notice-h)); }
+#crumb { position: absolute; top: calc(66px + var(--notices-h, 0px)); left: 24px; z-index: 2; }
 #crumb .btn { height: 28px; padding: 0 10px 0 6px; border-radius: 8px; }
 #crumb .btn svg { width: 14px; height: 14px; }
 

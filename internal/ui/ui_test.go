@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,10 +57,12 @@ func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorde
 	return w
 }
 
-// inputsWith are inputs of an hour's window without grants.
+// inputsWith are inputs of an hour's window without grants, collected with
+// object names recorded.
 func inputsWith(eventsSeen int64) Inputs {
 	return Inputs{Cluster: "kind", Workloads: []kube.Workload{}, At: t0,
-		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen}}
+		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen,
+			NamedResources: []rbac.NamedResource{{Resource: "secrets"}}}}
 }
 
 func static(in Inputs) func(context.Context) (Inputs, error) {
@@ -645,6 +648,26 @@ func TestHealth(t *testing.T) {
 	w := get(Health(), "/healthz")
 	if w.Code != http.StatusOK {
 		t.Fatalf("healthz: %d", w.Code)
+	}
+}
+
+// The confidence lines that say activity is missing are listed apart, so
+// the page can put them in front.
+func TestViewListsDataLoss(t *testing.T) {
+	in := inputsWith(2)
+	if v := in.View(0); len(v.DataLoss) != 0 || len(v.Report.Confidence) != 3 {
+		t.Fatalf("a full window: data loss %q", v.DataLoss)
+	}
+	in.Window.Gaps = []string{"audit.log offset 10 to 20"}
+	in.Window.WebhookBatches.Throttled = 4
+	in.Window.NamedResources = nil
+	v := in.View(time.Hour)
+	if len(v.DataLoss) != 3 || !strings.HasPrefix(v.DataLoss[0], "Object names were not recorded") ||
+		!strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") || !strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
+		t.Fatalf("data loss %q", v.DataLoss)
+	}
+	if !slices.Equal(v.Report.Confidence[3:], v.DataLoss) {
+		t.Errorf("the confidence lines do not end with the data loss: %q", v.Report.Confidence)
 	}
 }
 

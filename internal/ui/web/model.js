@@ -141,7 +141,7 @@ export function buildModel(view, idle) {
   const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000 }));
   return {
     report, nodes, byId, shares, quiet: nodes.filter(n => n.quiet).length,
-    idlePresets: seconds(view.idlePresets), exceptionDurations: seconds(view.exceptionDurations),
+    idlePresets: seconds(view.idlePresets), exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
     idle, unusedLabel: idle ? `not used in ${idle}` : 'never used', within: idle ? ` in the last ${idle}` : '',
   };
