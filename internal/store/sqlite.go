@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS windows (
 	events_malformed BIGINT NOT NULL,
 	sources          TEXT   NOT NULL,
 	named_resources  TEXT   NOT NULL,
-	gaps             TEXT   NOT NULL
+	gaps             TEXT   NOT NULL,
+	webhook_batches_received BIGINT NOT NULL DEFAULT 0,
+	webhook_batches_rejected BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cursors (
 	cluster  TEXT NOT NULL,
@@ -68,7 +70,41 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
 	return &SQLite{db: db}, nil
+}
+
+// migrate adds the columns later phases introduced to a database created
+// before them.
+func migrate(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('windows')`)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, col := range []string{"webhook_batches_received", "webhook_batches_rejected"} {
+		if !have[col] {
+			if _, err := db.Exec(`ALTER TABLE windows ADD COLUMN ` + col + ` BIGINT NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *SQLite) Close() error { return s.db.Close() }
@@ -140,13 +176,16 @@ func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 	named, _ := json.Marshal(nonNilNamed(merged.NamedResources))
 	gaps, _ := json.Marshal(nonNil(merged.Gaps))
 	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
-		events_malformed, sources, named_resources, gaps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (cluster) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
 		events_seen = excluded.events_seen, events_counted = excluded.events_counted, events_denied = excluded.events_denied,
 		events_malformed = excluded.events_malformed, sources = excluded.sources, named_resources = excluded.named_resources,
-		gaps = excluded.gaps`,
+		gaps = excluded.gaps, webhook_batches_received = excluded.webhook_batches_received,
+		webhook_batches_rejected = excluded.webhook_batches_rejected`,
 		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
-		merged.EventsMalformed, string(sources), string(named), string(gaps)); err != nil {
+		merged.EventsMalformed, string(sources), string(named), string(gaps),
+		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected); err != nil {
 		return err
 	}
 
@@ -171,6 +210,8 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out.EventsCounted += delta.EventsCounted
 	out.EventsDenied += delta.EventsDenied
 	out.EventsMalformed += delta.EventsMalformed
+	out.WebhookBatches.Received += delta.WebhookBatches.Received
+	out.WebhookBatches.Rejected += delta.WebhookBatches.Rejected
 	out.Sources = union(stored.Sources, delta.Sources)
 	out.Gaps = append(slices.Clone(stored.Gaps), delta.Gaps...)
 
@@ -197,8 +238,9 @@ func readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bo
 	var start, end int64
 	var sources, named, gaps string
 	err := q.QueryRowContext(ctx, `SELECT start_at, end_at, events_seen, events_counted, events_denied, events_malformed,
-		sources, named_resources, gaps FROM windows WHERE cluster = ?`, cluster).
-		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps)
+		sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected FROM windows WHERE cluster = ?`, cluster).
+		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps,
+			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}

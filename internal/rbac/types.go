@@ -108,6 +108,18 @@ type Window struct {
 	NamedResources []NamedResource `json:"namedResources,omitempty"`
 	// Gaps describe stretches of the log the collector could not read.
 	Gaps []string `json:"gaps,omitempty"`
+	// WebhookBatches counts EventList deliveries to a webhook source.
+	WebhookBatches WebhookBatches `json:"webhookBatches,omitzero"`
+}
+
+// WebhookBatches counts webhook deliveries. Received batches were committed
+// with their events. Rejected ones were answered 4xx, which the API server
+// does not retry, so their events are missing. Batches answered 5xx are
+// retried by the API server and are counted only in metrics, because the
+// store that would record them is what failed.
+type WebhookBatches struct {
+	Received int64 `json:"received"`
+	Rejected int64 `json:"rejected"`
 }
 
 // NamedResource is an (apiGroup, resource) pattern taken verbatim from a rule

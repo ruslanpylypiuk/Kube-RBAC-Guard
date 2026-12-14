@@ -123,6 +123,9 @@ func confidence(w rbac.Window) []string {
 		out = append(out, fmt.Sprintf("The collector could not read %d part(s) of the log; activity in those gaps is missing and may show as Unused: %s",
 			len(w.Gaps), strings.Join(w.Gaps, "; ")))
 	}
+	if n := w.WebhookBatches.Rejected; n > 0 {
+		out = append(out, fmt.Sprintf("%d webhook batch(es) were rejected as malformed or too large, and the API server does not retry them; their events are missing and may show as Unused.", n))
+	}
 	if w.EventsMalformed > 0 {
 		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))
 	}
