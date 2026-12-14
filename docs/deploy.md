@@ -131,7 +131,7 @@ The page's "Unused if idle for" control, or `GET /api/v1/view?idle=1h|6h|24h|7d|
 | `oidc` | users of your identity provider who are in the allow lists | an Ingress with TLS |
 | `proxy` | users an authenticating proxy, such as an oauth2-proxy sidecar, signed in | an Ingress to the proxy |
 
-Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `get, list, watch` on pods, ReplicaSets and Jobs, to resolve pods to their Deployment, DaemonSet, StatefulSet, Job or CronJob. It still has no write verb.
+Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `list` on pods, ReplicaSets and Jobs, to resolve pods to their Deployment, DaemonSet, StatefulSet, Job or CronJob. It never gets `get`, `watch` or a write verb: the code only lists.
 
 The UI runs as user 65532. To share the SQLite database with the collector, which runs as root in file mode, the pod runs both with primary group 65532 and `fsGroup: 65532`, and the collector creates the database with mode `0660`, so the UI can take its read locks in the `-shm` file.
 
@@ -260,7 +260,7 @@ kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
   --db /data/kuberbacguard.db --cluster prod --format markdown > report.md
 ```
 
-The report reads the live RBAC snapshot with the chart's ServiceAccount, which has only `get, list, watch` on Roles, ClusterRoles, RoleBindings and ClusterRoleBindings.
+The report reads the live RBAC snapshot with the chart's ServiceAccount, which has only `list` on Roles, ClusterRoles, RoleBindings and ClusterRoleBindings.
 
 ## Metrics
 

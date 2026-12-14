@@ -77,7 +77,7 @@ kuberbacguard report --cluster prod --db rbac.db --format markdown
 &nbsp;
 
 ✅ Works on any cluster where you control the API server flags</br>
-✅ Needs only read access to the audit log and `get, list, watch` on RBAC objects</br>
+✅ Needs only read access to the audit log and `list` on RBAC objects</br>
 ✅ Survives restarts and log rotation without losing or double-counting requests</br>
 
 <details>

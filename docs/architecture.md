@@ -25,7 +25,7 @@ flowchart LR
   serve -- page, /api/v1/view --> browser[browser]
 ```
 
-The tool is read-only toward the cluster. It needs `get, list, watch` on `roles`, `clusterroles`, `rolebindings` and `clusterrolebindings`, and read access to the audit log. The UI also reads `pods`, `replicasets` and `jobs`.
+The tool is read-only toward the cluster. It needs only `list` on `roles`, `clusterroles`, `rolebindings` and `clusterrolebindings`, and read access to the audit log. The UI also lists `pods`, `replicasets` and `jobs`.
 
 ## Module map
 
