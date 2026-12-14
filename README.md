@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="110" alt="KubeRBACGuard logo: a Kubernetes-style helm wheel on a shield">
+<img src="assets/logo.svg" width="110" alt="KubeRBACGuard logo: the Kubernetes logo on a shield">
 
 # KubeRBACGuard
 
@@ -362,6 +362,8 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 ### Acknowledgments
 
 The RBAC rule matcher is adapted from [Kubernetes](https://github.com/kubernetes/kubernetes) (Apache-2.0), with attribution in the source, so matching behaves exactly like the API server.
+
+The Kubernetes logo is a registered trademark of The Linux Foundation, used unmodified from [cncf/artwork](https://github.com/cncf/artwork). KubeRBACGuard is not affiliated with or endorsed by the CNCF or The Linux Foundation.
 
 ### License
 
