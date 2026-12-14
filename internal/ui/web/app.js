@@ -123,6 +123,7 @@ function drawIdle() {
   $('#idleBox').classList.toggle('on', !!M.idle);
 }
 
+/* focused is the node whose chain is shown, if any. */
 function drawLegend(focused) {
   const w = M.report.window || {};
   const idle = M.idle ? ` · unused if idle for ${M.idle}` : '';
@@ -130,8 +131,9 @@ function drawLegend(focused) {
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
       + `<span><i class="chip unused">get</i>${M.idle ? `not used in the last ${M.idle}` : 'never used'}, removal candidate</span>`
+      + (focused.stats.managed ? `<span title="The API server restores roles annotated rbac.authorization.kubernetes.io/autoupdate=true on restart"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
-    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}</span>`
+    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}, roles Kubernetes manages aside</span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
       + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(observedWindow(w))} of audit log${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
 }
@@ -156,7 +158,7 @@ function applyFocus() {
     if (!pinned && (L.shift.x || L.shift.y)) { L.shift = { x: 0, y: 0 }; setCamera(mapEl, L); }
     drawFocusChain(false);
     if (pinned) drawPanel(panel, p.n, M);
-    drawLegend(!!p);
+    drawLegend(p ? p.n : null);
   }
   writeHash();
 }

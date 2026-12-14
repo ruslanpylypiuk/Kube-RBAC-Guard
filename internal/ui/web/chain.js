@@ -1,11 +1,11 @@
 /* The access chain of the focused node: identity, binding, role, then one row per group of resources with a chip per verb. */
-import { bindingsOf, roleKey, verbOrder } from './model.js';
+import { bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding } from './model.js';
 import { screenOf } from './layout.js';
 import { setCamera } from './map.js';
-import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg, verdictClass } from './util.js';
+import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg } from './util.js';
 
 const F_PILL = `600 12px ${UI}`, F_CAP = `11px ${UI}`, F_SUM = `600 12px ${UI}`, F_MORE = `11.5px ${UI}`;
-const F_RES = `500 12.5px ${UI}`, F_GROUP = `12.5px ${UI}`, F_CHIP = `12.5px ${UI}`, F_COUNT = `11px ${UI}`;
+const F_RES = `500 12.5px ${UI}`, F_GROUP = `12.5px ${UI}`, F_CHIP = `12.5px ${UI}`, F_COUNT = `11px ${UI}`, F_BADGE = `500 10.5px ${UI}`;
 const ROW_H = 28, HEAD = 36, GROUP_GAP = 16, GROUP_MIN = 76;
 const PILL_ICON = 31, LINK = 30, VIA = 18, ROLE_GAP = 24, BRACKET = 26, CARD_PAD = 14, CHIP_GAP = 14;
 const MAX_ROLES = 4;
@@ -19,11 +19,14 @@ const MAX_ALIGNED = 340;
 const LIMITS = [{ role: 240, resources: 236, chips: 5 }, { role: 200, resources: 208, chips: 5 }, { role: 170, resources: 180, chips: 4 }];
 const EDGE = 12;
 const NO_ROLES = 'No role bindings in this report';
+const BADGE = 'managed', BADGE_W = () => tw(BADGE, F_BADGE) + 12;
+const MANAGED_TIP = 'Managed by Kubernetes: the API server restores this role on restart, so edits are reverted.';
 // --panel-w in app.css
 const PANEL_W = 468;
 
 /* One row per set of resources that share an API group and the same verdict for every verb. */
 function rowsFor(binding) {
+  const managed = managedBinding(binding);
   const resources = new Map();
   for (const rule of binding.rules || []) for (const p of rule.permissions || []) {
     const name = p.nonResourceURL || p.resource, group = p.nonResourceURL ? 'url' : (p.apiGroup || '');
@@ -38,7 +41,7 @@ function rowsFor(binding) {
     const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
     const signature = res.group + '|' + verbs.map(v => v.verb + ':' + v.verdict).join(',');
     const row = rows.get(signature);
-    if (!row) rows.set(signature, { group: res.group, names: [res.name], verbs: verbs.map(v => ({ ...v })) });
+    if (!row) rows.set(signature, { group: res.group, names: [res.name], managed, verbs: verbs.map(v => ({ ...v })) });
     else { row.names.push(res.name); row.verbs.forEach((v, i) => v.count += verbs[i].count); }
   }
   return [...rows.values()];
@@ -65,7 +68,7 @@ function chipsFor(row, max) {
   const shown = row.verbs.length > max ? row.verbs.slice(0, max - 1) : row.verbs;
   let x = 0;
   const chips = shown.map(v => {
-    const cls = verdictClass(v.verdict);
+    const cls = verdictClass(v.verdict, row.managed);
     const count = cls === 'used' && v.count ? fmt(v.count) : '';
     const verb = v.verb === '*' ? 'any verb' : v.verb;
     const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls };
@@ -116,10 +119,10 @@ function plan(node, room, limits, unusedLabel) {
     const extra = Math.min(all[i].length - take, Math.max(0, spare));
     take += extra; spare -= extra;
     if (all[i].length > take && take > 1) take -= 1;
-    const name = fit(b.role.name, F_PILL, limits.role);
+    const name = fit(b.role.name, F_PILL, limits.role), badge = roleManaged(b);
     const scope = b.binding.kind === 'ClusterRoleBinding' ? 'cluster-wide' : `in ${b.binding.namespace || node.ns}`;
     return {
-      b, key: roleKey(b), name, pillW: PILL_ICON + tw(name, F_PILL) + 12, via: `${b.binding.kind} · ${scope}`,
+      b, key: roleKey(b), name, badge, pillW: PILL_ICON + tw(name, F_PILL) + 12 + (badge ? BADGE_W() + 4 : 0), via: `${b.binding.kind} · ${scope}`,
       rows: all[i].slice(0, take).map(row => ({ label: resourceLabel(row, limits.resources), ...chipsFor(row, limits.chips) })), more: all[i].length - take,
     };
   });
@@ -137,8 +140,8 @@ function plan(node, room, limits, unusedLabel) {
   if (!roles.length) return { limits, sa, roles, more: 0, w: sa.colW + LINK + tw(NO_ROLES, F_MORE), h: 80 };
 
   const t = node.stats;
-  const sum = [['used', t.used, 'used'], ['unused', t.unused, unusedLabel], ['unobs', t.unobs, 'unobservable']]
-    .filter(part => part[1] || part[0] !== 'unobs')
+  const sum = [['used', t.used, 'used'], ['unused', t.unused, unusedLabel], ['managed', t.managed, 'managed by Kubernetes'], ['unobs', t.unobs, 'unobservable']]
+    .filter(part => part[1] || part[0] === 'used' || part[0] === 'unused')
     .map(([cls, n, label]) => ({ cls, n, label, w: 13 + tw(`${n} ${label}`, F_SUM) + 16 }));
   const more = bindings.length - shown.length;
   const sumW = sum.reduce((a, part) => a + part.w, 0) + (more ? tw(`+${plural(more, 'more role')}`, F_MORE) : -16);
@@ -224,8 +227,10 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
   const stage = inner => { const g = `<g class="stage ${delay()}${rtl ? ' rtl' : ''}">${inner}</g>`; step++; return g; };
   const link = d => { links += `<path class="link ${delay()}" pathLength="1" d="${d}"/>`; };
   const cap = (text, px, pw, y, attrs = '') => `<text class="cap" ${attrs} x="${f1(rtl ? px + pw - 4 : px + 4)}" y="${f1(y)}"${rtl ? ' text-anchor="end"' : ''}>${esc(text)}</text>`;
-  const pill = (cls, px, py, pw, kind, name, attrs = '') => `<g class="pill ${cls}" ${attrs}><rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
-    + iconSvg(kind, px + 16, py, 18) + `<text x="${f1(px + PILL_ICON)}" y="${f1(py + 4)}">${esc(name)}</text></g>`;
+  const pill = (cls, px, py, pw, kind, name, attrs = '', badge = false) => `<g class="pill ${cls}" ${attrs}>${badge ? `<title>${MANAGED_TIP}</title>` : ''}<rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
+    + iconSvg(kind, px + 16, py, 18) + `<text x="${f1(px + PILL_ICON)}" y="${f1(py + 4)}">${esc(name)}</text>`
+    + (badge ? `<rect class="badge" x="${f1(px + pw - 8 - BADGE_W())}" y="${f1(py - 8.5)}" width="${f1(BADGE_W())}" height="17" rx="8.5"/>`
+      + `<text class="badge" x="${f1(px + pw - 8 - BADGE_W() / 2)}" y="${f1(py + 3.6)}" text-anchor="middle">${BADGE}</text>` : '') + `</g>`;
 
   if (workload) {
     const pods = node.kind === 'Pod' ? 'bare pod' : `${node.kind} · ${plural(node.pods.length, 'pod')}`;
@@ -270,7 +275,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
     link(line(roleOut, py, cardEdge, py));
     const b = r.b.binding;
     out += stage(`<g class="via-icon"><title>${esc(b.kind)} ${esc(b.name)}</title><circle cx="${f1(viaX)}" cy="${f1(py)}" r="12"/>${iconSvg(b.kind, viaX, py, VIA)}</g>`
-      + cap(r.b.role.kind, rx, r.pillW, py - 21) + pill('role', rx, py, r.pillW, r.b.role.kind, r.name, `data-role="${esc(r.key)}"`)
+      + cap(r.b.role.kind, rx, r.pillW, py - 21) + pill('role', rx, py, r.pillW, r.b.role.kind, r.name, `data-role="${esc(r.key)}"`, r.badge)
       + cap(r.via, rx, r.pillW, py + 31, `data-via="${esc(r.via)}"`));
 
     const first = y0 + r.top + (r.h - r.lines * ROW_H) / 2 + ROW_H / 2, last = first + (r.lines - 1) * ROW_H;
@@ -288,7 +293,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
         if (chip.cls === 'rest') { s += `<text class="c rest" x="${f1(x)}" y="${f1(ry + 4)}">${esc(chip.verb)}</text>`; continue; }
         // never used: a marker highlight behind the dot and the verb, as wide on both sides
         s += `<g class="c ${chip.cls}">`
-          + (chip.cls === 'unused' ? `<rect class="hl" x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5)}" width="${f1(chip.w + HL_PAD * 2)}" height="18" rx="4"/>` : '')
+          + (chip.cls === 'unused' || chip.cls === 'managed' ? `<rect class="hl" x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5)}" width="${f1(chip.w + HL_PAD * 2)}" height="18" rx="4"/>` : '')
           + markSvg(chip.cls, x + 3, ry, 3)
           + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text></g>`;
       }

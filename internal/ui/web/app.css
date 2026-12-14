@@ -28,6 +28,9 @@
   --unobs: #8a93a2;
   --unobs-ink: #8a93a2;
   --unobs-fill: transparent;
+  --managed: #8d97a6;
+  --managed-ink: #c3cad4;
+  --managed-fill: rgb(162 173 187 / .14);
   --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 18px 48px -10px rgb(0 0 0 / .75);
   --glow: none;
   --card-shadow: drop-shadow(0 14px 22px rgb(0 0 0 / .5));
@@ -56,6 +59,9 @@
   --unobs: #6b7482;
   --unobs-ink: #5d6672;
   --unobs-fill: transparent;
+  --managed: #6b7482;
+  --managed-ink: #3d4755;
+  --managed-fill: rgb(79 91 107 / .12);
   --shadow: 0 1px 2px rgb(18 24 33 / .08), 0 14px 36px -10px rgb(18 24 33 / .22);
   --glow: none;
   --card-shadow: drop-shadow(0 10px 18px rgb(18 24 33 / .14));
@@ -283,6 +289,10 @@ body.pinned .bar, body.pinned #foot { right: min(var(--panel-w), 100vw); }
 #chain .c.used text { fill: var(--used-ink); }
 #chain .c.unused text { fill: var(--unused-ink); }
 #chain .c .hl { fill: var(--unused-fill); }
+#chain .c.managed text { fill: var(--managed-ink); }
+#chain .c.managed .hl { fill: var(--managed-fill); }
+#chain .pill .badge { fill: none; stroke: var(--track); stroke-width: 1; }
+#chain .pill text.badge { fill: var(--muted); stroke: none; font: 500 10.5px var(--ui); }
 #chain .c.unobs text { fill: var(--unobs-ink); font-style: italic; }
 #chain .c.rest { fill: var(--muted); font: 12px var(--ui); }
 
@@ -290,6 +300,7 @@ body.pinned .bar, body.pinned #foot { right: min(var(--panel-w), 100vw); }
 .mark { fill: none; stroke-width: 1.5; }
 .mark.used { fill: var(--used); stroke: var(--used); }
 .mark.unused { stroke: var(--unused); }
+.mark.managed { stroke: var(--managed); }
 .mark.unobs { stroke: var(--unobs); stroke-dasharray: 1.6 1.4; }
 svg.mark-box { width: 10px; height: 10px; flex: none; overflow: visible; }
 
@@ -304,6 +315,8 @@ svg.mark-box { width: 10px; height: 10px; flex: none; overflow: visible; }
 .chip.used::before { background: var(--used); }
 .chip.unused { color: var(--unused-ink); background: var(--unused-fill); border-radius: 4px; padding: 0 4.5px; }
 .chip.unused::before { border: 1.5px solid var(--unused); }
+.chip.managed { color: var(--managed-ink); background: var(--managed-fill); border-radius: 4px; padding: 0 4.5px; }
+.chip.managed::before { border: 1.5px solid var(--managed); }
 .chip.unobs { color: var(--unobs-ink); font-style: italic; }
 .chip.unobs::before { border: 1.25px dashed var(--unobs); }
 
@@ -330,6 +343,7 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 .meter .u, .counts .u { fill: var(--used); }
 .meter .x, .counts .x { fill: var(--unused); }
 .meter .o, .counts .o { fill: var(--unobs); }
+.meter .m { fill: var(--track); }
 .counts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .counts span { display: inline-flex; align-items: center; gap: 6px; }
 .counts b { color: var(--ink); font-weight: 650; }
@@ -348,10 +362,15 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 .role { margin-top: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); }
 .role-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 14px 0; }
 .role-head svg.k { width: 22px; height: 22px; margin-top: 1px; }
+.role-head .badge {
+  flex: none; height: 18px; padding: 0 7px; border: 1px solid var(--track); border-radius: 9px;
+  color: var(--muted); font-size: 10.5px; font-weight: 500; line-height: 16px;
+}
 .role-head h4 { flex: 1; margin: 0; font-size: 14px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
 .role > .via { color: var(--muted); font-size: 12px; margin: 3px 14px 0 46px; overflow-wrap: anywhere; }
 .role > .via + .via { margin-top: 10px; }
 .role > .advice { margin: 10px 14px 0; }
+.role > .note { margin: 8px 14px 0; }
 .rule { border-top: 1px solid var(--line); padding: 12px 14px 14px; margin-top: 14px; }
 .rule + .rule { margin-top: 0; }
 .rule-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -363,6 +382,7 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 }
 .tag.Used { color: var(--used); border-color: transparent; background: var(--used-fill); }
 .tag.Unused { color: var(--unused-ink); border-color: transparent; background: var(--unused-fill); }
+.tag.managed { color: var(--managed-ink); border-color: transparent; background: var(--managed-fill); }
 .tag.Unobservable { color: var(--unobs-ink); border: 1px dashed var(--line); background: transparent; }
 .grid-wrap { overflow-x: auto; scrollbar-width: thin; }
 table.grid { border-collapse: separate; border-spacing: 2px; margin: -2px; font: 12.5px var(--ui); font-variant-numeric: tabular-nums; }
@@ -372,6 +392,7 @@ table.grid th[scope="row"] small { color: var(--faint); font-size: 10.5px; }
 table.grid td { min-width: 46px; height: 26px; text-align: center; border-radius: 4px; padding: 0 6px; }
 td.used { background: var(--used-fill); color: var(--ink); font-weight: 500; }
 td.unused { background: var(--unused-fill); color: var(--unused-ink); }
+td.managed { background: var(--managed-fill); color: var(--managed-ink); }
 td.unobs { color: var(--unobs-ink); font-style: italic; }
 .advice { margin: 12px 0 0; font-size: 12.5px; }
 .advice.has-copy { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

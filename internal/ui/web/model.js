@@ -16,11 +16,22 @@ export const bindingsOf = subject => (subject && subject.bindings) || [];
 // What the collector saw; with an idle threshold the report's window starts at the threshold instead.
 export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, end: w.end });
 
+/* Kubernetes maintains a role or binding that carries rbac.authorization.kubernetes.io/autoupdate=true: the API server
+   restores it on restart, so edits to it are reverted. When it maintains both the binding and its role, nothing the operator
+   does lasts, and the binding's unused permissions are not removal candidates. A binding of the operator's own to such a role
+   still is one: it can be removed, or pointed at a narrower role. */
+export const roleManaged = b => !!(b.managed && b.managed.role);
+export const managedBinding = b => !!(b.managed && b.managed.role && b.managed.binding);
+
+/* The class of a permission's mark: used, unused (a removal candidate), managed (unused, but Kubernetes restores it) or unobs. */
+export const verdictClass = (verdict, managed = false) => verdict === 'Used' ? 'used' : verdict === 'Unused' ? (managed ? 'managed' : 'unused') : 'unobs';
+
+/* unused counts only the unused permissions the operator can remove; managed counts the rest. */
 export function countPerms(subject) {
-  const c = { used: 0, unused: 0, unobs: 0, total: 0 };
+  const c = { used: 0, unused: 0, managed: 0, unobs: 0, total: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) for (const p of r.permissions || []) {
     c.total++;
-    if (p.verdict === 'Used') c.used++; else if (p.verdict === 'Unused') c.unused++; else c.unobs++;
+    c[verdictClass(p.verdict, managedBinding(b))]++;
   }
   return c;
 }
@@ -32,7 +43,7 @@ function countActions(subject) {
   const a = { remove: 0, narrow: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) {
     const action = r.suggestion && r.suggestion.action;
-    if (staysInRole(r)) continue;
+    if (staysInRole(r) || roleManaged(b)) continue;
     if (action === 'RemoveRule') a.remove++; else if (action === 'NarrowRule') a.narrow++;
   }
   return a;

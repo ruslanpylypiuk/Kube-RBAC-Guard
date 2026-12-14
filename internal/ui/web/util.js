@@ -52,8 +52,6 @@ export async function loadIcons() {
   document.body.prepend(document.importNode(sprite, true));
 }
 
-/* Verdict marks: filled for used, hollow for never used, dashed for unobservable. */
-export const VERDICT_CLASS = { Used: 'used', Unused: 'unused' };
-export const verdictClass = v => VERDICT_CLASS[v] || 'unobs';
+/* Verdict marks: filled for used, hollow for never used (amber, or grey when Kubernetes manages it), dashed for unobservable. */
 export const markSvg = (cls, cx, cy, r = 3.2) => `<circle class="mark ${cls}" cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/>`;
 export const markHtml = cls => `<svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true">${markSvg(cls, 0, 0, 3.6)}</svg>`;
