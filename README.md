@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="88" height="88" alt="KubeRBACGuard">
+<img src="assets/icon.svg" width="150" alt="KubeRBACGuard logo: the Kubernetes logo on a shield over two crossed swords">
 
 # KubeRBACGuard
 
@@ -114,14 +114,14 @@ make e2e-k3s
 
 # How it works
 
-```mermaid
-flowchart LR
-  api[kube-apiserver] -- audit log file<br/>or audit webhook --> collect[collect]
-  collect -- counts + cursor<br/>one transaction --> db[(SQLite)]
-  db --> report[report]
-  api -- RBAC snapshot<br/>read-only --> report
-  report --> out[Markdown / JSON]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/how-it-works-dark.svg">
+    <img src="docs/diagrams/how-it-works-light.svg" alt="The API server's audit log or audit webhook feeds collect, which commits counts and a cursor to SQLite. report reads that usage and a read-only RBAC snapshot, and outputs Used, Unused, Unobservable and Redundant verdicts as Markdown or JSON." width="100%">
+  </picture>
+</p>
+
+<sub>Edit the diagram in <a href="https://excalidraw.com">Excalidraw</a> from <a href="docs/diagrams/how-it-works.excalidraw"><code>docs/diagrams/how-it-works.excalidraw</code></a>, or change the scene in <a href="hack/diagrams/render.mjs"><code>hack/diagrams/render.mjs</code></a> and run <code>npm run render</code> there.</sub>
 
 1. **Collect.** The audit log, at `Metadata` level, records who did what and whether RBAC allowed it, without request bodies or secrets. `collect` reads it from the log file or receives it as the API server's audit webhook.
 2. **Report.** `report` reads the live RBAC objects, expands every binding into the rules it grants, and matches each recorded request against them with the API server's own rule-matching code.
@@ -362,6 +362,8 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 ### Acknowledgments
 
 The RBAC rule matcher is adapted from [Kubernetes](https://github.com/kubernetes/kubernetes) (Apache-2.0), with attribution in the source, so matching behaves exactly like the API server.
+
+The Kubernetes logo is a registered trademark of The Linux Foundation, used unmodified from [cncf/artwork](https://github.com/cncf/artwork). KubeRBACGuard is not affiliated with or endorsed by the CNCF or The Linux Foundation.
 
 ### License
 
