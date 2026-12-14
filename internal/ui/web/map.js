@@ -16,7 +16,7 @@ function nodeMarkup(it, bx, by) {
   const n = it.n, c = n.stats, workload = n.type === 'workload';
   const pct = c.total ? c.unused / c.total * 100 : 0;
   const what = workload ? `${n.kind} ${n.name} in ${n.ns}` : `${n.kind} ${n.name}${n.ns === CLUSTER ? '' : ' in ' + n.ns}, no running pod`;
-  const aria = c.total ? `${what}, ${c.unused} of ${c.total} permissions never used` : `${what}, no RBAC grants`;
+  const aria = c.total ? `${what}, ${c.unused} of ${c.total} permissions unused` : `${what}, no RBAC grants`;
   const width = !workload ? 1.6 : it.compact ? 2.2 : Math.max(2.6, it.r * .15);
   const iconSize = (it.r - width / 2 - (it.compact || !workload ? 1.8 : 3.2)) * 2;
   return `<g class="node ${n.type}${c.total ? '' : ' empty'}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(aria)}" transform="translate(${f1(bx + it.x)},${f1(by + it.y)})">`

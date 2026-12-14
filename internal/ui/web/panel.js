@@ -1,5 +1,5 @@
 /* The pinned panel: the chain in text, a resources by verbs grid per rule, and the narrowed rule as YAML. */
-import { CLUSTER, bindingsOf, bindingKey, roleKey, staysInRole, verbOrder } from './model.js';
+import { CLUSTER, bindingsOf, bindingKey, roleKey, staysInRole, verbOrder, observedWindow } from './model.js';
 import { esc, plural, fmt, span, iconHtml, markHtml, verdictClass } from './util.js';
 
 const GRID_ROWS = 12;
@@ -28,14 +28,14 @@ function narrowedRole(b) {
 const yamlBlock = yaml => `<pre class="yaml">${esc(yaml).replace(/^(\s*#.*)$/gm, '<span class="cm">$1</span>').replace(/^(\s*(?:- )?)(\w+):/gm, '$1<span class="key">$2</span>:')}</pre>`;
 
 /* ---------- pieces ---------- */
-function summary(node) {
+function summary(node, within) {
   const t = node.stats, a = node.actions;
-  if (!t.used && !t.unobs) return `<b>Uses none of its ${plural(t.total, 'granted permission')}.</b> Every binding below is a removal candidate.`;
-  if (!t.unused) return `<b>Uses all ${t.total} granted permissions${t.unobs ? ' that can be observed' : ''}.</b> Nothing to trim.`;
+  if (!t.used && !t.unobs) return `<b>Uses none of its ${plural(t.total, 'granted permission')}${within}.</b> Every binding below is a removal candidate.`;
+  if (!t.unused) return `<b>Uses all ${t.total} granted permissions${t.unobs ? ' that can be observed' : ''}${within}.</b> Nothing to trim.`;
   const todo = [];
   if (a.remove) todo.push(`${plural(a.remove, 'rule')} can go`);
   if (a.narrow) todo.push(a.remove ? `${a.narrow} can be narrowed` : `${plural(a.narrow, 'rule')} can be narrowed`);
-  return `<b>Uses ${t.used} of ${t.total} granted permissions.</b>${todo.length ? ` ${todo.join(', ')}.` : ''}`;
+  return `<b>Uses ${t.used} of ${t.total} granted permissions${within}.</b>${todo.length ? ` ${todo.join(', ')}.` : ''}`;
 }
 
 function meter(t) {
@@ -50,7 +50,7 @@ function meter(t) {
   return `<svg class="meter" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">${rects}</svg>`;
 }
 
-function ruleGrid(rule) {
+function ruleGrid(rule, unusedLabel) {
   const rows = [], verbs = [], cells = new Map();
   const manyGroups = (rule.rule.apiGroups || []).length > 1;
   for (const p of rule.permissions || []) {
@@ -65,28 +65,29 @@ function ruleGrid(rule) {
     const p = cells.get(row.key).get(verb);
     if (!p) return '<td></td>';
     const cls = verdictClass(p.verdict);
-    const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? 'Never used' : `Cannot be observed${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
+    const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel) : `Cannot be observed${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
     return `<td class="${cls}" title="${esc(title)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' ? '0' : '?'}</td>`;
   }).join('') + '</tr>').join('');
   return `<div class="grid-wrap"><table class="grid"><thead><tr><td></td>${verbs.map(v => `<th scope="col">${esc(v)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`
     + (rows.length > shown.length ? `<p class="note">+${plural(rows.length - shown.length, 'more resource')} in this rule</p>` : '');
 }
 
-function ruleSection(b, r) {
+const sentence = s => s[0].toUpperCase() + s.slice(1);
+
+function ruleSection(b, r, model) {
   const groups = r.rule.nonResourceURLs ? 'non-resource URLs' : (r.rule.apiGroups || []).map(g => g || 'core').join(', ');
   const cls = verdictClass(r.verdict), marked = r.verdict !== 'Redundant';
   let h = `<section class="rule"><div class="rule-head"><b>Rule ${r.ruleIndex}</b><span class="sep">·</span><span>${esc(groups)}</span><span class="sep">·</span><span>${plural(r.matchedCount || 0, 'request')}</span>`
-    + `<span class="tag ${esc(r.verdict)}">${marked ? markHtml(cls) : ''}${esc(r.verdict === 'Unused' ? 'Never used' : r.verdict)}</span></div>` + ruleGrid(r);
+    + `<span class="tag ${esc(r.verdict)}">${marked ? markHtml(cls) : ''}${esc(r.verdict === 'Unused' ? sentence(model.unusedLabel) : r.verdict)}</span></div>` + ruleGrid(r, model.unusedLabel);
   const sg = r.suggestion, shared = staysInRole(r);
   if (r.coveredBy && r.coveredBy.length) h += `<p class="advice"><b>Redundant.</b> Covered by ${r.coveredBy.map(c => `${esc(c.role.name)} rules[${c.ruleIndex}]`).join(', ')}.</p>`;
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
   else if (sg && sg.action === 'NarrowRule') {
     h += `<p class="advice has-copy"><span><b>Narrow it</b> to what was observed:</span><button class="copy" type="button">Copy YAML</button></p>`
       + yamlBlock(`# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]\n` + sg.rules.map(yamlRule).join('\n'));
-  } else if (sg && sg.action === 'RemoveRule') h += `<p class="advice"><b>Remove this rule.</b> No request matched it.</p>`;
+  } else if (sg && sg.action === 'RemoveRule') h += `<p class="advice"><b>Remove this rule.</b> No request matched it${model.within}.</p>`;
   else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> Its use never shows up in the audit log.</p>`;
-  const sentence = s => s[0].toUpperCase() + s.slice(1) + (s.endsWith('.') ? '' : '.');
-  const why = [...new Set([r.reason, r.note, sg && sg.note].filter(Boolean))].map(sentence).join(' ');
+  const why = [...new Set([r.reason, r.note, sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
   if (why) h += `<p class="note" title="${esc(why.slice(0, 1200))}">${esc(why.length > 230 ? why.slice(0, 228) + '…' : why)}</p>`;
   return h + `</section>`;
 }
@@ -99,8 +100,8 @@ function roleSection(node, model, b, index) {
   let h = `<section class="role"><div class="role-head">${iconHtml(b.role.kind)}<h4>${esc(b.role.name)}</h4></div>`
     + `<p class="via">${esc(b.role.kind)} via ${esc(b.binding.kind)} ${esc(b.binding.name)}${others > 0 ? ` · also granted to ${plural(others, 'other identity', 'other identities')}` : ''}</p>`
     + (canNarrow ? `<p class="via"><button class="copy" type="button" data-binding="${index}">Copy narrowed ${esc(b.role.kind)}</button></p>` : '');
-  if (whole) h += `<p class="advice"><b>The whole binding can go.</b> Nothing it grants was used.</p>` + (removable.get(bindingKey(b.binding)) ? `<p class="note">${esc(removable.get(bindingKey(b.binding)))}</p>` : '');
-  return h + (b.rules || []).map(r => ruleSection(b, r)).join('') + `</section>`;
+  if (whole) h += `<p class="advice"><b>The whole binding can go.</b> Nothing it grants was used${model.within}.</p>` + (removable.get(bindingKey(b.binding)) ? `<p class="note">${esc(removable.get(bindingKey(b.binding)))}</p>` : '');
+  return h + (b.rules || []).map(r => ruleSection(b, r, model)).join('') + `</section>`;
 }
 
 function pathList(node) {
@@ -126,8 +127,10 @@ export function drawPanel(panel, node, model) {
   let h = `<button class="btn icon close" type="button" aria-label="Close details"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>`
     + `<div class="head">${iconHtml(node.kind)}<div><p class="where">${esc(where)}</p><h2>${esc(node.name)}</h2></div></div>`;
   if (t.total) {
-    h += `<p class="lede">${summary(node)}</p><p class="span">Observed over ${span(report.window || {})} of audit log.</p>` + meter(t)
-      + `<div class="counts"><span>${markHtml('used')}<b>${t.used}</b> used</span><span>${markHtml('unused')}<b>${t.unused}</b> never used</span>`
+    const observed = span(observedWindow(report.window));
+    h += `<p class="lede">${summary(node, model.within)}</p>`
+      + `<p class="span">${model.idle ? `Counted as used only if used in the last ${esc(model.idle)} of ${observed}` : `Observed over ${observed}`} of audit log.</p>` + meter(t)
+      + `<div class="counts"><span>${markHtml('used')}<b>${t.used}</b> used</span><span>${markHtml('unused')}<b>${t.unused}</b> ${esc(model.unusedLabel)}</span>`
       + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable</span>` : '') + `</div>`;
   } else {
     h += `<p class="lede empty">No RBAC binding in this report names this identity, so there is nothing to trim.</p>`;

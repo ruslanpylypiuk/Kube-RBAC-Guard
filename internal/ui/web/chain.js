@@ -103,7 +103,7 @@ const moreRows = n => `+${plural(n, 'more row')} in the panel`;
 
 /* Sizes of everything in the chain, before it is placed beside the node. room is the height it may take;
    rows that do not fit are left to the panel. */
-function plan(node, room, limits) {
+function plan(node, room, limits, unusedLabel) {
   const bindings = bindingsOf(node.subject), shown = bindings.slice(0, MAX_ROLES);
   const all = shown.map(rowsFor);
   const maxLines = clamp(Math.floor((room - HEAD - 24 - (shown.length - 1) * GROUP_GAP) / ROW_H), shown.length, 12);
@@ -135,7 +135,7 @@ function plan(node, room, limits) {
   if (!roles.length) return { limits, sa, roles, more: 0, w: sa.colW + LINK + tw(NO_ROLES, F_MORE), h: 80 };
 
   const t = node.stats;
-  const sum = [['used', t.used, 'used'], ['unused', t.unused, 'never used'], ['unobs', t.unobs, 'unobservable']]
+  const sum = [['used', t.used, 'used'], ['unused', t.unused, unusedLabel], ['unobs', t.unobs, 'unobservable']]
     .filter(part => part[1] || part[0] !== 'unobs')
     .map(([cls, n, label]) => ({ cls, n, label, w: 13 + tw(`${n} ${label}`, F_SUM) + 16 }));
   const more = bindings.length - shown.length;
@@ -161,13 +161,13 @@ const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
 
 /* The chain unfolds to the right of the node, to the left when the right has no room, above or below as a last resort.
    A pinned chain shares the screen with the panel, so the map slides left to keep it in view. */
-export function drawChain({ mapEl, chainEl }, node, L, pinned) {
+export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = 'never used' } = {}) {
   const p = L.pos.get(node.id);
   const viewW = L.W - (pinned ? PANEL_W : 0), top = 70, bottom = L.H - 50;
   let sp = screenOf(L, p);
   const reach = sp.r + 32;
   const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;
-  const plans = LIMITS.map(limits => plan(node, bottom - top, limits));
+  const plans = LIMITS.map(limits => plan(node, bottom - top, limits, unusedLabel));
   const roomiest = fits => plans.find(fits) || plans[plans.length - 1];
   let c;
   if (pinned) {
@@ -188,7 +188,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
     const roomAbove = sp.y - sp.r - 34 - top, roomBelow = bottom - (sp.y + labelH + 48);
     mode = c.h <= roomAbove || (c.h > roomBelow && roomAbove > roomBelow) ? 'above' : 'below';
     const room = mode === 'above' ? roomAbove : roomBelow;
-    if (c.h > room) c = plan(node, room, c.limits);
+    if (c.h > room) c = plan(node, room, c.limits, unusedLabel);
     x0 = clamp(sp.x - c.sa.w / 2, EDGE, Math.max(EDGE, viewW - c.w - EDGE));
     // the identity lines up with the role nearest the node, so the first link runs straight
     if (mode === 'above') {

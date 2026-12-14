@@ -11,7 +11,10 @@ export const roleKey = b => `${b.role.kind}/${b.role.kind === 'Role' ? b.role.na
 const VERBS = ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete', 'deletecollection'];
 export const verbOrder = verb => { const i = VERBS.indexOf(verb); return i < 0 ? VERBS.length : i; };
 
-export const bindingsOf =subject => (subject && subject.bindings) || [];
+export const bindingsOf = subject => (subject && subject.bindings) || [];
+
+// What the collector saw; with an idle threshold the report's window starts at the threshold instead.
+export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, end: w.end });
 
 export function countPerms(subject) {
   const c = { used: 0, unused: 0, unobs: 0, total: 0 };
@@ -43,7 +46,8 @@ export function isEmpty(view) {
   return !(w.eventsSeen || w.eventsCounted);
 }
 
-export function buildModel(view) {
+/* idle is the threshold the view was fetched with; it applies only when the server moved the window for it. */
+export function buildModel(view, idle) {
   const report = view.report;
   const subjects = report.subjects || [];
   const subjectBy = new Map(subjects.map(s => [subjectKey(s.subject), s]));
@@ -92,5 +96,9 @@ export function buildModel(view) {
       removable.get(k).set(bindingKey(r.binding), r.note || '');
     }
   }
-  return { report, nodes, byId, shares, removable, systemIdentities: nodes.filter(n => n.system).length };
+  idle = report.window && report.window.observedFrom ? idle : '';
+  return {
+    report, nodes, byId, shares, removable, systemIdentities: nodes.filter(n => n.system).length,
+    idle, unusedLabel: idle ? `not used in ${idle}` : 'never used', within: idle ? ` in the last ${idle}` : '',
+  };
 }

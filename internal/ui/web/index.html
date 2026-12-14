@@ -24,6 +24,13 @@
     <ul id="results" role="listbox" hidden></ul>
   </div>
   <div class="tools">
+    <label class="idle" id="idleBox" title="A permission not used for this long before the end of the audit window counts as unused">
+      <span class="idle-label">Unused if idle for</span>
+      <span class="select">
+        <select id="idle"><option value="">Whole window</option></select>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
+      </span>
+    </label>
     <label class="switch" title="Control-plane identities, and every workload and account in kube-system">
       <input id="sys" type="checkbox" checked>
       <span class="track" aria-hidden="true"></span>
