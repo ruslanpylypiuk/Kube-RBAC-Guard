@@ -15,6 +15,9 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
+// now is the clock report reads exceptions' expiry against; tests replace it.
+var now = time.Now
+
 func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	db := fs.String("db", "kuberbacguard.db", "SQLite database file written by collect")
@@ -25,6 +28,7 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file (kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml) instead of the API")
 	includeSystem := fs.Bool("include-system", false, "report control-plane subjects that are hidden by default")
+	ignoreExceptions := fs.Bool("ignore-exceptions", false, "report permissions that exceptions keep as Unused, as if no exception existed")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -47,6 +51,14 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	if window.EventsSeen == 0 {
 		return fmt.Errorf("report: no events recorded for cluster %q in %s", *cluster, *db)
 	}
+	var exceptions []rbac.Exception
+	if !*ignoreExceptions {
+		all, err := st.Exceptions(ctx, *cluster)
+		if err != nil {
+			return fmt.Errorf("report: read exceptions: %w", err)
+		}
+		exceptions = rbac.ActiveExceptions(all, now())
+	}
 
 	var snap rbac.Snapshot
 	if *snapshotFile != "" {
@@ -62,8 +74,8 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("report: read RBAC snapshot: %w", err)
 	}
 
-	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: *includeSystem})
-	r := report.Build(res, time.Now())
+	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: *includeSystem, Exceptions: exceptions})
+	r := report.Build(res, now())
 
 	w := stdout
 	if *out != "" {

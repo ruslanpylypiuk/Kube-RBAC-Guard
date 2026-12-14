@@ -25,6 +25,9 @@ type Report struct {
 	RemovableBindings []analyze.Removal `json:"removableBindings"`
 	Subjects          []SubjectReport   `json:"subjects"`
 	ExcludedSubjects  int               `json:"excludedSubjects"`
+	// Exceptions are the exceptions in force; an Excepted permission names
+	// one of them by ID.
+	Exceptions []rbac.Exception `json:"exceptions,omitempty"`
 }
 
 // Summary counts grants (one rule through one binding for one subject) by verdict.
@@ -34,6 +37,7 @@ type Summary struct {
 	Unused       int `json:"unused"`
 	Unobservable int `json:"unobservable"`
 	Redundant    int `json:"redundant"`
+	Excepted     int `json:"excepted,omitempty"`
 }
 
 type SubjectReport struct {
@@ -84,6 +88,10 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Confidence:        confidence(res.Window),
 		RemovableBindings: res.Removals,
 		ExcludedSubjects:  res.Excluded,
+		Exceptions:        res.Exceptions,
+	}
+	if n := len(r.Exceptions); n > 0 {
+		r.Confidence = append(r.Confidence, fmt.Sprintf("%d exception(s) keep never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.", n))
 	}
 	if r.RemovableBindings == nil {
 		r.RemovableBindings = []analyze.Removal{}
@@ -116,6 +124,8 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 			r.Summary.Unobservable++
 		case rbac.Redundant:
 			r.Summary.Redundant++
+		case rbac.Excepted:
+			r.Summary.Excepted++
 		}
 	}
 	if r.Subjects == nil {
@@ -239,6 +249,22 @@ func formatSuggestion(s *rbac.Suggestion) string {
 	return ""
 }
 
+// ExceptedText says until when an exception keeps its permissions, who set
+// it and why: "Excepted until 2026-12-21 by alice (monthly backup)".
+func ExceptedText(e rbac.Exception) string {
+	s := "Excepted indefinitely"
+	if !e.Until.IsZero() {
+		s = "Excepted until " + e.Until.UTC().Format(time.DateOnly)
+	}
+	if e.CreatedBy != "" {
+		s += " by " + e.CreatedBy
+	}
+	if e.Reason != "" {
+		s += " (" + e.Reason + ")"
+	}
+	return s
+}
+
 func cell(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "|", `\|`), "\n", " ") }
 
 func WriteMarkdown(w io.Writer, r Report) error {
@@ -252,11 +278,17 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	for _, c := range r.Confidence {
 		fmt.Fprintf(&b, "- %s\n", c)
 	}
-	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant. %d control-plane subjects hidden.\n\n",
-		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, r.ExcludedSubjects)
+	excepted := ""
+	if r.Summary.Excepted > 0 {
+		excepted = fmt.Sprintf(", %d excepted", r.Summary.Excepted)
+	}
+	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant%s. %d control-plane subjects hidden.\n\n",
+		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, excepted, r.ExcludedSubjects)
 
 	b.WriteString("## Removable bindings\n\n")
-	if len(r.RemovableBindings) == 0 {
+	if len(r.RemovableBindings) == 0 && len(r.Exceptions) > 0 {
+		b.WriteString("None: every binding was used, is unobservable or is excepted.\n\n")
+	} else if len(r.RemovableBindings) == 0 {
 		b.WriteString("None: every binding was used or is unobservable.\n\n")
 	} else {
 		b.WriteString("Every grant below was unused in the window.\n\n| Binding | Role | Action |\n|---|---|---|\n")
@@ -277,6 +309,17 @@ func WriteMarkdown(w io.Writer, r Report) error {
 		b.WriteString("\n")
 	}
 
+	exceptions := map[string]rbac.Exception{}
+	if len(r.Exceptions) > 0 {
+		b.WriteString("## Exceptions\n\n| Subject | Binding → Role | Scope | Excepted | By | Created |\n|---|---|---|---|---|---|\n")
+		for _, e := range r.Exceptions {
+			exceptions[e.ID] = e
+			fmt.Fprintf(&b, "| %s | %s → %s | %s | %s | %s | %s |\n", cell(e.Subject.String()), cell(e.Binding.String()), cell(e.Role.String()),
+				cell(e.Scope.String()), cell(ExceptedText(e)), cell(e.CreatedBy), e.CreatedAt.UTC().Format(time.DateOnly))
+		}
+		b.WriteString("\n")
+	}
+
 	b.WriteString("## Grants by subject\n\n")
 	for _, s := range r.Subjects {
 		fmt.Fprintf(&b, "### %s\n\n", s.Subject)
@@ -288,13 +331,24 @@ func WriteMarkdown(w io.Writer, r Report) error {
 				fmt.Fprintf(&b, "| %d | `%s` | %s | %d | %s | %s |\n", rr.RuleIndex, cell(FormatRule(rr.Rule)), rr.Verdict,
 					rr.MatchedCount, cell(strings.Join(rr.ObservedVerbs, ", ")), cell(formatSuggestion(rr.Suggestion)))
 				var unused []string
+				var kept []string // exception IDs, in order of first use
+				keptBy := map[string][]string{}
 				for _, p := range rr.Permissions {
-					if p.Verdict == rbac.Unused {
+					switch p.Verdict {
+					case rbac.Unused:
 						unused = append(unused, formatPermission(p))
+					case rbac.Excepted:
+						if _, seen := keptBy[p.Exception]; !seen {
+							kept = append(kept, p.Exception)
+						}
+						keptBy[p.Exception] = append(keptBy[p.Exception], formatPermission(p))
 					}
 				}
-				if rr.Verdict == rbac.Used && len(unused) > 0 {
+				if (rr.Verdict == rbac.Used || rr.Verdict == rbac.Excepted) && len(unused) > 0 {
 					details = append(details, fmt.Sprintf("Rule %d unused permissions: %s.", rr.RuleIndex, strings.Join(unused, ", ")))
+				}
+				for _, id := range kept {
+					details = append(details, fmt.Sprintf("Rule %d, %s: %s.", rr.RuleIndex, strings.Join(keptBy[id], ", "), ExceptedText(exceptions[id])))
 				}
 				if rr.Reason != "" {
 					details = append(details, fmt.Sprintf("Rule %d is unobservable: %s.", rr.RuleIndex, rr.Reason))
