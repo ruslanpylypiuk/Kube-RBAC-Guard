@@ -1,5 +1,6 @@
-// Package ui serves the read-only web UI: the embedded front end and
-// GET /api/v1/view, behind one of the auth modes.
+// Package ui serves the web UI: the embedded front end, GET /api/v1/view
+// and the exceptions API, behind one of the auth modes. Exceptions are the
+// only thing it writes.
 package ui
 
 import (
@@ -58,7 +59,7 @@ func (l *Loader) Load(ctx context.Context, idle time.Duration) (View, error) {
 	now := l.Now().UTC()
 	empty := View{Report: report.Build(analyze.Result{Window: rbac.Window{Cluster: l.Cluster}}, now),
 		Workloads: []kube.Workload{}, GeneratedAt: now}
-	usage, window, err := readStore(ctx, l.DB, l.Cluster)
+	usage, window, exceptions, err := readStore(ctx, l.DB, l.Cluster)
 	if errors.Is(err, fs.ErrNotExist) {
 		return empty, nil
 	}
@@ -81,7 +82,7 @@ func (l *Loader) Load(ctx context.Context, idle time.Duration) (View, error) {
 		}
 	}
 	usage, window = recent(usage, window, idle)
-	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: true})
+	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(exceptions, now)})
 	return View{Report: report.Build(res, now), Workloads: workloads, GeneratedAt: now}, nil
 }
 
@@ -103,18 +104,22 @@ func recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) ([]rbac.Usage
 	return kept, w
 }
 
-func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Window, error) {
+func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Window, []rbac.Exception, error) {
 	st, err := store.OpenReadOnly(path)
 	if err != nil {
-		return nil, rbac.Window{}, err
+		return nil, rbac.Window{}, nil, err
 	}
 	defer st.Close()
 	usage, w, err := st.Usage(ctx, cluster)
 	// The collector creates the file a moment before its schema.
 	if err != nil && strings.Contains(err.Error(), "no such table") {
-		return nil, rbac.Window{}, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
+		return nil, rbac.Window{}, nil, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
 	}
-	return usage, w, err
+	if err != nil {
+		return nil, w, nil, err
+	}
+	exceptions, err := st.Exceptions(ctx, cluster)
+	return usage, w, exceptions, err
 }
 
 const (
@@ -135,19 +140,27 @@ const idleNames = "1h, 6h, 24h, 7d, 30d"
 
 // Server answers with the view cached as gzipped JSON, one per idle preset
 // ("" for the whole window). Each is built lazily by one computation that
-// concurrent requests share, and every cached view is rebuilt after Refresh.
+// concurrent requests share, and every cached view is rebuilt after Refresh,
+// or at once after an exception is written.
 type Server struct {
-	Auth    auth.Mode
-	Load    func(ctx context.Context, idle time.Duration) (View, error)
-	Refresh time.Duration
-	Now     func() time.Time
-	Logf    func(format string, args ...any)
+	Auth auth.Mode
+	Load func(ctx context.Context, idle time.Duration) (View, error)
+	// Exceptions holds the served cluster's exceptions.
+	Exceptions *Exceptions
+	// ReadOnly refuses writes with 405 and tells the page to offer none.
+	ReadOnly bool
+	Refresh  time.Duration
+	Now      func() time.Time
+	Logf     func(format string, args ...any)
 
 	flight singleflight.Group
 	mu     sync.Mutex
 	views  map[string]result
 	// period ends when every cached view goes stale together.
 	period time.Time
+	// gen counts exception writes. A view built from an older generation
+	// is stale, and one whose build began before a write is not cached.
+	gen uint64
 }
 
 func (s *Server) Handler() http.Handler {
@@ -157,20 +170,24 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/view", s.serveView)
+	mux.HandleFunc("GET /api/v1/exceptions", s.listExceptions)
+	mux.HandleFunc("POST /api/v1/exceptions", s.writer(s.createException))
+	mux.HandleFunc("DELETE /api/v1/exceptions/{id}", s.writer(s.deleteException))
 	// Not the file server: its errors drop Cache-Control.
 	mux.HandleFunc("GET /api/", http.NotFound)
 	mux.HandleFunc("GET /auth/", http.NotFound)
 	mux.Handle("GET /", http.FileServerFS(files))
-	return headers(s.Auth.Name(), s.Auth.Handler(mux))
+	return headers(s.Auth.Name(), s.ReadOnly, s.Auth.Handler(mux))
 }
 
-func headers(mode string, next http.Handler) http.Handler {
+func headers(mode string, readOnly bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-KRG-Auth", mode)
+		h.Set("X-KRG-Read-Only", strconv.FormatBool(readOnly))
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/auth/") {
 			h.Set("Cache-Control", "no-store")
 		}
@@ -230,14 +247,16 @@ func acceptsGzip(header string) bool {
 // stale. A request that gives up stops waiting but does not cancel the
 // shared rebuild.
 func (s *Server) view(ctx context.Context, preset string) ([]byte, error) {
-	if c, fresh := s.cached(preset); fresh {
+	c, fresh, gen := s.cached(preset)
+	if fresh {
 		return c.body, c.err
 	}
-	ch := s.flight.DoChan(preset, func() (any, error) {
-		if c, fresh := s.cached(preset); fresh {
+	// A request after a write never joins a build that began before it.
+	ch := s.flight.DoChan(fmt.Sprintf("%s@%d", preset, gen), func() (any, error) {
+		if c, fresh, _ := s.cached(preset); fresh {
 			return c.body, c.err
 		}
-		return s.rebuild(preset)
+		return s.rebuild(preset, gen)
 	})
 	select {
 	case res := <-ch:
@@ -254,16 +273,25 @@ type result struct {
 	body    []byte
 	err     error
 	expires time.Time
+	gen     uint64
 }
 
-func (s *Server) cached(preset string) (result, bool) {
+func (s *Server) cached(preset string) (result, bool, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.views[preset]
-	return c, (c.body != nil || c.err != nil) && s.Now().Before(c.expires)
+	return c, (c.body != nil || c.err != nil) && c.gen == s.gen && s.Now().Before(c.expires), s.gen
 }
 
-func (s *Server) rebuild(preset string) ([]byte, error) {
+// invalidate makes every cached view stale, keeping each body to serve if
+// its rebuild fails.
+func (s *Server) invalidate() {
+	s.mu.Lock()
+	s.gen++
+	s.mu.Unlock()
+}
+
+func (s *Server) rebuild(preset string, gen uint64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 	defer cancel()
 	v, err := s.Load(ctx, idlePresets[preset])
@@ -283,7 +311,7 @@ func (s *Server) rebuild(preset string) ([]byte, error) {
 	if err != nil {
 		s.Logf("view: %v", err)
 		last := s.views[preset]
-		last.expires = now.Add(retry)
+		last.expires, last.gen = now.Add(retry), gen
 		if last.body == nil {
 			last.err = err
 		}
@@ -295,7 +323,9 @@ func (s *Server) rebuild(preset string) ([]byte, error) {
 	if v.Report.Window.EventsSeen == 0 && now.Add(retry).Before(expires) {
 		expires = now.Add(retry)
 	}
-	s.views[preset] = result{body: body, expires: expires}
+	// Built from an older generation, it is still the newest body to fall
+	// back on, but stale at once.
+	s.views[preset] = result{body: body, expires: expires, gen: gen}
 	return body, nil
 }
 
