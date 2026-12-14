@@ -54,6 +54,9 @@ func runServe(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *refresh <= 0 {
+		return fmt.Errorf("serve: --refresh must be positive")
+	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	for m, names := range authFlags {

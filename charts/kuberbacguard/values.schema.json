@@ -39,7 +39,7 @@
         "port": {"type": "integer", "minimum": 1, "maximum": 65535},
         "healthPort": {"type": "integer", "minimum": 1, "maximum": 65535},
         "listen": {"type": "string"},
-        "refresh": {"type": "string", "minLength": 1},
+        "refresh": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"},
         "externalURL": {"type": "string"},
         "auth": {
           "type": "object",

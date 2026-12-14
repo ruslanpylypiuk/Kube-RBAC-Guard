@@ -46,6 +46,9 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 {{- if and (has $a.mode (list "basic" "oidc")) (not $a.secretName) -}}
 {{- fail (printf "ui.auth.mode=%s needs ui.auth.secretName (keys: htpasswd for basic; oidc-client-secret and session-key for oidc)" $a.mode) -}}
 {{- end -}}
+{{- if and (eq $a.mode "proxy") (or (not .Values.ui.extraContainers) (eq (toString .Values.ui.service.targetPort) "ui")) -}}
+{{- fail "ui.auth.mode=proxy needs the authenticating proxy in ui.extraContainers and ui.service.targetPort set to its port" -}}
+{{- end -}}
 {{- if eq $a.mode "oidc" -}}
 {{- if or (not .Values.ui.externalURL) (not $a.oidc.issuerURL) (not $a.oidc.clientID) -}}
 {{- fail "ui.auth.mode=oidc needs ui.externalURL, ui.auth.oidc.issuerURL and ui.auth.oidc.clientID" -}}
@@ -60,7 +63,7 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 {{- define "kuberbacguard.uiListen" -}}
 {{- if .Values.ui.listen -}}
 {{- .Values.ui.listen -}}
-{{- else if eq .Values.ui.auth.mode "none" -}}
+{{- else if has .Values.ui.auth.mode (list "none" "proxy") -}}
 {{- printf "127.0.0.1:%v" .Values.ui.port -}}
 {{- else -}}
 {{- printf ":%v" .Values.ui.port -}}

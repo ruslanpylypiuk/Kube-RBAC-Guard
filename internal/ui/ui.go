@@ -88,7 +88,12 @@ func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Wi
 		return nil, rbac.Window{}, err
 	}
 	defer st.Close()
-	return st.Usage(ctx, cluster)
+	usage, w, err := st.Usage(ctx, cluster)
+	// The collector creates the file a moment before its schema.
+	if err != nil && strings.Contains(err.Error(), "no such table") {
+		return nil, rbac.Window{}, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
+	}
+	return usage, w, err
 }
 
 const (

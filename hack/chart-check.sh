@@ -94,7 +94,10 @@ ui_basic=$(helm template kbg "$CHART" --set mode=webhook --set webhook.tls.secre
 ui_oidc=$(helm template kbg "$CHART" --set mode=file "${oidc_ui[@]}")
 check "helm lint with the UI in each auth mode" bash -c "helm lint --quiet '$CHART' --set ui.enabled=true >/dev/null &&
 	helm lint --quiet '$CHART' ${basic_ui[*]} >/dev/null && helm lint --quiet '$CHART' ${oidc_ui[*]} >/dev/null &&
-	helm lint --quiet '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy >/dev/null"
+	helm lint --quiet '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy --set ui.service.targetPort=proxy \
+		--set 'ui.extraContainers[0].name=oauth2-proxy' --set 'ui.extraContainers[0].image=quay.io/oauth2-proxy/oauth2-proxy:v7.12.0' >/dev/null"
+check "proxy mode without a proxy container is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy >/dev/null 2>&1"
+check "a refresh that is not a duration is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=often >/dev/null 2>&1"
 check "UI ClusterRole adds reads of pods, replicasets, jobs only" \
 	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["get","list","watch"]},{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["get","list","watch"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["get","list","watch"]}]'
 writes=$(for out in "$file" "$hook" "$ui_none" "$ui_basic" "$ui_oidc"; do

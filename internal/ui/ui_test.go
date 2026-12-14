@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -348,6 +349,13 @@ func TestLoaderEmptyStates(t *testing.T) {
 	missing := filepath.Join(dir, "missing.db")
 	v, err := loader(t, missing).Load(ctx)
 	check("missing database", v, err)
+
+	bare := filepath.Join(dir, "bare.db")
+	if err := os.WriteFile(bare, nil, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	v, err = loader(t, bare).Load(ctx)
+	check("database created but without its schema yet", v, err)
 
 	path := filepath.Join(dir, "kbg.db")
 	st, err := store.Open(path)
