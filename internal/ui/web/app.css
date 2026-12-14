@@ -75,7 +75,7 @@ body {
 button, input { font: inherit; color: inherit; }
 svg.k { display: inline-block; flex: none; vertical-align: -3px; width: 16px; height: 16px; }
 svg.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-body.blank .search, body.blank .switch { visibility: hidden; }
+body.blank .search, body.blank .switch, body.blank .idle { visibility: hidden; }
 
 /* ---------- the bars above and below the map: opaque, so the map moves under them ---------- */
 .bar {
@@ -132,6 +132,20 @@ body.pinned .bar, body.pinned #foot { right: min(var(--panel-w), 100vw); }
 .switch input:checked + .track { background: var(--accent); }
 .switch input:checked + .track::after { transform: translateX(12px); background: var(--bg); }
 .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.idle { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); white-space: nowrap; }
+.select { position: relative; display: inline-flex; }
+.select select {
+  appearance: none; height: 34px; padding: 0 30px 0 12px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); transition: border-color .15s;
+}
+.select select:hover { border-color: var(--faint); }
+.select select:disabled { cursor: default; color: var(--muted); }
+.select svg {
+  position: absolute; right: 10px; top: 9px; width: 16px; height: 16px; pointer-events: none;
+  fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+.idle.on select { border-color: var(--unused); }
+.idle.busy select { color: var(--muted); cursor: progress; }
 .btn {
   height: 34px; padding: 0 12px; border-radius: 10px; white-space: nowrap; cursor: pointer;
   border: 1px solid var(--line); background: var(--surface); color: var(--ink);
@@ -369,8 +383,9 @@ button.copy {
 button.copy:hover { border-color: var(--accent); }
 .foot { margin: 28px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; max-width: 62ch; text-wrap: pretty; }
 
-@media (max-width: 1400px) { body.pinned #sysLabel { display: none; } }
-@media (max-width: 900px) { .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; } #sysLabel, .brand span { display: none; } }
+@media (max-width: 1600px) { body.pinned #sysLabel { display: none; } }
+@media (max-width: 1240px) { body.pinned .idle-label { display: none; } }
+@media (max-width: 900px) { .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; } #sysLabel, .brand span, .idle-label { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }

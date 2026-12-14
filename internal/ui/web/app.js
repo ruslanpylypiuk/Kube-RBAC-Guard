@@ -1,7 +1,7 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
 import { $, esc, clamp, span, iconHtml, loadIcons } from './util.js';
 import { loadView } from './data.js';
-import { CLUSTER, buildModel, isEmpty } from './model.js';
+import { CLUSTER, buildModel, isEmpty, observedWindow } from './model.js';
 import { layout } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
@@ -10,11 +10,14 @@ import { drawPanel, handleCopy } from './panel.js';
 const THEME_KEY = 'krg-theme';
 const POLL_MS = 60000, POLL_WAITING_MS = 10000;
 const svg = $('#svg'), mapEl = $('#map'), chainEl = $('#chain'), panel = $('#panel');
-const search = $('#q'), results = $('#results');
+const search = $('#q'), results = $('#results'), idleSel = $('#idle');
+// the server's idle presets
+const IDLE = [['1h', 1], ['6h', 6], ['24h', 24], ['7d', 168], ['30d', 720]].map(([name, hours]) => ({ name, ms: hours * 3600e3 }));
 
 /* UI state, mirrored in the URL hash so every screen can be linked and screenshotted. */
-const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '' };
+const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '' };
 let raw = null;   // the view as the server sent it
+let rawIdle = ''; // the idle preset it was fetched with
 let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
 let pollTimer = 0, statusAction = null;
@@ -28,12 +31,14 @@ function readHash() {
   st.pin = o.pin || null;
   st.ns = o.ns || null;
   st.query = o.q || '';
+  st.idle = IDLE.some(p => p.name === o.idle) ? o.idle : '';
   document.documentElement.dataset.theme = st.theme;
 }
 function writeHash() {
   const enc = v => encodeURIComponent(v).replace(/%2F/g, '/').replace(/%3A/g, ':');
   const parts = [];
   if (!st.hideSystem) parts.push('system=show');
+  if (st.idle) parts.push('idle=' + st.idle);
   if (st.ns && L && L.crowded) parts.push('ns=' + enc(st.ns));
   if (st.pin) parts.push('pin=' + enc(st.pin));
   if (st.theme !== 'dark') parts.push('theme=' + st.theme);
@@ -70,7 +75,8 @@ function render() {
       'No audit events have been stored yet. The map appears once the collector has processed its first requests; this page checks again every few seconds.');
     return;
   }
-  M = buildModel(view);
+  M = buildModel(view, rawIdle);
+  drawIdle();
   $('#sysLabel').textContent = `Hide system identities (${M.systemIdentities})`;
   const wanted = M.byId.get(st.pin || st.hover);
   if (wanted) {
@@ -100,16 +106,28 @@ function redraw() {
   applyFocus();
 }
 
+/* Offers only the thresholds shorter than what the collector has seen. */
+function drawIdle() {
+  const w = observedWindow(M.report.window);
+  const offered = IDLE.filter(p => p.ms < new Date(w.end) - new Date(w.start));
+  if (!offered.some(p => p.name === st.idle)) st.idle = '';
+  idleSel.innerHTML = '<option value="">Whole window</option>' + offered.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
+  idleSel.value = st.idle;
+  idleSel.disabled = !offered.length;
+  $('#idleBox').classList.toggle('on', !!M.idle);
+}
+
 function drawLegend(focused) {
   const w = M.report.window || {};
+  const idle = M.idle ? ` · unused if idle for ${M.idle}` : '';
   const updated = raw.generatedAt ? ` · updated ${new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
-      + `<span><i class="chip unused"><span>get</span></i>never used, removal candidate</span>`
+      + `<span><i class="chip unused"><span>get</span></i>${M.idle ? `not used in the last ${M.idle}` : 'never used'}, removal candidate</span>`
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
-    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions never used</span>`
+    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}</span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
-      + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(w)} of audit log · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
+      + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(observedWindow(w))} of audit log${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
 }
 
 /* ---------- focus: hover peeks, click pins ---------- */
@@ -131,7 +149,7 @@ function applyFocus() {
     clearMarks('shared');
     clearMarks('under');
     if (!pinned && L.shift) setCamera(mapEl, L, 0);
-    if (p) drawChain({ mapEl, chainEl }, p.n, L, pinned); else chainEl.innerHTML = '';
+    if (p) drawChain({ mapEl, chainEl }, p.n, L, pinned, { unusedLabel: M.unusedLabel }); else chainEl.innerHTML = '';
     if (pinned) drawPanel(panel, p.n, M);
     drawLegend(!!p);
   }
@@ -203,6 +221,21 @@ panel.addEventListener('click', e => {
 /* ---------- controls ---------- */
 $('#up').addEventListener('click', () => openNamespace(null));
 $('#sys').addEventListener('change', e => { st.hideSystem = e.target.checked; if (M) redraw(); });
+idleSel.addEventListener('change', async () => {
+  st.idle = idleSel.value;
+  writeHash();
+  $('#idleBox').classList.add('busy');
+  try {
+    await load();
+    idleSel.title = '';
+  } catch (err) {
+    st.idle = idleSel.value = rawIdle;
+    writeHash();
+    idleSel.title = `Could not load that view: ${err.message || err}`;
+  } finally {
+    $('#idleBox').classList.remove('busy');
+  }
+});
 $('#theme').addEventListener('click', () => {
   st.theme = st.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = st.theme;
@@ -258,14 +291,23 @@ addEventListener('keydown', e => {
   else if ((e.key === 'Enter' || e.key === ' ') && active && active.closest('#map')) { e.preventDefault(); active.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
 });
 addEventListener('resize', () => { if (M) redraw(); });
-addEventListener('hashchange', () => { readHash(); if (raw) render(); });
+addEventListener('hashchange', () => {
+  readHash();
+  if (raw && st.idle !== rawIdle) load().catch(() => {});
+  else if (raw) render();
+});
 
 /* ---------- loading ---------- */
+let loads = 0;
 async function load() {
-  const next = await loadView();
+  const idle = st.idle, seq = ++loads;
+  const next = await loadView(idle);
+  // a later load, for another threshold, has the newer answer
+  if (seq !== loads) return;
   $('#signout').hidden = next.auth !== 'oidc';
-  if (raw && next.view.generatedAt === raw.generatedAt) return;
+  if (raw && idle === rawIdle && next.view.generatedAt === raw.generatedAt) return;
   raw = next.view;
+  rawIdle = idle;
   const scroll = panel.scrollTop;
   render();
   panel.scrollTop = scroll;

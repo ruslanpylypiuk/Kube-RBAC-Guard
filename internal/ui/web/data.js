@@ -11,9 +11,9 @@ function reloadForSignIn() {
   return new Promise(() => {});
 }
 
-/* Resolves to { view, auth }. */
-export async function loadView() {
-  const res = await fetch(VIEW_URL, { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' });
+/* Resolves to { view, auth }. idle is one of the server's presets, or '' for the whole window. */
+export async function loadView(idle) {
+  const res = await fetch(VIEW_URL + (idle ? '?idle=' + encodeURIComponent(idle) : ''), { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' });
   const json = (res.headers.get('Content-Type') || '').includes('json');
   if (res.status === 401 || (res.redirected && !json)) return reloadForSignIn();
   if (!res.ok || !json) throw new Error(`The server answered ${res.status} ${res.statusText}`.trim() + '.');
