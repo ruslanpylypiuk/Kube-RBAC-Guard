@@ -302,7 +302,7 @@ svg.mark-box { width: 10px; height: 10px; flex: none; overflow: visible; }
 .chip b { font-size: 11px; font-weight: 400; color: var(--faint); }
 .chip.used { color: var(--used-ink); }
 .chip.used::before { background: var(--used); }
-.chip.unused span { color: var(--unused-ink); background: var(--unused-fill); border-radius: 4px; padding: 0 4px; margin: 0 -1px; }
+.chip.unused { color: var(--unused-ink); background: var(--unused-fill); border-radius: 4px; padding: 0 4.5px; }
 .chip.unused::before { border: 1.5px solid var(--unused); }
 .chip.unobs { color: var(--unobs-ink); font-style: italic; }
 .chip.unobs::before { border: 1.25px dashed var(--unobs); }

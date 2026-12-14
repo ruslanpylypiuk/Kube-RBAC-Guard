@@ -11,6 +11,8 @@ const PILL_ICON = 31, LINK = 30, VIA = 18, ROLE_GAP = 24, BRACKET = 26, CARD_PAD
 const MAX_ROLES = 4;
 // status dot and the gap after it
 const DOT = 11;
+// room between a never-used marker's edge and the dot on its left, the verb on its right
+const HL_PAD = 4.5;
 // widest verb grid before chips flow instead
 const MAX_ALIGNED = 340;
 // widths the chain may take, roomiest first; the first set that fits the window is used
@@ -284,9 +286,10 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
       for (const chip of row.chips) {
         const x = cx + chip.x;
         if (chip.cls === 'rest') { s += `<text class="c rest" x="${f1(x)}" y="${f1(ry + 4)}">${esc(chip.verb)}</text>`; continue; }
-        // never used: a marker highlight behind the verb, the hollow dot stays outside it
-        s += `<g class="c ${chip.cls}">${markSvg(chip.cls, x + 3, ry, 3)}`
-          + (chip.cls === 'unused' ? `<rect class="hl" x="${f1(x + DOT - 3.5)}" y="${f1(ry - 8)}" width="${f1(chip.w - DOT + 7)}" height="18" rx="4"/>` : '')
+        // never used: a marker highlight behind the dot and the verb, as wide on both sides
+        s += `<g class="c ${chip.cls}">`
+          + (chip.cls === 'unused' ? `<rect class="hl" x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5)}" width="${f1(chip.w + HL_PAD * 2)}" height="18" rx="4"/>` : '')
+          + markSvg(chip.cls, x + 3, ry, 3)
           + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text></g>`;
       }
       out += stage(s);
