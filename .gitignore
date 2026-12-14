@@ -1,0 +1,5 @@
+bin/
+.kind-audit/
+*.db
+*.db-*
+/report*
