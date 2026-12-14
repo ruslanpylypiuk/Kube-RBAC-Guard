@@ -95,7 +95,15 @@ Measured on 14 Dec 2026 with `go test ./internal/source -run TestWebhookPeakMemo
 | one event with about 1,000,000 empty group names (worst found) | +71 to +73 MiB |
 | one event with about 150,000 annotations | +43 to +45 MiB |
 
-The worst case stays inside the default 128 MiB limit with the idle process (about 20 MiB) added, and the chart sets `GOMEMLIMIT=100MiB` so the garbage collector works harder before the kernel would kill the pod. Before this bound, five concurrent 7.2 MB batches killed a 128 MiB pod. If you raise `maxBodyBytes` or `maxConcurrentBatches`, raise `resources.limits.memory` and `goMemLimit` in proportion.
+The same shapes were then sent live to the chart's webhook pod on k3s (k3d, default values: 128 MiB limit, `GOMEMLIMIT=100MiB`), four at once through `kubectl port-forward`, reading the container cgroup's `memory.peak` from a fresh pod each time:
+
+| Batch shape (4 at once, 2 MiB each) | Idle | Peak (`memory.peak`) | Restarts |
+|---|---|---|---|
+| realistic Metadata events | 13 to 14 MiB | 36 to 39 MiB | 0 |
+| empty events `{}` | 11 to 17 MiB | 42 to 80 MiB | 0 |
+| one event with about 1,000,000 empty group names | 14 to 16 MiB | 87 to 93 MiB | 0 |
+
+Before this bound, five concurrent 7.2 MB batches killed the 128 MiB pod. If you raise `maxBodyBytes` or `maxConcurrentBatches`, raise `resources.limits.memory` and `goMemLimit` in proportion.
 
 Plain HTTP (`webhook.insecureHTTP=true`) works but sends audit metadata unencrypted. `networkPolicy.enabled=true` renders an example policy that admits only the peers you list.
 
