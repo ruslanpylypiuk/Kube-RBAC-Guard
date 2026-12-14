@@ -7,7 +7,9 @@ import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
 import { drawPanel, handleCopy } from './panel.js';
 
-const THEME_KEY = 'krg-theme';
+const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
+// shorter than this, the audit window misses permissions used daily or weekly
+const SHORT_WINDOW_MS = 7 * 24 * 3600e3;
 const POLL_MS = 60000, POLL_WAITING_MS = 10000;
 const svg = $('#svg'), mapEl = $('#map'), chainEl = $('#chain'), panel = $('#panel');
 const search = $('#q'), results = $('#results'), idleSel = $('#idle');
@@ -23,7 +25,8 @@ let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
 let pollTimer = 0, statusAction = null;
 
-const storedTheme = () => { try { return localStorage.getItem(THEME_KEY); } catch { return null; } };
+const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
+const storedTheme = () => stored(THEME_KEY);
 function readHash() {
   const o = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
   st.theme = [o.theme, storedTheme(), 'dark'].find(t => t === 'dark' || t === 'light');
@@ -54,6 +57,8 @@ function showStatus(kind, title, text, action) {
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
   $('#foot').hidden = true;
+  $('#notice').hidden = true;
+  document.body.classList.remove('noticed');
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
   document.body.classList.remove('pinned');
   $('#crumb').hidden = true;
@@ -81,6 +86,7 @@ function render() {
   }
   M = buildModel(view, rawIdle);
   drawIdle();
+  drawNotice();
   $('#sysLabel').textContent = `Hide system identities (${M.systemIdentities})`;
   const wanted = M.byId.get(st.pin || st.hover);
   if (wanted) {
@@ -93,7 +99,8 @@ function render() {
 }
 
 function redraw() {
-  L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight });
+  const top = $('#notice').hidden ? 0 : $('#notice').offsetHeight;
+  L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight, top });
   st.ns = L.ns;
   if (!L.visible.length) {
     showStatus('filtered', 'Only system identities here', 'Every workload and identity in this report belongs to the control plane or to kube-system.',
@@ -122,6 +129,24 @@ function drawIdle() {
   idleSel.disabled = !offered.length;
   $('#idleBox').classList.toggle('on', !!M.idle);
 }
+
+/* Until the collector has seen a week, says that rarer use looks like no use. Dismissed once per collection. */
+const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).start}`;
+function drawNotice() {
+  const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
+  const show = ms > 0 && ms < SHORT_WINDOW_MS && stored(NOTICE_KEY) !== noticeKey();
+  const text = 'Permissions used less often, such as by daily jobs or weekly backups, show as never used. Collect for at least 7 days before removing anything.';
+  $('#noticeText').innerHTML = `<b>Observed for ${esc(span(w))}.</b> ${text}`;
+  $('#noticeText').title = `Observed for ${span(w)}. ${text}`;
+  $('#notice').hidden = !show;
+  document.body.classList.toggle('noticed', show);
+}
+$('#noticeClose').addEventListener('click', () => {
+  try { localStorage.setItem(NOTICE_KEY, noticeKey()); } catch { /* private mode: dismissed for this page */ }
+  $('#notice').hidden = true;
+  document.body.classList.remove('noticed');
+  if (M) redraw();
+});
 
 /* focused is the node whose chain is shown, if any. */
 function drawLegend(focused) {

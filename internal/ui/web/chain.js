@@ -171,7 +171,7 @@ const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
 export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = 'never used', quiet = false, prefer = '', slide = true } = {}) {
   chainEl.classList.toggle('quiet', quiet);
   const p = L.pos.get(node.id);
-  const viewW = L.W - (pinned ? PANEL_W : 0), top = 70, bottom = L.H - 50;
+  const viewW = L.W - (pinned ? PANEL_W : 0), top = 70 + L.top, bottom = L.H - 50;
   let sp = screenOf(L, p);
   const reach = sp.r + 32;
   const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;
