@@ -52,7 +52,9 @@ type Loader struct {
 	Logf      func(format string, args ...any)
 }
 
-func (l *Loader) Load(ctx context.Context) (View, error) {
+// Load builds the view. With idle > 0 a permission counts as used only if it
+// was used within idle before the window's end.
+func (l *Loader) Load(ctx context.Context, idle time.Duration) (View, error) {
 	now := l.Now().UTC()
 	empty := View{Report: report.Build(analyze.Result{Window: rbac.Window{Cluster: l.Cluster}}, now),
 		Workloads: []kube.Workload{}, GeneratedAt: now}
@@ -78,8 +80,27 @@ func (l *Loader) Load(ctx context.Context) (View, error) {
 			workloads = w
 		}
 	}
+	usage, window = recent(usage, window, idle)
 	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: true})
 	return View{Report: report.Build(res, now), Workloads: workloads, GeneratedAt: now}, nil
+}
+
+// recent keeps the usage last seen within idle before the window's end and
+// starts the window there. The end, not the clock, anchors it, so a stopped
+// collector still gives a meaningful view.
+func recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) ([]rbac.Usage, rbac.Window) {
+	from := w.End.Add(-idle)
+	if idle <= 0 || !from.After(w.Start) {
+		return usage, w
+	}
+	var kept []rbac.Usage
+	for _, u := range usage {
+		if !u.LastSeen.Before(from) {
+			kept = append(kept, u)
+		}
+	}
+	w.ObservedFrom, w.Start = w.Start, from
+	return kept, w
 }
 
 func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Window, error) {
@@ -104,19 +125,29 @@ const (
 	csp         = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 )
 
-// Server answers with the view cached as gzipped JSON. It is rebuilt at most
-// once per Refresh, by one computation that concurrent requests share.
+// idlePresets are the thresholds GET /api/v1/view?idle= accepts. The list is
+// fixed, so the cache holds at most one view per preset.
+var idlePresets = map[string]time.Duration{
+	"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour,
+}
+
+const idleNames = "1h, 6h, 24h, 7d, 30d"
+
+// Server answers with the view cached as gzipped JSON, one per idle preset
+// ("" for the whole window). Each is built lazily by one computation that
+// concurrent requests share, and every cached view is rebuilt after Refresh.
 type Server struct {
 	Auth    auth.Mode
-	Load    func(ctx context.Context) (View, error)
+	Load    func(ctx context.Context, idle time.Duration) (View, error)
 	Refresh time.Duration
 	Now     func() time.Time
 	Logf    func(format string, args ...any)
 
-	flight  singleflight.Group
-	mu      sync.Mutex
-	last    result
-	expires time.Time
+	flight singleflight.Group
+	mu     sync.Mutex
+	views  map[string]result
+	// period ends when every cached view goes stale together.
+	period time.Time
 }
 
 func (s *Server) Handler() http.Handler {
@@ -148,11 +179,14 @@ func headers(mode string, next http.Handler) http.Handler {
 }
 
 func (s *Server) serveView(w http.ResponseWriter, r *http.Request) {
-	body, err := s.view(r.Context())
+	preset := r.URL.Query().Get("idle")
+	if _, ok := idlePresets[preset]; preset != "" && !ok {
+		jsonError(w, http.StatusBadRequest, "idle must be one of "+idleNames)
+		return
+	}
+	body, err := s.view(r.Context(), preset)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		jsonError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -171,6 +205,12 @@ func (s *Server) serveView(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, zr)
 }
 
+func jsonError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
 func acceptsGzip(header string) bool {
 	for _, part := range strings.Split(header, ",") {
 		coding, params, _ := strings.Cut(part, ";")
@@ -186,17 +226,18 @@ func acceptsGzip(header string) bool {
 	return false
 }
 
-// view returns the cached body, rebuilding it when it is stale. A request
-// that gives up stops waiting but does not cancel the shared rebuild.
-func (s *Server) view(ctx context.Context) ([]byte, error) {
-	if c, fresh := s.cached(); fresh {
+// view returns the cached body for an idle preset, rebuilding it when it is
+// stale. A request that gives up stops waiting but does not cancel the
+// shared rebuild.
+func (s *Server) view(ctx context.Context, preset string) ([]byte, error) {
+	if c, fresh := s.cached(preset); fresh {
 		return c.body, c.err
 	}
-	ch := s.flight.DoChan("view", func() (any, error) {
-		if c, fresh := s.cached(); fresh {
+	ch := s.flight.DoChan(preset, func() (any, error) {
+		if c, fresh := s.cached(preset); fresh {
 			return c.body, c.err
 		}
-		return s.rebuild()
+		return s.rebuild(preset)
 	})
 	select {
 	case res := <-ch:
@@ -210,20 +251,22 @@ func (s *Server) view(ctx context.Context) ([]byte, error) {
 }
 
 type result struct {
-	body []byte
-	err  error
+	body    []byte
+	err     error
+	expires time.Time
 }
 
-func (s *Server) cached() (result, bool) {
+func (s *Server) cached(preset string) (result, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.last, (s.last.body != nil || s.last.err != nil) && s.Now().Before(s.expires)
+	c := s.views[preset]
+	return c, (c.body != nil || c.err != nil) && s.Now().Before(c.expires)
 }
 
-func (s *Server) rebuild() ([]byte, error) {
+func (s *Server) rebuild(preset string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 	defer cancel()
-	v, err := s.Load(ctx)
+	v, err := s.Load(ctx, idlePresets[preset])
 	var body []byte
 	if err == nil {
 		body, err = encode(v)
@@ -231,21 +274,28 @@ func (s *Server) rebuild() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.Now()
+	if !now.Before(s.period) {
+		s.period = now.Add(s.Refresh)
+	}
+	if s.views == nil {
+		s.views = map[string]result{}
+	}
 	if err != nil {
 		s.Logf("view: %v", err)
-		s.expires = now.Add(retry)
-		if s.last.body != nil {
-			// Keep serving the last good view.
-			return s.last.body, nil
+		last := s.views[preset]
+		last.expires = now.Add(retry)
+		if last.body == nil {
+			last.err = err
 		}
-		s.last.err = err
-		return nil, err
+		s.views[preset] = last
+		// Keep serving the last good view, if there is one.
+		return last.body, last.err
 	}
-	ttl := s.Refresh
-	if v.Report.Window.EventsSeen == 0 {
-		ttl = min(ttl, retry)
+	expires := s.period
+	if v.Report.Window.EventsSeen == 0 && now.Add(retry).Before(expires) {
+		expires = now.Add(retry)
 	}
-	s.last, s.expires = result{body: body}, now.Add(ttl)
+	s.views[preset] = result{body: body, expires: expires}
 	return body, nil
 }
 

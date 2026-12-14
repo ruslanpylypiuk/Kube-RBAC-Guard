@@ -114,9 +114,14 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 }
 
 func confidence(w rbac.Window) []string {
+	first := fmt.Sprintf("Usage was observed from %s to %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
+		stamp(w.Start), stamp(w.End), w.End.Sub(w.Start).Round(time.Minute))
+	if !w.ObservedFrom.IsZero() {
+		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s to %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
+			short(w.End.Sub(w.Start)), stamp(w.Start), stamp(w.End), stamp(w.ObservedFrom))
+	}
 	out := []string{
-		fmt.Sprintf("Usage was observed from %s to %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
-			stamp(w.Start), stamp(w.End), w.End.Sub(w.Start).Round(time.Minute)),
+		first,
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
 		"Unobservable grants can be exercised without an audit event credited to the subject. They are never proposed for removal.",
 	}
@@ -137,6 +142,19 @@ func confidence(w rbac.Window) []string {
 		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))
 	}
 	return out
+}
+
+// short renders a duration as 7d, 24h or 1h30m.
+func short(d time.Duration) string {
+	const day = 24 * time.Hour
+	if d > day && d%day == 0 {
+		return fmt.Sprintf("%dd", d/day)
+	}
+	s := strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+	if h, ok := strings.CutSuffix(s, "h0m"); ok {
+		return h + "h"
+	}
+	return s
 }
 
 func stamp(t time.Time) string {
