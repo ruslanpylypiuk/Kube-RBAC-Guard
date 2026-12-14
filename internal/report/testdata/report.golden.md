@@ -1,0 +1,148 @@
+# KubeRBACGuard report: fixture
+
+Generated 2026-12-08T12:00:00Z.
+
+| Window | Events seen | Counted | Denied | Sources |
+|---|---|---|---|---|
+| 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z | 1200 | 1100 | 7 | file:/var/log/kubernetes/audit.log |
+
+## Confidence
+
+- Usage was observed from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (168h0m0s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.
+- Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.
+- Unobservable grants can be exercised without an audit event credited to the subject. They are never proposed for removal.
+
+19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subjects hidden.
+
+## Removable bindings
+
+Every grant below was unused in the window.
+
+| Binding | Role | Action |
+|---|---|---|
+| ClusterRoleBinding self-review | ClusterRole self-review | Delete the binding (subjects: Group:system:authenticated). bootstrap binding (rbac.authorization.kubernetes.io/autoupdate=true): the API server restores it on restart; set the annotation to false before removing |
+| RoleBinding shared/readers | Role shared/reader | Remove subjects User:carol |
+
+## Grants by subject
+
+### Group:devs
+
+#### ClusterRoleBinding devs-view → ClusterRole agg-view
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,list on deployments.apps` | Used | 6 | list | Replace ClusterRole view-apps rule 0 with `list on deployments.apps` |
+| 1 | `get on services` | Unused | 0 |  | Remove ClusterRole view-core rule 0 |
+| 2 | `get on endpoints` | Unused | 0 |  |  |
+
+- Rule 0 unused permissions: get deployments.apps.
+- Rule 0: aggregated ClusterRole agg-view copies this rule from the target roles; edit those, not the aggregated role.
+- Rule 1: aggregated ClusterRole agg-view copies this rule from the target roles; edit those, not the aggregated role.
+- Rule 2: rule of aggregated ClusterRole agg-view matches no child role; the aggregation controller overwrites manual edits.
+
+### Group:monitors
+
+#### ClusterRoleBinding monitors → ClusterRole monitoring
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get on nodes/metrics` | Unobservable | 0 |  |  |
+| 1 | `get on /metrics, /healthz*` | Used | 107 | get | Replace ClusterRole monitoring rule 1 with `get on /healthz/etcd, /metrics` |
+
+- Rule 0 is unobservable: resource nodes/metrics is checked by the kubelet through a SubjectAccessReview.
+
+### Group:system:authenticated
+
+#### ClusterRoleBinding self-review → ClusterRole self-review
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  | Remove ClusterRole self-review rule 0 |
+
+- Rule 0: bootstrap roles (rbac.authorization.kubernetes.io/autoupdate=true) are restored by the API server on restart; set the annotation to false before editing.
+
+### ServiceAccount:ci/deployer
+
+#### ClusterRoleBinding ci-deployer → ClusterRole deployer
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,update on *.apps` | Used | 5 | get, update | Replace ClusterRole deployer rule 0 with `update on deployments.apps` + `get on deployments/scale.apps` |
+
+### ServiceAccount:demo/excess
+
+#### RoleBinding demo/excess → Role demo/excess
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,list,watch,create,delete on pods` | Used | 6 | get, list, watch | Replace Role demo/excess rule 0 with `get,list,watch on pods` |
+| 1 | `get on secrets` | Unused | 0 |  | Remove Role demo/excess rule 1 |
+| 2 | `get,create on pods/exec` | Used | 2 | create, get |  |
+
+- Rule 0 unused permissions: create pods, delete pods.
+
+### ServiceAccount:web/app
+
+#### RoleBinding web/app-config → ClusterRole app-config
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get on configmaps [names: app-config]` | Used | 10 | get |  |
+
+#### RoleBinding web/app-tls → ClusterRole app-tls
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get on secrets [names: tls]` | Unobservable | 0 |  |  |
+
+- Rule 0 is unobservable: object names for secrets were not recorded for the whole window, so resourceNames cannot be checked.
+
+### User:bob
+
+#### RoleBinding shared/readers → Role shared/reader
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,list on configmaps` | Used | 4 | get | Replace Role shared/reader rule 0 with `get on configmaps` |
+
+- Rule 0 unused permissions: list configmaps.
+
+### User:carol
+
+#### RoleBinding shared/readers → Role shared/reader
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,list on configmaps` | Unused | 0 |  | Replace Role shared/reader rule 0 with `get on configmaps` |
+
+- Rule 0: this rule is used through other bindings of the same role, so it stays in the role; remove this subject from the binding instead.
+
+### User:dave
+
+#### ClusterRoleBinding dave-cm-all → ClusterRole cm-read-all
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,list on configmaps` | Used | 6 | get, list |  |
+
+#### RoleBinding web/dave-cm → ClusterRole cm-get
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get on configmaps` | Redundant | 5 | get |  |
+
+- Rule 0: every request this grant allowed was also allowed by the grants in coveredBy; it can go only while those stay.
+
+### User:erin
+
+#### ClusterRoleBinding erin-rbac → ClusterRole rbac-manager
+
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,list on roles.rbac.authorization.k8s.io` | Used | 2 | get | Replace ClusterRole rbac-manager rule 0 with `get on roles.rbac.authorization.k8s.io` |
+| 1 | `bind,escalate on clusterroles.rbac.authorization.k8s.io` | Unobservable | 0 |  |  |
+| 2 | `* on rolebindings.rbac.authorization.k8s.io, clusterroles.rbac.authorization.k8s.io` | Used | 1 | create | Replace ClusterRole rbac-manager rule 2 with `* on clusterroles.rbac.authorization.k8s.io` + `create on rolebindings.rbac.authorization.k8s.io` |
+
+- Rule 0 unused permissions: list roles.rbac.authorization.k8s.io.
+- Rule 1 is unobservable: verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb.
+

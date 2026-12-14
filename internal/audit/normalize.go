@@ -1,0 +1,289 @@
+// Package audit turns API server audit events into AccessKeys. Every rule
+// here is a data table or a pure function; the only state is the bounded set
+// of in-flight request IDs used to count each request once.
+package audit
+
+import (
+	"container/list"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+const (
+	decisionAnnotation = "authorization.k8s.io/decision"
+	decisionAllow      = "allow"
+	decisionForbid     = "forbid"
+	authnGroup         = "authentication.k8s.io"
+)
+
+// Outcome classifies one event for the window counters.
+type Outcome uint8
+
+const (
+	// Ignored events carry no authorizer decision or a stage that is never counted.
+	Ignored Outcome = iota
+	// Duplicate is a later stage of a request already counted.
+	Duplicate
+	// Denied requests used no grant. Their impersonation checks still count.
+	Denied
+	Counted
+)
+
+// Access is one AccessKey an event produced, with the requester's groups and
+// the time the request was received.
+type Access struct {
+	Key    rbac.AccessKey
+	Groups []string
+	Time   time.Time
+}
+
+// KeepNameFunc decides whether objectRef.name is part of the key.
+type KeepNameFunc func(apiGroup, resource, subresource string) bool
+
+// impliedChecks are second authorizations that are never logged when they
+// succeed. An observed access on the left also counts as the verb on the right.
+var impliedChecks = []struct {
+	Verb, APIGroup, Resource, Subresource string
+	Implies                               string
+}{
+	{"get", "", "pods", "exec", "create"},
+	{"get", "", "pods", "attach", "create"},
+	{"get", "", "pods", "portforward", "create"},
+}
+
+// ParseUser maps an authenticated username to a subject:
+// system:serviceaccount:<ns>:<name> is a ServiceAccount, anything else a User.
+func ParseUser(username string) rbac.Subject {
+	if rest, ok := strings.CutPrefix(username, "system:serviceaccount:"); ok {
+		ns, name, ok := strings.Cut(rest, ":")
+		if ok && ns != "" && name != "" && !strings.Contains(name, ":") {
+			return rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: ns, Name: name}
+		}
+	}
+	return rbac.Subject{Kind: rbac.KindUser, Name: username}
+}
+
+// NonResourcePath strips the query string from a request URI.
+func NonResourcePath(requestURI string) string {
+	if u, err := url.ParseRequestURI(requestURI); err == nil && u.Path != "" {
+		return u.Path
+	}
+	p, _, _ := strings.Cut(requestURI, "?")
+	if p == "" {
+		return "/"
+	}
+	return p
+}
+
+// Accesses converts one event into accesses without deduplication: the
+// request itself when the authorizer allowed it (plus implied checks), and
+// the impersonator's impersonation checks whenever impersonation succeeded.
+func Accesses(cluster string, ev *auditv1.Event, keepName KeepNameFunc) []Access {
+	at := ev.RequestReceivedTimestamp.Time
+	if at.IsZero() {
+		at = ev.StageTimestamp.Time
+	}
+	at = at.UTC()
+	if keepName == nil {
+		keepName = func(string, string, string) bool { return false }
+	}
+
+	requester, groups := ev.User, ev.User.Groups
+	if ev.ImpersonatedUser != nil {
+		requester, groups = *ev.ImpersonatedUser, ev.ImpersonatedUser.Groups
+	}
+	subject := ParseUser(requester.Username)
+	request := requestKey(cluster, subject, ev, keepName)
+
+	var out []Access
+	if ev.Annotations[decisionAnnotation] == decisionAllow {
+		out = append(out, Access{Key: request, Groups: groups, Time: at})
+		for _, ic := range impliedChecks {
+			if request.NonResourceURL == "" && request.Verb == ic.Verb && request.APIGroup == ic.APIGroup &&
+				request.Resource == ic.Resource && request.Subresource == ic.Subresource {
+				implied := request
+				implied.Verb = ic.Implies
+				out = append(out, Access{Key: implied, Groups: groups, Time: at})
+			}
+		}
+	}
+	if ev.ImpersonatedUser != nil {
+		out = append(out, impersonation(cluster, ev, request, keepName, at)...)
+	}
+	return out
+}
+
+func requestKey(cluster string, subject rbac.Subject, ev *auditv1.Event, keepName KeepNameFunc) rbac.AccessKey {
+	k := rbac.AccessKey{Cluster: cluster, Subject: subject, Verb: ev.Verb}
+	if ref := ev.ObjectRef; ref != nil && ref.Resource != "" {
+		k.APIGroup, k.Resource, k.Subresource, k.Namespace = ref.APIGroup, ref.Resource, ref.Subresource, ref.Namespace
+		if keepName(k.APIGroup, k.Resource, k.Subresource) {
+			k.Name = ref.Name
+		}
+		return k
+	}
+	k.NonResourceURL = NonResourcePath(ev.RequestURI)
+	return k
+}
+
+// impersonation credits the impersonator with one `impersonate` access per
+// impersonated attribute. When the API server used constrained impersonation
+// it also credits the constraint verb on the same attributes and
+// impersonate-on:<mode>:<verb> on the request itself.
+func impersonation(cluster string, ev *auditv1.Event, request rbac.AccessKey, keepName KeepNameFunc, at time.Time) []Access {
+	impersonator := ParseUser(ev.User.Username)
+	target := ev.ImpersonatedUser
+	verbs := []string{"impersonate"}
+	constraint := ""
+	if ev.AuthenticationMetadata != nil {
+		constraint = ev.AuthenticationMetadata.ImpersonationConstraint
+	}
+	if strings.HasPrefix(constraint, "impersonate:") {
+		verbs = append(verbs, constraint)
+	}
+
+	var keys []rbac.AccessKey
+	attr := func(apiGroup, resource, subresource, namespace, name string) {
+		for _, verb := range verbs {
+			k := rbac.AccessKey{Cluster: cluster, Subject: impersonator, Verb: verb, APIGroup: apiGroup,
+				Resource: resource, Subresource: subresource, Namespace: namespace}
+			if keepName(apiGroup, resource, subresource) {
+				k.Name = name
+			}
+			keys = append(keys, k)
+		}
+	}
+	if s := ParseUser(target.Username); s.Kind == rbac.KindServiceAccount {
+		attr("", "serviceaccounts", "", s.Namespace, s.Name)
+	} else {
+		attr("", "users", "", "", target.Username)
+	}
+	for _, g := range target.Groups {
+		attr("", "groups", "", "", g)
+	}
+	if target.UID != "" {
+		attr(authnGroup, "uids", "", "", target.UID)
+	}
+	for _, key := range slices.Sorted(maps.Keys(target.Extra)) {
+		for _, v := range target.Extra[key] {
+			attr(authnGroup, "userextras", key, "", v)
+		}
+	}
+	if mode, ok := strings.CutPrefix(constraint, "impersonate:"); ok && mode != "" {
+		on := request
+		on.Subject = impersonator
+		on.Verb = "impersonate-on:" + mode + ":" + request.Verb
+		keys = append(keys, on)
+	}
+
+	out := make([]Access, len(keys))
+	for i, k := range keys {
+		out[i] = Access{Key: k, Groups: ev.User.Groups, Time: at}
+	}
+	return out
+}
+
+// Normalizer counts each request once. Watch, exec, log and proxy requests
+// emit ResponseStarted and ResponseComplete with one auditID; open watches
+// emit only ResponseStarted. A request is counted at its first counted stage,
+// and its auditID stays pending until a later stage arrives.
+type Normalizer struct {
+	cluster  string
+	keepName KeepNameFunc
+	pending  *idSet
+}
+
+// DefaultPendingCapacity bounds the in-flight auditID set. Eviction can only
+// double-count a request, never drop one.
+const DefaultPendingCapacity = 65536
+
+func NewNormalizer(cluster string, keepName KeepNameFunc, pending []string, capacity int) *Normalizer {
+	if capacity <= 0 {
+		capacity = DefaultPendingCapacity
+	}
+	n := &Normalizer{cluster: cluster, keepName: keepName, pending: newIDSet(capacity)}
+	for _, id := range pending {
+		n.pending.add(id)
+	}
+	return n
+}
+
+// Normalize classifies an event and returns the accesses it contributes.
+func (n *Normalizer) Normalize(ev *auditv1.Event) (Outcome, []Access) {
+	id := string(ev.AuditID)
+	switch {
+	case id == "" && (ev.Stage == auditv1.StageResponseStarted || ev.Stage == auditv1.StageResponseComplete || ev.Stage == auditv1.StagePanic):
+		// Without an ID the stages cannot be paired; counting twice is safe, skipping is not.
+	case ev.Stage == auditv1.StageResponseStarted:
+		if n.pending.has(id) {
+			return Duplicate, nil
+		}
+		n.pending.add(id)
+	case ev.Stage == auditv1.StageResponseComplete || ev.Stage == auditv1.StagePanic:
+		if n.pending.remove(id) {
+			return Duplicate, nil
+		}
+	default:
+		return Ignored, nil
+	}
+
+	accesses := Accesses(n.cluster, ev, n.keepName)
+	switch ev.Annotations[decisionAnnotation] {
+	case decisionAllow:
+		return Counted, accesses
+	case decisionForbid:
+		return Denied, accesses
+	}
+	return Ignored, accesses
+}
+
+// Pending returns the in-flight auditIDs, oldest first, for the cursor.
+func (n *Normalizer) Pending() []string { return n.pending.items() }
+
+type idSet struct {
+	capacity int
+	order    *list.List
+	index    map[string]*list.Element
+}
+
+func newIDSet(capacity int) *idSet {
+	return &idSet{capacity: capacity, order: list.New(), index: map[string]*list.Element{}}
+}
+
+func (s *idSet) has(id string) bool { _, ok := s.index[id]; return ok }
+
+func (s *idSet) add(id string) {
+	if s.has(id) {
+		return
+	}
+	if s.order.Len() >= s.capacity {
+		oldest := s.order.Front()
+		s.order.Remove(oldest)
+		delete(s.index, oldest.Value.(string))
+	}
+	s.index[id] = s.order.PushBack(id)
+}
+
+func (s *idSet) remove(id string) bool {
+	e, ok := s.index[id]
+	if ok {
+		s.order.Remove(e)
+		delete(s.index, id)
+	}
+	return ok
+}
+
+func (s *idSet) items() []string {
+	out := make([]string, 0, s.order.Len())
+	for e := s.order.Front(); e != nil; e = e.Next() {
+		out = append(out, e.Value.(string))
+	}
+	return out
+}

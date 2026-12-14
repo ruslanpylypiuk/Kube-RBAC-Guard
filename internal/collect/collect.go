@@ -1,0 +1,281 @@
+// Package collect runs a Source through the normalizer, aggregates accesses
+// in memory by AccessKey and periodically flushes them to a Store together
+// with the source cursor, in one transaction.
+package collect
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+type Source interface {
+	// Run emits events in order. cursor is the position after ev. Resume starts after from.
+	Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.Event, cursor rbac.Cursor) error) error
+}
+
+type Store interface {
+	Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error // one transaction
+	Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error)
+	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
+}
+
+type Config struct {
+	Cluster  string
+	SourceID string
+	// FlushInterval is how often aggregated counts are written. Default 10s.
+	FlushInterval time.Duration
+	PendingCap    int
+	// Snapshot, when set, is read at start and every SnapshotRefresh to learn
+	// which resources need object names. Without it no new names are recorded.
+	Snapshot        func(ctx context.Context) (rbac.Snapshot, error)
+	SnapshotRefresh time.Duration
+	Logf            func(format string, args ...any)
+}
+
+type Collector struct {
+	cfg   Config
+	store Store
+
+	mu         sync.Mutex
+	normalizer *audit.Normalizer
+	usage      map[rbac.AccessKey]*rbac.Usage
+	delta      rbac.Window
+	cursor     rbac.Cursor
+	dirty      bool
+	named      map[[2]string]time.Time
+	patterns   []rbac.NamedResource
+	lastEvent  time.Time
+}
+
+func New(cfg Config, store Store) *Collector {
+	if cfg.FlushInterval <= 0 {
+		cfg.FlushInterval = 10 * time.Second
+	}
+	if cfg.SnapshotRefresh <= 0 {
+		cfg.SnapshotRefresh = 5 * time.Minute
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	return &Collector{cfg: cfg, store: store}
+}
+
+// RecordGap notes a stretch of the log the source could not read.
+func (c *Collector) RecordGap(msg string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.Logf("gap: %s", msg)
+	c.delta.Gaps = append(c.delta.Gaps, time.Now().UTC().Format(time.RFC3339)+": "+msg)
+	c.dirty = true
+}
+
+// Run collects until the source ends or ctx is cancelled, then flushes.
+func (c *Collector) Run(ctx context.Context, src Source) error {
+	_, stored, err := c.store.Usage(ctx, c.cfg.Cluster)
+	if err != nil {
+		return fmt.Errorf("read stored window: %w", err)
+	}
+	from, err := c.store.Cursor(ctx, c.cfg.Cluster, c.cfg.SourceID)
+	if err != nil {
+		return fmt.Errorf("read cursor: %w", err)
+	}
+
+	c.mu.Lock()
+	c.lastEvent = stored.End
+	c.named = map[[2]string]time.Time{}
+	for _, n := range stored.NamedResources {
+		c.named[[2]string{n.APIGroup, n.Resource}] = n.Since
+	}
+	c.rebuildPatterns()
+	c.normalizer = audit.NewNormalizer(c.cfg.Cluster, c.keepName, from.Pending, c.cfg.PendingCap)
+	c.usage = map[rbac.AccessKey]*rbac.Usage{}
+	c.cursor = from
+	c.resetDelta()
+	c.mu.Unlock()
+
+	c.refreshSnapshot(ctx)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var flushErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		flush := time.NewTicker(c.cfg.FlushInterval)
+		defer flush.Stop()
+		refresh := time.NewTicker(c.cfg.SnapshotRefresh)
+		defer refresh.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-flush.C:
+				if err := c.Flush(runCtx); err != nil && runCtx.Err() == nil {
+					flushErr = err
+					cancel()
+					return
+				}
+			case <-refresh.C:
+				c.refreshSnapshot(runCtx)
+			}
+		}
+	}()
+
+	runErr := src.Run(runCtx, from, c.emit)
+	cancel()
+	<-done
+	if flushErr != nil {
+		return fmt.Errorf("flush: %w", flushErr)
+	}
+	final, finalCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer finalCancel()
+	if err := c.Flush(final); err != nil {
+		return fmt.Errorf("final flush: %w", err)
+	}
+	return runErr
+}
+
+func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cursor = cursor
+	c.dirty = true
+	if ev == nil {
+		c.delta.EventsMalformed++
+		return nil
+	}
+	c.delta.EventsSeen++
+	at := ev.RequestReceivedTimestamp.Time
+	if at.IsZero() {
+		at = ev.StageTimestamp.Time
+	}
+	if !at.IsZero() {
+		at = at.UTC()
+		c.delta.Start = earliest(c.delta.Start, at)
+		c.delta.End = latest(c.delta.End, at)
+		c.lastEvent = latest(c.lastEvent, at)
+	}
+	outcome, accesses := c.normalizer.Normalize(ev)
+	switch outcome {
+	case audit.Counted:
+		c.delta.EventsCounted++
+	case audit.Denied:
+		c.delta.EventsDenied++
+	}
+	for _, a := range accesses {
+		u, ok := c.usage[a.Key]
+		if !ok {
+			u = &rbac.Usage{AccessKey: a.Key, FirstSeen: a.Time, LastSeen: a.Time}
+			c.usage[a.Key] = u
+		}
+		u.Count++
+		u.FirstSeen = earliest(u.FirstSeen, a.Time)
+		u.LastSeen = latest(u.LastSeen, a.Time)
+		for _, g := range a.Groups {
+			if !slices.Contains(u.Groups, g) {
+				u.Groups = append(u.Groups, g)
+			}
+		}
+	}
+	return nil
+}
+
+// Flush writes the aggregated deltas and the latest cursor in one transaction.
+func (c *Collector) Flush(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.dirty {
+		return nil
+	}
+	deltas := make([]rbac.Usage, 0, len(c.usage))
+	for _, u := range c.usage {
+		g := slices.Clone(u.Groups)
+		slices.Sort(g)
+		d := *u
+		d.Groups = g
+		deltas = append(deltas, d)
+	}
+	cursor := c.cursor
+	cursor.Source = c.cfg.SourceID
+	cursor.Pending = c.normalizer.Pending()
+	w := c.delta
+	w.NamedResources = slices.Clone(c.patterns)
+	if err := c.store.Flush(ctx, deltas, w, cursor); err != nil {
+		return err
+	}
+	c.usage = map[rbac.AccessKey]*rbac.Usage{}
+	c.resetDelta()
+	c.dirty = false
+	return nil
+}
+
+func (c *Collector) resetDelta() {
+	c.delta = rbac.Window{Cluster: c.cfg.Cluster, Sources: []string{c.cfg.SourceID}}
+}
+
+func (c *Collector) keepName(apiGroup, resource, subresource string) bool {
+	return rbac.KeepName(c.patterns, apiGroup, resource, subresource)
+}
+
+// refreshSnapshot adds the name patterns of the current RBAC snapshot. Patterns
+// are never dropped while collecting, so names already being recorded stay
+// recorded. A pattern added after events were seen starts at the last event,
+// which keeps its resourceNames rules Unobservable for this window.
+func (c *Collector) refreshSnapshot(ctx context.Context) {
+	if c.cfg.Snapshot == nil {
+		return
+	}
+	snap, err := c.cfg.Snapshot(ctx)
+	if err != nil {
+		c.cfg.Logf("RBAC snapshot unavailable, object names are recorded only for known patterns: %v", err)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	added := 0
+	for _, p := range rbac.NamePatterns(snap) {
+		k := [2]string{p.APIGroup, p.Resource}
+		if _, ok := c.named[k]; !ok {
+			c.named[k] = c.lastEvent
+			added++
+		}
+	}
+	if added > 0 {
+		c.rebuildPatterns()
+		c.dirty = true
+		c.cfg.Logf("recording object names for %d new resource patterns", added)
+	}
+}
+
+func (c *Collector) rebuildPatterns() {
+	c.patterns = c.patterns[:0]
+	for k, since := range c.named {
+		c.patterns = append(c.patterns, rbac.NamedResource{APIGroup: k[0], Resource: k[1], Since: since})
+	}
+	slices.SortFunc(c.patterns, func(a, b rbac.NamedResource) int {
+		return cmp.Or(cmp.Compare(a.APIGroup, b.APIGroup), cmp.Compare(a.Resource, b.Resource))
+	})
+}
+
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}

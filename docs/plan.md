@@ -1,0 +1,165 @@
+# KubeRBACGuard plan
+
+## Goal
+
+Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources and generated least-privilege roles. Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
+
+The worst failure is a false `Unused`: it tells someone to delete a permission that is in use. Every design choice below prefers `Unobservable` over a guess.
+
+## Source of truth: the API server audit log
+
+Usage can only be observed from the API server's audit log. Polling RBAC objects shows what is granted, never what is used. Every audit event carries the subject (`user`, `impersonatedUser`), the request (`verb`, `objectRef.apiGroup`, `resource`, `subresource`, `namespace`, `name`, or `requestURI` for non-resource URLs) and the authorizer decision (`authorization.k8s.io/decision`, `authorization.k8s.io/reason`).
+
+The required audit policy is `level: Metadata` with `omitStages: [RequestReceived]`. It records no request or response bodies, so it captures no secrets.
+
+| Cluster | How to get the log | Phase |
+|---|---|---|
+| kind, k3s, kubeadm | `--audit-log-path` file, tailed across rotation | 1 |
+| Any self-managed cluster | `--audit-webhook-config-file` pointing at our receiver | 2 |
+| EKS | CloudWatch Logs `/aws/eks/<cluster>/cluster`, stream `kube-apiserver-audit-*` | 3 |
+| AKS | Diagnostic setting `kube-audit` (table `AKSAudit`). Not `kube-audit-admin`, which drops `get` and `list` | 3 |
+| GKE | Cloud Logging `cloudaudit.googleapis.com/activity` and `data_access` | 3 |
+
+## Data shapes (decided before any logic)
+
+```
+Subject     = {kind: User|Group|ServiceAccount, name, namespace}
+AccessKey   = {cluster, subject, verb, apiGroup, resource, subresource, namespace, name, nonResourceURL}
+              name is "" unless (apiGroup, resource) is named in some resourceNames rule (see "Object names")
+              nonResourceURL is the requestURI path with the query string removed
+Usage       = AccessKey + {count, firstSeen, lastSeen, groups[]}
+Window      = {cluster, start, end, eventsSeen, eventsCounted, eventsDenied, sources[]}
+Cursor      = opaque per-source resume position (file source: {inode, offset})
+Snapshot    = Roles, ClusterRoles, RoleBindings, ClusterRoleBindings read from the API at report time
+Grant       = one PolicyRule, reached through one binding, for one subject
+              {subject, binding(kind, ns, name), role(kind, ns, name), ruleIndex, rule, aggregatedFrom}
+Finding     = {grant, verdict, matchedCount, observedVerbs, suggestion}
+Verdict     = Used | Unused | Unobservable | Redundant
+```
+
+`Verdict` is a closed enum, not a set of booleans. `Unobservable` means absence from the log proves nothing for this grant (see the observability table). `Redundant` means every request this grant allowed was also allowed by another grant the subject holds.
+
+## Event normalization (pure, table-driven)
+
+One audit event becomes zero or more `AccessKey`s. Each rule below comes from a run during review.
+
+1. **Count each request once.** Watch, exec, log and proxy emit `ResponseStarted` and `ResponseComplete` with the same `auditID`. Open watches emit only `ResponseStarted`. Count `ResponseStarted` and `Panic`, plus a `ResponseComplete` whose `auditID` was not seen as `ResponseStarted` (bounded LRU of recent IDs).
+2. **Count only `decision=allow`.** A denied request did not use a grant. Denied events go into `Window.eventsDenied`. A `403` with `decision=allow` (admission rejected it later) still counts, because the authorizer needed the grant.
+3. **Impersonation.** When `impersonatedUser` is present, the request was authorized as that user, so it is the subject, with its groups. The impersonator gets one extra access per impersonated attribute: `impersonate` on `users`, `groups`, `serviceaccounts` (with namespace and name) or `userextras/<key>`.
+4. **Implied checks.** Some requests pass a second authorization that is never logged when it succeeds. A data table adds the implied access:
+
+   | Observed | Also counts as |
+   |---|---|
+   | `get pods/exec`, `pods/attach`, `pods/portforward` | `create` on the same subresource |
+
+5. **Non-resource URLs.** Strip the query string (`/healthz?verbose=` becomes `/healthz`). This also bounds key cardinality (`/openapi/v3/...?hash=`).
+6. **Subjects.** `system:serviceaccount:<ns>:<name>` parses to a ServiceAccount. Anything else is a User. Groups come from the event, because user group membership lives outside the cluster.
+
+## Observability table
+
+A grant is `Unobservable` when its verb or resource can be exercised without leaving an event credited to the subject. It is reported, with the reason, but never proposed for removal. This is a data table so later phases can extend it.
+
+| Match | Why |
+|---|---|
+| verbs `bind`, `escalate`, `use`, `approve`, `sign`, `attest`, `request-serviceaccounts-token-audience`, `impersonate-on:*` | Checked inside another request, never logged as a request verb |
+| resources `nodes/metrics`, `nodes/stats`, `nodes/log`, `nodes/spec`, `nodes/checkpoint`, `nodes/pods`, `nodes/configz`, `nodes/healthz` | The kubelet checks them with a SubjectAccessReview that has no body at Metadata level. `nodes/proxy` is partly observable (through the API server) and is treated as Unobservable when not seen |
+| a `resourceNames` rule when the collector ran without an RBAC snapshot | Object names were not recorded |
+
+## Object names
+
+Most rules have no `resourceNames`, and keying every object name would explode cardinality on churny resources such as pods. Stock kind still has 16 of 92 roles with `resourceNames`, so dropping names is not an option either. The collector loads the RBAC snapshot at start and refreshes it every 5 minutes. It keeps `objectRef.name` in the key only for `(apiGroup, resource)` pairs named in some `resourceNames` rule. Without API access it keeps no names, and `resourceNames` grants report `Unobservable`.
+
+## Architecture
+
+```
+ sources (pluggable)         normalize (pure)               storage              analysis (pure)           output
+ ┌──────────────┐  event,  ┌──────────────────┐ AccessKey ┌──────────────┐ Usage  ┌──────────────────┐Finding┌──────────┐
+ │ file tail    │  cursor  │ dedupe, filter,  │ + cursor  │ Store        │ ─────▶ │ expand grants,   │ ────▶ │ JSON     │
+ │ webhook (P2) │ ───────▶ │ impersonation,   │ ────────▶ │ Flush(deltas,│        │ match rules,     │       │ Markdown │
+ │ cloud (P3)   │          │ implied checks   │  batched  │ window,      │        │ classify verdict │       │ HTML (P3)│
+ └──────────────┘          └──────────────────┘           │ cursor) 1 tx │        └────────▲─────────┘       └──────────┘
+                                                          └──────────────┘                 │ Snapshot
+                                                                              kube API ────┘ (read-only)
+```
+
+Two commands share one binary:
+
+- `kuberbacguard collect` runs for the observation window. It reads a source, aggregates in memory by `AccessKey`, and every N seconds calls `Store.Flush(deltas, window, cursor)`. That one transaction adds the counts and saves the cursor. A crash loses only the unflushed batch, which the source rereads from the saved cursor, so counts are never dropped or doubled.
+- `kuberbacguard report` reads the store and a live RBAC snapshot, analyzes them, and writes the report. The analysis is a pure function of `(Snapshot, []Usage, Window, Options)`, testable with fixtures and no cluster.
+
+Interfaces:
+
+```go
+type Source interface {
+    // Run emits events in order. cursor is the position after ev. Resume starts after from.
+    Run(ctx context.Context, from Cursor, emit func(ev *auditv1.Event, cursor Cursor) error) error
+}
+type Store interface {
+    Flush(ctx context.Context, deltas []Usage, w Window, c Cursor) error // one transaction
+    Cursor(ctx context.Context, cluster, source string) (Cursor, error)
+    Usage(ctx context.Context, cluster string) ([]Usage, Window, error)
+}
+```
+
+File source: the API server rotates its log by renaming it (lumberjack). The cursor holds `{inode, offset}`. On resume, if `audit.log` has a different inode, the source finds the rotated `audit-*.log` with the saved inode, reads it to the end, then continues with `audit.log` from 0.
+
+Why this scales without a rewrite:
+
+- Volume is bounded by distinct keys, not event count. During review, 2,571 events on an idle kind cluster became 385 keys.
+- New log backends add one `Source`. New verb quirks add a table row.
+- SQLite first, with a schema that ports directly to Postgres for multi-cluster.
+
+## Rule matching
+
+The API server's matcher, `RuleAllows` and its helpers in `k8s.io/kubernetes/pkg/apis/rbac/v1/evaluation_helpers.go`, is not importable as a library. We copy those ~60 lines with Apache-2.0 attribution and the source version, and test them against upstream's cases.
+
+A subject's grants come from bindings that name it directly, by any of its observed groups (`system:authenticated`, `system:serviceaccounts`, `system:serviceaccounts:<ns>` included), or both. A RoleBinding to a ClusterRole scopes the rules to the binding's namespace.
+
+The `reason` annotation names only the first binding the authorizer matched, so it is not used for attribution.
+
+## Aggregated ClusterRoles
+
+The aggregation controller copies child ClusterRoles' rules into the parent (`view`, `edit`, `admin`), and the children are usually unbound. The report never proposes removing a child role for having no bindings. Each parent rule is traced to the child whose rule it equals (`aggregatedFrom`), and any suggestion for that rule names the child, because the controller overwrites edits to the parent.
+
+## Report
+
+Per subject, per binding, per role, per rule:
+
+- verdict and matched request count
+- for a partially used rule, the narrower rule that still allows every observed request (unused verbs and resources dropped, wildcards replaced with what was seen)
+- bindings whose grants are all `Unused`, listed first because they are the cheapest removals
+- a header with the window, event counts, denied events and sources, and a confidence note: a permission used less often than the window (monthly CronJobs, disaster recovery runbooks) shows as unused
+
+Defaults exclude control-plane subjects by list, not by the `system:` prefix, because every ServiceAccount is `system:serviceaccount:...`. Excluded: `system:kube-*`, `system:node:*`, `system:apiserver`, `system:anonymous`, `system:masters` members, and ServiceAccounts in `kube-system`. A flag includes them.
+
+## Phase 1: foundation (this build)
+
+| PR | Change | Depends on | Files |
+|---|---|---|---|
+| 1 | Scaffold: Go module, Makefile, CI, kind cluster with audit policy | none | `go.mod`, `Makefile`, `.github/`, `hack/kind/` (done) |
+| 2 | Domain types, vendored rule matcher, grant expansion, aggregation tracing, pure, with table tests | 1 | `internal/rbac/` |
+| 3 | Audit normalization (all six rules), SQLite store, rotation-safe file source, `collect` | 2 | `internal/audit/`, `internal/store/`, `internal/source/`, `cmd/` |
+| 4 | Snapshot loader, analysis with the observability table, JSON and Markdown report, `report` | 2, 3 | `internal/analyze/`, `internal/report/`, `cmd/` |
+| 5 | End-to-end script on kind | 3, 4 | `hack/e2e.sh` |
+
+Verification:
+
+- [ ] PR 2: table tests cover wildcards, subresources, resourceNames, nonResourceURLs with `*`, group subjects, RoleBinding to a ClusterRole, and aggregated parent rules traced to children.
+- [ ] PR 3: fixture tests for each normalization rule (double-stage watch counted once, denied dropped, impersonation split, exec implies create, query stripped, SA parsing). Rotation test: write, checkpoint, rename the file, keep writing, resume. Counts equal a single uninterrupted run.
+- [ ] PR 4: golden-file test of the JSON report from a fixture snapshot and usage.
+- [ ] PR 5, live on kind. SA `demo/excess` is granted `get,list,watch,create,delete` on `pods`, `get` on `secrets`, and `get,create` on `pods/exec`. As that SA the script runs `kubectl get pods`, `kubectl get pod <p>`, `kubectl get pods -w` (briefly) and `kubectl exec <p> -- true`. Pass when the report marks `get,list,watch pods` and `get,create pods/exec` Used, `create,delete pods` and `get secrets` Unused, and suggests `get,list,watch` on `pods`.
+
+## Later phases
+
+- Phase 2: webhook source and in-cluster deployment (Deployment, Service, TLS, API server webhook config), Helm chart, Prometheus metrics. Optional audit policy rule at `level: Request` for `subjectaccessreviews` only, which makes kubelet checks (`nodes/*`) observable.
+- Phase 3: EKS CloudWatch, AKS `kube-audit` and GKE sources. HTML report.
+- Phase 4: dangerous-permission catalogue as a data table (`secrets get/list/watch`, `pods/exec`, `pods/attach`, `nodes/proxy`, `escalate`, `bind`, `impersonate`, `serviceaccounts/token create`, `*` on `*`, workload create in `kube-system`, webhook configuration write, CSR approve). Each finding gets a risk score. Risky and unused is the first thing to remove.
+- Phase 5: generate least-privilege Role YAML and a diff against the current role. Multi-cluster store in Postgres.
+
+## Out of scope for phase 1
+
+Denied requests (missing permissions), Pod Security, network policy, cloud IAM mapping (IRSA, Workload Identity), and any write to the cluster.
+
+## Review record
+
+Interrogated by three adversaries (Claude Fable 5.2, Claude Opus 5.5, Gemini 4 Neon) on kind v1.37. Verified findings folded in above: exec implied `create`, impersonation attribution, kubelet SubjectAccessReview checks, `resourceNames` and object names, missing unobservable verbs, query strings on non-resource URLs, double-stage counting, log rotation, `RuleAllows` not importable, the `system:` prefix excluding every ServiceAccount, aggregated child roles, AKS `kube-audit-admin` dropping reads, and the original e2e never issuing `get`. Rejected: treating `decision=allow` with a `403` as unused, because the authorizer did need the grant.

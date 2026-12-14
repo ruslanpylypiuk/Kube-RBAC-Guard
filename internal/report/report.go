@@ -1,0 +1,281 @@
+// Package report renders an analysis as stable JSON or as Markdown.
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+type Report struct {
+	Cluster     string      `json:"cluster"`
+	GeneratedAt time.Time   `json:"generatedAt"`
+	Window      rbac.Window `json:"window"`
+	Confidence  []string    `json:"confidence"`
+	Summary     Summary     `json:"summary"`
+	// RemovableBindings come first: they are the cheapest removals.
+	RemovableBindings []analyze.Removal `json:"removableBindings"`
+	Subjects          []SubjectReport   `json:"subjects"`
+	ExcludedSubjects  int               `json:"excludedSubjects"`
+}
+
+// Summary counts grants (one rule through one binding for one subject) by verdict.
+type Summary struct {
+	Grants       int `json:"grants"`
+	Used         int `json:"used"`
+	Unused       int `json:"unused"`
+	Unobservable int `json:"unobservable"`
+	Redundant    int `json:"redundant"`
+}
+
+type SubjectReport struct {
+	Subject  rbac.Subject    `json:"subject"`
+	Bindings []BindingReport `json:"bindings"`
+}
+
+type BindingReport struct {
+	Binding rbac.ObjectRef `json:"binding"`
+	Role    rbac.ObjectRef `json:"role"`
+	Rules   []RuleReport   `json:"rules"`
+}
+
+type RuleReport struct {
+	RuleIndex      int               `json:"ruleIndex"`
+	Rule           rbacv1.PolicyRule `json:"rule"`
+	AggregatedFrom []rbac.RuleRef    `json:"aggregatedFrom,omitempty"`
+	Verdict        rbac.Verdict      `json:"verdict"`
+	MatchedCount   int64             `json:"matchedCount"`
+	ObservedVerbs  []string          `json:"observedVerbs,omitempty"`
+	Permissions    []rbac.Permission `json:"permissions"`
+	Reason         string            `json:"reason,omitempty"`
+	CoveredBy      []rbac.GrantRef   `json:"coveredBy,omitempty"`
+	Note           string            `json:"note,omitempty"`
+	Suggestion     *rbac.Suggestion  `json:"suggestion,omitempty"`
+}
+
+// Build arranges findings per subject, per binding, per role, per rule.
+func Build(res analyze.Result, generatedAt time.Time) Report {
+	r := Report{
+		Cluster:           res.Window.Cluster,
+		GeneratedAt:       generatedAt.UTC(),
+		Window:            res.Window,
+		Confidence:        confidence(res.Window),
+		RemovableBindings: res.Removals,
+		ExcludedSubjects:  res.Excluded,
+	}
+	if r.RemovableBindings == nil {
+		r.RemovableBindings = []analyze.Removal{}
+	}
+	findings := slices.Clone(res.Findings)
+	slices.SortFunc(findings, func(a, b rbac.Finding) int { return rbac.CompareGrants(a.Grant, b.Grant) })
+	for _, f := range findings {
+		g := f.Grant
+		if n := len(r.Subjects); n == 0 || r.Subjects[n-1].Subject != g.Subject {
+			r.Subjects = append(r.Subjects, SubjectReport{Subject: g.Subject})
+		}
+		sr := &r.Subjects[len(r.Subjects)-1]
+		if n := len(sr.Bindings); n == 0 || sr.Bindings[n-1].Binding != g.Binding || sr.Bindings[n-1].Role != g.Role {
+			sr.Bindings = append(sr.Bindings, BindingReport{Binding: g.Binding, Role: g.Role})
+		}
+		br := &sr.Bindings[len(sr.Bindings)-1]
+		br.Rules = append(br.Rules, RuleReport{
+			RuleIndex: g.RuleIndex, Rule: g.Rule, AggregatedFrom: g.AggregatedFrom, Verdict: f.Verdict,
+			MatchedCount: f.MatchedCount, ObservedVerbs: f.ObservedVerbs, Permissions: f.Permissions, Reason: f.Reason,
+			CoveredBy: f.CoveredBy, Note: f.Note, Suggestion: f.Suggestion,
+		})
+		r.Summary.Grants++
+		switch f.Verdict {
+		case rbac.Used:
+			r.Summary.Used++
+		case rbac.Unused:
+			r.Summary.Unused++
+		case rbac.Unobservable:
+			r.Summary.Unobservable++
+		case rbac.Redundant:
+			r.Summary.Redundant++
+		}
+	}
+	if r.Subjects == nil {
+		r.Subjects = []SubjectReport{}
+	}
+	return r
+}
+
+func confidence(w rbac.Window) []string {
+	out := []string{
+		fmt.Sprintf("Usage was observed from %s to %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
+			stamp(w.Start), stamp(w.End), w.End.Sub(w.Start).Round(time.Minute)),
+		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
+		"Unobservable grants can be exercised without an audit event credited to the subject. They are never proposed for removal.",
+	}
+	if len(w.NamedResources) == 0 {
+		out = append(out, "Object names were not recorded, so every grant with resourceNames is Unobservable.")
+	}
+	if len(w.Gaps) > 0 {
+		out = append(out, fmt.Sprintf("The collector could not read %d part(s) of the log; activity in those gaps is missing and may show as Unused: %s",
+			len(w.Gaps), strings.Join(w.Gaps, "; ")))
+	}
+	if w.EventsMalformed > 0 {
+		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))
+	}
+	return out
+}
+
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return "(no events)"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func WriteJSON(w io.Writer, r Report) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(r)
+}
+
+// FormatRule renders a rule as "verbs on resources", for example
+// "get,list on pods, deployments.apps [names: a]".
+func FormatRule(rule rbacv1.PolicyRule) string {
+	var targets []string
+	for _, u := range rule.NonResourceURLs {
+		targets = append(targets, u)
+	}
+	for _, g := range rule.APIGroups {
+		for _, res := range rule.Resources {
+			targets = append(targets, qualify(g, res))
+		}
+	}
+	s := strings.Join(rule.Verbs, ",") + " on " + strings.Join(targets, ", ")
+	if len(rule.ResourceNames) > 0 {
+		s += " [names: " + strings.Join(rule.ResourceNames, ",") + "]"
+	}
+	return s
+}
+
+func qualify(group, resource string) string {
+	if group == "" {
+		return resource
+	}
+	if group == "*" {
+		return resource + ".*"
+	}
+	return resource + "." + group
+}
+
+func formatPermission(p rbac.Permission) string {
+	if p.NonResourceURL != "" {
+		return p.Verb + " " + p.NonResourceURL
+	}
+	return p.Verb + " " + qualify(p.APIGroup, p.Resource)
+}
+
+func formatSuggestion(s *rbac.Suggestion) string {
+	if s == nil {
+		return ""
+	}
+	var targets []string
+	for _, t := range s.Targets {
+		targets = append(targets, t.String())
+	}
+	where := strings.Join(targets, "; ")
+	switch s.Action {
+	case rbac.RemoveRule:
+		return "Remove " + where
+	case rbac.NarrowRule:
+		var rules []string
+		for _, r := range s.Rules {
+			rules = append(rules, "`"+FormatRule(r)+"`")
+		}
+		return "Replace " + where + " with " + strings.Join(rules, " + ")
+	}
+	return ""
+}
+
+func cell(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "|", `\|`), "\n", " ") }
+
+func WriteMarkdown(w io.Writer, r Report) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# KubeRBACGuard report: %s\n\n", r.Cluster)
+	fmt.Fprintf(&b, "Generated %s.\n\n", stamp(r.GeneratedAt))
+	b.WriteString("| Window | Events seen | Counted | Denied | Sources |\n|---|---|---|---|---|\n")
+	fmt.Fprintf(&b, "| %s to %s | %d | %d | %d | %s |\n\n", stamp(r.Window.Start), stamp(r.Window.End),
+		r.Window.EventsSeen, r.Window.EventsCounted, r.Window.EventsDenied, cell(strings.Join(r.Window.Sources, ", ")))
+	b.WriteString("## Confidence\n\n")
+	for _, c := range r.Confidence {
+		fmt.Fprintf(&b, "- %s\n", c)
+	}
+	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant. %d control-plane subjects hidden.\n\n",
+		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, r.ExcludedSubjects)
+
+	b.WriteString("## Removable bindings\n\n")
+	if len(r.RemovableBindings) == 0 {
+		b.WriteString("None: every binding was used or is unobservable.\n\n")
+	} else {
+		b.WriteString("Every grant below was unused in the window.\n\n| Binding | Role | Action |\n|---|---|---|\n")
+		for _, rm := range r.RemovableBindings {
+			var subjects []string
+			for _, s := range rm.Subjects {
+				subjects = append(subjects, s.String())
+			}
+			action := "Remove subjects " + strings.Join(subjects, ", ")
+			if rm.WholeBinding {
+				action = "Delete the binding (subjects: " + strings.Join(subjects, ", ") + ")"
+			}
+			if rm.Note != "" {
+				action += ". " + rm.Note
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(rm.Binding.String()), cell(rm.Role.String()), cell(action))
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## Grants by subject\n\n")
+	for _, s := range r.Subjects {
+		fmt.Fprintf(&b, "### %s\n\n", s.Subject)
+		for _, br := range s.Bindings {
+			fmt.Fprintf(&b, "#### %s → %s\n\n", br.Binding, br.Role)
+			b.WriteString("| # | Rule | Verdict | Requests | Observed verbs | Suggestion |\n|---|---|---|---|---|---|\n")
+			var details []string
+			for _, rr := range br.Rules {
+				fmt.Fprintf(&b, "| %d | `%s` | %s | %d | %s | %s |\n", rr.RuleIndex, cell(FormatRule(rr.Rule)), rr.Verdict,
+					rr.MatchedCount, cell(strings.Join(rr.ObservedVerbs, ", ")), cell(formatSuggestion(rr.Suggestion)))
+				var unused []string
+				for _, p := range rr.Permissions {
+					if p.Verdict == rbac.Unused {
+						unused = append(unused, formatPermission(p))
+					}
+				}
+				if rr.Verdict == rbac.Used && len(unused) > 0 {
+					details = append(details, fmt.Sprintf("Rule %d unused permissions: %s.", rr.RuleIndex, strings.Join(unused, ", ")))
+				}
+				if rr.Reason != "" {
+					details = append(details, fmt.Sprintf("Rule %d is unobservable: %s.", rr.RuleIndex, rr.Reason))
+				}
+				if rr.Note != "" {
+					details = append(details, fmt.Sprintf("Rule %d: %s.", rr.RuleIndex, rr.Note))
+				}
+				if rr.Suggestion != nil && rr.Suggestion.Note != "" {
+					details = append(details, fmt.Sprintf("Rule %d: %s.", rr.RuleIndex, rr.Suggestion.Note))
+				}
+			}
+			b.WriteString("\n")
+			for _, d := range details {
+				fmt.Fprintf(&b, "- %s\n", d)
+			}
+			if len(details) > 0 {
+				b.WriteString("\n")
+			}
+		}
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}

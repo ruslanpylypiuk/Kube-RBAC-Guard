@@ -1,0 +1,6 @@
+*.db
+*.db-*
+.k3s-audit/
+.kind-audit/
+/report*
+bin/
