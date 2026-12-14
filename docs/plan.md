@@ -197,39 +197,30 @@ Out of scope for phase 2: high availability for webhook mode (needs `store.Postg
 
 Goal: an operator opens a page and sees every Role and ClusterRole in the cluster, which of its permissions were used in the window and which were not, and drills from the cluster down to a single binding and rule. Read-only. Sign-in with the common schemes. Collection is never affected by the UI.
 
-### Data shape: the role view
+### Interaction: calm map, detail on focus
 
-The report is subject-centric. The UI is role-centric, and it also shows roles nobody is bound to, which the report never lists. A pure function builds it:
+Chosen after three prototype rounds (tables and lists, then a node-link graph and a zoomable treemap, all rejected by the operator as tables or as overloaded). The default screen is a dark map: namespaces as soft regions, one ring per workload with the Kubernetes resource icon inside (Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod), the ring's arc the share of its granted permissions never used. ServiceAccounts with no running pod, users and groups are smaller secondary nodes. No edges, roles or permissions are drawn until the operator hovers a node: then everything else dims and that node's chain appears beside it, workload, ServiceAccount, binding, role, and one row per rule with a chip per verb (used with its request count, never used, unobservable). Click pins it and opens a panel with the chain in text, a resources by verbs grid per rule, and the narrowed rule as copyable YAML. Icons: the Kubernetes community icon set (Apache-2.0).
+
+### Data shape: `GET /api/v1/view`
+
+Each node is one subject, so the existing subject-centric report already holds every chain with per-subject verdicts, and no role-level rollup is needed.
 
 ```
-view.Build(snap rbac.Snapshot, usage []rbac.Usage, res analyze.Result) View
-
-View        cluster, window, confidence[], summary, roles[]
-RoleView    ref{kind,namespace?,name}, aggregated bool, aggregatedInto[] ObjectRef
-            state       Bound | Unbound | AggregatedChild
-            counts      {used, unused, unobservable}      // role level, see rollup
-            rules[]     RuleView
-            bindings[]  BindingView
-BindingView binding ObjectRef, scope (namespace or cluster), subjects[] {subject, system bool, observed bool}
-            counts, removable bool (from analyze.Removals), rules[] per-binding verdicts
-RuleView    index, rule, verdict, permissions[] PermissionView, suggestion? (target role when aggregated)
-PermissionView verb, apiGroup, resource | nonResourceURL, verdict, count, usedBy[] Subject (the requesting users, from usage)
+View        report     report.Report, built with IncludeSystem: true; each subjects[] entry gains
+                       system bool (the default exclusion list matched it), so the "hide system" toggle
+                       is a per-node filter and never changes a verdict
+            workloads  [] {namespace, kind, name, serviceAccount, pods []string}
+                       pods resolved to their top owner: Pod -> ReplicaSet -> Deployment, Pod -> Job -> CronJob,
+                       DaemonSet, StatefulSet; a pod without an owner is its own workload
+            generatedAt
 ```
 
-Rollup, one table in `internal/view`:
-
-- Per binding and subject the verdict is the analyzer's. `Redundant` counts as `Used` at role level: the permission is needed, another rule also grants it.
-- A role's permission is `Used` if used through any of its bindings, `Unobservable` if the observability table says so, else `Unused`. Per-binding verdicts stay under the role, so a ClusterRole bound in ten namespaces and used in one shows the nine unused bindings as removable.
-- An aggregated child (`aggregate-to-*`, usually unbound) takes the usage of the parent rules traced to it (`aggregatedFrom`), state `AggregatedChild`.
-- A role with no bindings is `Unbound`, a display state, never a removal verdict.
-- A binding whose subjects are groups with no observed member shows `observed: false`, not Unused.
-
-Control-plane subjects: the server computes the view twice, with and without the exclusion list (`analyze.Options.IncludeSystem`), and `GET /api/v1/view?system=1` picks one. A role used only by `kube-system` must not look used by default, and client-side hiding cannot undo a server-side rollup.
+The client joins workloads to report subjects by `system:serviceaccount:<namespace>:<serviceAccount>`. A ServiceAccount used by several workloads shows its chain on each. The server reads pods, ReplicaSets and Jobs with `list` (added to the chart's read-only ClusterRole; still no write verbs).
 
 ### Server: `kuberbacguard serve`
 
 - New subcommand. `store.OpenReadOnly` (no schema or migrations, `query_only`, `Usage` read in one transaction so a read never tears across a flush). Until the database exists, or while it has no events, the API returns an empty state and the page says "waiting for the collector"; `serve` never crash-loops on a missing file.
-- RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). The two views are computed once per refresh behind one in-flight computation and cached as gzipped JSON bytes; requests serve the bytes.
+- RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). The view is computed once per refresh behind one in-flight computation and cached as gzipped JSON bytes; requests serve the bytes.
 - Routes on `--listen`: `GET /` (embedded UI), `GET /api/v1/view`, `/auth/*`. `GET /healthz` on a separate `--health-listen` address, so kubelet probes work when the UI listens on loopback.
 - Front end embedded with `go:embed`, vanilla ES modules and CSS, no build step and no CDN (air-gapped clusters, strict CSP).
 - Chart: a second container in the collector's pod, `ui.enabled: false` by default. It shares the PVC and ServiceAccount (read-only RBAC is enough). It has a liveness probe and no readiness probe, discovers the OIDC issuer lazily, and has its own `ui.resources` and `GOMEMLIMIT`, so an unready or OOM-killed UI never takes the pod out of the webhook Service. It runs as non-root even in file mode: the pod sets `fsGroup`, and the collector creates the database group-writable (umask `0007`), so the UI can write the `-shm` file. A `ui` Service and `networkPolicy.uiFrom` admit the Ingress controller.
@@ -251,7 +242,7 @@ Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the re
 
 ### Review record (2b)
 
-Interrogated by Claude Fable 5.2, Claude Opus 5.5 and Gemini 4 Neon at medium effort. Folded in: per-binding verdicts under each role, `usedBy` needs usage not only the analysis result, system-subject filtering computed server-side, aggregated children attributed through `aggregatedFrom`, `nonResourceURL` in permissions, read-only store open (the existing `Open` migrates), empty-database state, readiness of the UI container gating the webhook Service, non-root UI with a root collector sharing `-shm`, healthz off loopback, OIDC fail-closed, cookie size, `email_verified`, configured redirect URI, sealed `state`/PKCE cookie, DNS rebinding in `none`, bcrypt cost per request, proxy header names and trusted sources, CSP directives, `uiFrom` in the NetworkPolicy. Rejected: cutting `basic` (all three proposed it; kept because the operator asked for basic auth, with the cost and lockout problems fixed by caching and a bcrypt concurrency cap instead of per-IP limits) and cutting `proxy` (kept, trusting loopback by default). Kubernetes token sign-in deferred.
+Interrogated by Claude Fable 5.2, Claude Opus 5.5 and Gemini 4 Neon at medium effort. Folded in: system-subject filtering must not change verdicts (now a per-subject flag on a subject-centric view, which also removed the role rollup the reviewers found underspecified: per-binding verdicts, aggregated children, `usedBy`), read-only store open (the existing `Open` migrates), empty-database state, readiness of the UI container gating the webhook Service, non-root UI with a root collector sharing `-shm`, healthz off loopback, OIDC fail-closed, cookie size, `email_verified`, configured redirect URI, sealed `state`/PKCE cookie, DNS rebinding in `none`, bcrypt cost per request, proxy header names and trusted sources, CSP directives, `uiFrom` in the NetworkPolicy. Rejected: cutting `basic` (all three proposed it; kept because the operator asked for basic auth, with the cost and lockout problems fixed by caching and a bcrypt concurrency cap instead of per-IP limits) and cutting `proxy` (kept, trusting loopback by default). Kubernetes token sign-in deferred.
 
 ## Later phases
 
