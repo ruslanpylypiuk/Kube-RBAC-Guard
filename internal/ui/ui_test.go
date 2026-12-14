@@ -161,8 +161,10 @@ func TestViewGzip(t *testing.T) {
 	// The contract's field names.
 	var raw map[string]json.RawMessage
 	json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw)
-	if len(raw) != 3 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil {
-		t.Errorf("view fields %v", raw)
+	if len(raw) != 5 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
+		string(raw["idlePresets"]) != `[{"name":"1h","seconds":3600},{"name":"6h","seconds":21600},{"name":"24h","seconds":86400},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
+		string(raw["exceptionDurations"]) != `[{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000},{"name":"never","seconds":0}]` {
+		t.Errorf("view fields %s", get(h, "/api/v1/view").Body)
 	}
 }
 

@@ -236,7 +236,8 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			Permissions:   permissions(st),
 			Reason:        st.reason,
 			CoveredBy:     coveredBy[gi],
-			Note:          notes[gi],
+			Note:          notes[gi].text,
+			StaysInRole:   notes[gi].staysInRole,
 			Suggestion:    suggestions[gi],
 			System:        system,
 		}
@@ -351,11 +352,18 @@ func compareGrantRefs(a, b rbac.GrantRef) int {
 	return cmp.Or(rbac.CompareRefs(a.Binding, b.Binding), rbac.CompareRefs(a.Role, b.Role), cmp.Compare(a.RuleIndex, b.RuleIndex))
 }
 
+// ruleNote explains a grant's rule; staysInRole marks an unused rule that
+// other bindings of its role still use or except.
+type ruleNote struct {
+	text        string
+	staysInRole bool
+}
+
 // suggest computes role edits per rule location. Grants whose rules are the
 // same physical rule (directly, or through aggregation) share one location,
 // and an edit is derived from the usage of every grant at that location, so
 // it cannot break another binding of the same role.
-func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]string) {
+func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]ruleNote) {
 	parent := map[rbac.RuleRef]rbac.RuleRef{}
 	var find func(r rbac.RuleRef) rbac.RuleRef
 	find = func(r rbac.RuleRef) rbac.RuleRef {
@@ -390,7 +398,7 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 	}
 
 	suggestions := map[int]*rbac.Suggestion{}
-	notes := map[int]string{}
+	notes := map[int]ruleNote{}
 	for _, gis := range members {
 		var targets []rbac.RuleRef
 		var parents []string
@@ -448,6 +456,7 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 				suggestions[gi] = sug
 			}
 			var parts []string
+			stays := states[gi].verdict == rbac.Unused && (anyOtherUse || anyExcepted)
 			switch {
 			case states[gi].verdict == rbac.Unused && anyOtherUse:
 				parts = append(parts, "this rule is used through other bindings of the same role, so it stays in the role; remove this subject from the binding instead")
@@ -459,7 +468,7 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 			if sug == nil && note != "" {
 				parts = append(parts, note)
 			}
-			notes[gi] = strings.Join(parts, ". ")
+			notes[gi] = ruleNote{text: strings.Join(parts, ". "), staysInRole: stays}
 		}
 	}
 	return suggestions, notes

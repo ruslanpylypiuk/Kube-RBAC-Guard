@@ -22,6 +22,7 @@ export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, e
    still is one: it can be removed, or pointed at a narrower role. */
 export const roleManaged = b => !!(b.managed && b.managed.role);
 export const managedBinding = b => !!(b.managed && b.managed.role && b.managed.binding);
+export const MANAGED_TIP = 'Managed by Kubernetes: the API server restores roles annotated rbac.authorization.kubernetes.io/autoupdate=true on restart, so edits to them are reverted.';
 
 /* The class of a permission's mark: used, unused (a removal candidate), managed (unused, but Kubernetes restores it),
    excepted (unused, kept on purpose by an exception) or unobs. */
@@ -39,7 +40,7 @@ export function countPerms(subject) {
 }
 
 // A rule that other subjects still use through the same role stays in the role, whatever this subject did with it.
-export const staysInRole = rule => /stays in the role/.test(rule.note || '');
+export const staysInRole = rule => !!rule.staysInRole;
 
 function countActions(subject) {
   const a = { remove: 0, narrow: 0 };
@@ -128,8 +129,10 @@ export function buildModel(view, idle) {
     }
   }
   idle = report.window && report.window.observedFrom ? idle : '';
+  const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000 }));
   return {
     report, nodes, byId, shares, removable, systemIdentities: nodes.filter(n => n.system).length,
+    idlePresets: seconds(view.idlePresets), exceptionDurations: seconds(view.exceptionDurations),
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
     idle, unusedLabel: idle ? `not used in ${idle}` : 'never used', within: idle ? ` in the last ${idle}` : '',
   };

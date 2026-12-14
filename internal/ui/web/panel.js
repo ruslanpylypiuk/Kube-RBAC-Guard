@@ -1,8 +1,8 @@
 /* The pinned panel: the chain in text, a resources by verbs grid per rule, the narrowed rule as YAML, and the
    exceptions that keep never-used permissions, with the actions that add and remove them. */
 import {
-  CLUSTER, bindingsOf, bindingKey, roleKey, subjectKey, staysInRole, verbOrder, observedWindow, verdictClass, roleManaged, managedBinding,
-  exceptedTip, untilText, scopeText,
+  CLUSTER, MANAGED_TIP, bindingsOf, bindingKey, roleKey, subjectKey, staysInRole, verbOrder, observedWindow, verdictClass, roleManaged,
+  managedBinding, exceptedTip, untilText, scopeText,
 } from './model.js';
 import { esc, plural, fmt, span, iconHtml, markHtml } from './util.js';
 
@@ -32,8 +32,6 @@ function narrowedRole(b) {
 const yamlBlock = yaml => `<pre class="yaml">${esc(yaml).replace(/^(\s*#.*)$/gm, '<span class="cm">$1</span>').replace(/^(\s*(?:- )?)(\w+):/gm, '$1<span class="key">$2</span>:')}</pre>`;
 
 /* ---------- pieces ---------- */
-const MANAGED_TIP = 'Unused, but in roles Kubernetes manages: the API server restores them on restart, so edits are reverted.';
-
 function summary(node, within) {
   const t = node.stats, a = node.actions;
   const stays = (n, what) => `${plural(n, 'unused permission')} ${n === 1 ? 'is' : 'are'} ${what} and ${n === 1 ? 'stays' : 'stay'}.`;
@@ -149,7 +147,8 @@ function exceptionsSection(node, model) {
 }
 
 /* ---------- except: what a clicked action covers, and the form that asks for how long ---------- */
-const DURATIONS = [['7d', '1 week'], ['30d', '1 month'], ['never', 'Never warn']];
+// labels for the server's exception durations
+const DURATION_LABELS = { '7d': '1 week', '30d': '1 month', never: 'Never warn' };
 
 /* The request body (without duration and reason) for an except action in the panel of node, and how to name it. */
 export function exceptTarget(button, node) {
@@ -165,12 +164,12 @@ export function exceptTarget(button, node) {
   return { body: { ...body, scope }, title: `Except ${scopeText(scope).replace(/, rule \d+$/, '')}`, detail: `rule ${r.ruleIndex} of ${b.role.name}` };
 }
 
-export function exceptForm(target, node) {
+export function exceptForm(target, node, model) {
   const who = node.type === 'workload' ? `${node.ns}/${node.sa}` : node.name;
   return `<form class="except" aria-label="${esc(target.title)}"><p class="except-head"><b>${esc(target.title)}</b> <span>${esc(target.detail)}</span></p>`
     + `<p class="note">Stops marking it as a removal candidate for ${esc(who)}, for everyone who opens this page. Nothing changes in the cluster.</p>`
     + `<input name="reason" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Reason, such as: monthly backup job" aria-label="Reason (optional)">`
-    + `<div class="except-actions">${DURATIONS.map(([v, label]) => `<button class="btn" type="submit" value="${v}">${label}</button>`).join('')}`
+    + `<div class="except-actions">${model.exceptionDurations.map(({ name }) => `<button class="btn" type="submit" value="${esc(name)}">${esc(DURATION_LABELS[name] || name)}</button>`).join('')}`
     + `<button class="btn ghost" type="button" data-cancel>Cancel</button></div><p class="error" role="alert" hidden></p></form>`;
 }
 
@@ -202,7 +201,7 @@ export function drawPanel(panel, node, model) {
       + `<p class="span">${model.idle ? `Counted as used only if used in the last ${esc(model.idle)} of ${observed}` : `Observed over ${observed}`} of audit log.</p>` + meter(t)
       + `<div class="counts"><span>${markHtml('used')}<b>${t.used}</b> used</span><span>${markHtml('unused')}<b>${t.unused}</b> ${esc(model.unusedLabel)}</span>`
       + (t.excepted ? `<span title="Never used, kept on purpose by an exception">${markHtml('excepted')}<b>${t.excepted}</b> excepted</span>` : '')
-      + (t.managed ? `<span title="${MANAGED_TIP}">${markHtml('managed')}<b>${t.managed}</b> managed by Kubernetes</span>` : '')
+      + (t.managed ? `<span title="${esc(MANAGED_TIP)}">${markHtml('managed')}<b>${t.managed}</b> managed by Kubernetes</span>` : '')
       + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable</span>` : '') + `</div>`;
   } else {
     h += `<p class="lede empty">No RBAC binding in this report names this identity, so there is nothing to trim.</p>`;

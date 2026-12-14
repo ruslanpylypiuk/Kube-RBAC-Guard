@@ -1,7 +1,7 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
 import { $, esc, clamp, span, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, changeException } from './data.js';
-import { CLUSTER, buildModel, isEmpty, observedWindow } from './model.js';
+import { CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
@@ -13,8 +13,6 @@ const SHORT_WINDOW_MS = 7 * 24 * 3600e3;
 const POLL_MS = 60000, POLL_WAITING_MS = 10000;
 const svg = $('#svg'), mapEl = $('#map'), chainEl = $('#chain'), panel = $('#panel');
 const search = $('#q'), results = $('#results'), idleSel = $('#idle');
-// the server's idle presets
-const IDLE = [['1h', 1], ['6h', 6], ['24h', 24], ['7d', 168], ['30d', 720]].map(([name, hours]) => ({ name, ms: hours * 3600e3 }));
 
 /* UI state, mirrored in the URL hash so every screen can be linked and screenshotted. */
 // cam: the camera the user moved to, { k: zoom relative to fit, cx, cy: the map point at the window's centre }
@@ -37,7 +35,8 @@ function readHash() {
   st.pin = o.pin || null;
   st.ns = o.ns || null;
   st.query = o.q || '';
-  st.idle = IDLE.some(p => p.name === o.idle) ? o.idle : '';
+  // checked against the server's presets once a view has them; before, a wrong one is answered 400 and dropped
+  st.idle = o.idle && (!M || M.idlePresets.some(p => p.name === o.idle)) ? o.idle : '';
   const k = +o.zoom, at = (o.at || '').split(',').map(Number);
   st.cam = k > 0 && at.length === 2 && at.every(Number.isFinite) ? { k, cx: at[0], cy: at[1] } : null;
   document.documentElement.dataset.theme = st.theme;
@@ -125,7 +124,7 @@ function redraw() {
 /* Offers only the thresholds shorter than what the collector has seen. */
 function drawIdle() {
   const w = observedWindow(M.report.window);
-  const offered = IDLE.filter(p => p.ms < new Date(w.end) - new Date(w.start));
+  const offered = M.idlePresets.filter(p => p.ms < new Date(w.end) - new Date(w.start));
   if (!offered.some(p => p.name === st.idle)) st.idle = '';
   idleSel.innerHTML = '<option value="">Whole window</option>' + offered.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
   idleSel.value = st.idle;
@@ -160,7 +159,7 @@ function drawLegend(focused) {
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
       + `<span><i class="chip unused">get</i>${M.idle ? `not used in the last ${M.idle}` : 'never used'}, removal candidate</span>`
       + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: never used, kept on purpose</span>` : '')
-      + (focused.stats.managed ? `<span title="The API server restores roles annotated rbac.authorization.kubernetes.io/autoupdate=true on restart"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
+      + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}, roles Kubernetes manages aside</span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
@@ -431,7 +430,7 @@ function openExcept(button) {
   closeExcept(false);
   const target = exceptTarget(button, node);
   const slot = button.closest(button.dataset.except === 'binding' ? '.role' : '.rule').querySelector(':scope > .slot');
-  slot.innerHTML = exceptForm(target, node);
+  slot.innerHTML = exceptForm(target, node, M);
   draft = { body: target.body, opener: button };
   button.setAttribute('aria-expanded', 'true');
   slot.querySelector('input').focus({ preventScroll: true });
@@ -462,7 +461,7 @@ panel.addEventListener('submit', async e => {
   e.preventDefault();
   if (!draft || form.classList.contains('busy')) return;
   // Enter in the reason field submits with the first choice, the shortest
-  const duration = (e.submitter && e.submitter.value) || '7d', error = form.querySelector('.error');
+  const duration = (e.submitter && e.submitter.value) || M.exceptionDurations[0].name, error = form.querySelector('.error');
   busy(form, true);
   try {
     const created = await changeException('POST', { body: { ...draft.body, duration, reason: form.elements.reason.value.trim() } });
@@ -600,6 +599,12 @@ async function refresh() {
     // an open except form is not swept away by a newer view
     if (!raw || (!document.hidden && !panel.querySelector('form.except'))) await load();
   } catch (err) {
+    // a threshold from an old link that the server does not offer
+    if (err.status === 400 && st.idle && !raw) {
+      st.idle = '';
+      writeHash();
+      return refresh();
+    }
     if (err.signIn) {
       M = null;
       showStatus('failed', 'Signed out', 'Your session has ended. Sign in again to see the cluster.', { label: 'Sign in', run: () => location.reload() });

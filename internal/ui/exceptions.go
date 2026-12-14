@@ -22,8 +22,11 @@ import (
 // maxExceptionBody caps a POST /api/v1/exceptions body.
 const maxExceptionBody = 8 << 10
 
-// exceptionDurations are the lengths POST /api/v1/exceptions accepts; 0 is never.
-var exceptionDurations = map[string]time.Duration{"7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour, "never": 0}
+// durationList holds the durations POST /api/v1/exceptions accepts; 0 is never.
+var (
+	durationList       = []Length{{"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}, {"never", 0}}
+	exceptionDurations = lengths(durationList)
+)
 
 // Exceptions keeps the served cluster's exceptions in the collector's
 // database. Each call opens it: the file may not exist when serve starts,
@@ -135,7 +138,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 	}
 	d, ok := exceptionDurations[req.Duration]
 	if !ok {
-		jsonError(w, http.StatusBadRequest, "duration must be one of 7d, 30d, never")
+		jsonError(w, http.StatusBadRequest, "duration must be one of "+names(durationList))
 		return
 	}
 	if err := req.Target.Validate(); err != nil {

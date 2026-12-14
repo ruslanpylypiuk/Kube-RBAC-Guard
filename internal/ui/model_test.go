@@ -103,27 +103,38 @@ type modelNode struct {
 // nodes' counts.
 func modelNodes(t *testing.T, res analyze.Result) []modelNode {
 	t.Helper()
+	view := View{Report: report.Build(res, t0), GeneratedAt: t0,
+		Workloads: []kube.Workload{{Namespace: "ci", Kind: "Deployment", Name: "ci", ServiceAccount: "ci", Pods: []string{"ci-1"}}}}
+	var nodes []modelNode
+	runModel(t, view, `const m = M.buildModel(view, '');
+out(m.nodes.map(n => ({ id: n.id, stats: n.stats, actions: n.actions })));`, &nodes)
+	return nodes
+}
+
+// runModel runs js with node, with web/model.js imported as M and view as
+// the parsed JSON of view. js calls out once with its result, which is
+// decoded into result.
+func runModel(t *testing.T, view any, js string, result any) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	view := View{Report: report.Build(res, t0), GeneratedAt: t0,
-		Workloads: []kube.Workload{{Namespace: "ci", Kind: "Deployment", Name: "ci", ServiceAccount: "ci", Pods: []string{"ci-1"}}}}
 	body, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	model, err := filepath.Abs("web/model.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	src, _ := json.Marshal("file://" + filepath.ToSlash(model))
-	script := `import { buildModel } from ` + string(src) + `;
+	script := `import * as M from ` + string(src) + `;
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
-const m = buildModel(JSON.parse(input), '');
-console.log(JSON.stringify(m.nodes.map(n => ({ id: n.id, stats: n.stats, actions: n.actions }))));`
+const view = JSON.parse(input);
+const out = v => console.log(JSON.stringify(v));
+` + js
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Stdin = bytes.NewReader(body)
 	var stderr strings.Builder
@@ -132,9 +143,51 @@ console.log(JSON.stringify(m.nodes.map(n => ({ id: n.id, stats: n.stats, actions
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, stderr.String())
 	}
-	var nodes []modelNode
-	if err := json.Unmarshal(out, &nodes); err != nil {
+	if err := json.Unmarshal(out, result); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	return nodes
+}
+
+// A rule another binding of the same role still uses stays in the role: the
+// page offers no rule edit for it, and knows so from the server's flag, not
+// from the wording of the note.
+func TestModelKeepsSharedRules(t *testing.T) {
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: pod-reader}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: a, namespace: a}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: pod-reader}
+  subjects: [{kind: ServiceAccount, name: a, namespace: a}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: b, namespace: b}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: pod-reader}
+  subjects: [{kind: ServiceAccount, name: b, namespace: b}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "a", Name: "a"}
+	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1}
+	view := View{Report: report.Build(analyze.Analyze(snap, []rbac.Usage{use(a, "get", "pods", "a")}, w, analyze.Options{IncludeSystem: true}), t0)}
+	for i := range view.Report.Subjects {
+		for j := range view.Report.Subjects[i].Bindings {
+			for k := range view.Report.Subjects[i].Bindings[j].Rules {
+				view.Report.Subjects[i].Bindings[j].Rules[k].Note = ""
+			}
+		}
+	}
+	var actions map[string]struct{ Remove, Narrow int }
+	runModel(t, view, `out(Object.fromEntries(M.buildModel(view, '').nodes.map(n => [n.id, n.actions])));`, &actions)
+	// a narrows its rule to get; b's unused rule stays for a.
+	if actions["a/a"].Narrow != 1 || actions["b/b"].Narrow != 0 || actions["b/b"].Remove != 0 {
+		t.Errorf("actions %+v, want a rule to narrow for a/a only", actions)
+	}
 }

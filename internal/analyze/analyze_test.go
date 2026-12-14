@@ -78,6 +78,9 @@ func TestSharedRoleIsNeverRemovedForOneBinding(t *testing.T) {
 	if rb.Suggestion == nil || rb.Suggestion.Action != rbac.NarrowRule {
 		t.Fatalf("unused binding of a used role must not suggest RemoveRule: %+v", rb.Suggestion)
 	}
+	if !rb.StaysInRole || ra.StaysInRole {
+		t.Errorf("stays in role: ra %v, rb %v; want only the unused rb", ra.StaysInRole, rb.StaysInRole)
+	}
 	if got := rb.Suggestion.Rules[0].Verbs; len(got) != 1 || got[0] != "get" {
 		t.Fatalf("narrowed verbs %v", got)
 	}

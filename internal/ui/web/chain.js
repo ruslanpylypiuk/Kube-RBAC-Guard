@@ -1,5 +1,5 @@
 /* The access chain of the focused node: identity, binding, role, then one row per group of resources with a chip per verb. */
-import { bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding, exceptedTip } from './model.js';
+import { MANAGED_TIP, bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding, exceptedTip } from './model.js';
 import { screenOf } from './layout.js';
 import { setCamera } from './map.js';
 import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg } from './util.js';
@@ -20,9 +20,9 @@ const LIMITS = [{ role: 240, resources: 236, chips: 5 }, { role: 200, resources:
 const EDGE = 12;
 const NO_ROLES = 'No role bindings in this report';
 const BADGE = 'managed', BADGE_W = () => tw(BADGE, F_BADGE) + 12;
-const MANAGED_TIP = 'Managed by Kubernetes: the API server restores this role on restart, so edits are reverted.';
-// --panel-w in app.css
-const PANEL_W = 468;
+// the pinned panel's width: --panel-w in app.css, at most the window's
+let panelW = 0;
+const panelWidth = () => Math.min(panelW ||= parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--panel-w')) || 0, innerWidth);
 
 /* One row per set of resources that share an API group and the same verdict for every verb. A verb granted by several
    rules reads used if any used it, else never used if any left it unexcepted. */
@@ -178,7 +178,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   chainEl.classList.toggle('quiet', quiet);
   chainEl.classList.toggle('pinned', pinned);
   const p = L.pos.get(node.id);
-  const viewW = L.W - (pinned ? PANEL_W : 0), top = 70 + L.top, bottom = L.H - 50;
+  const viewW = L.W - (pinned ? panelWidth() : 0), top = 70 + L.top, bottom = L.H - 50;
   let sp = screenOf(L, p);
   const reach = sp.r + 32;
   const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;
@@ -234,7 +234,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   const stage = inner => { const g = `<g class="stage ${delay()}${rtl ? ' rtl' : ''}">${inner}</g>`; step++; return g; };
   const link = d => { links += `<path class="link ${delay()}" pathLength="1" d="${d}"/>`; };
   const cap = (text, px, pw, y, attrs = '') => `<text class="cap" ${attrs} x="${f1(rtl ? px + pw - 4 : px + 4)}" y="${f1(y)}"${rtl ? ' text-anchor="end"' : ''}>${esc(text)}</text>`;
-  const pill = (cls, px, py, pw, kind, name, attrs = '', badge = false) => `<g class="pill ${cls}" ${attrs}>${badge ? `<title>${MANAGED_TIP}</title>` : ''}<rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
+  const pill = (cls, px, py, pw, kind, name, attrs = '', badge = false) => `<g class="pill ${cls}" ${attrs}>${badge ? `<title>${esc(MANAGED_TIP)}</title>` : ''}<rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
     + iconSvg(kind, px + 16, py, 18) + `<text x="${f1(px + PILL_ICON)}" y="${f1(py + 4)}">${esc(name)}</text>`
     + (badge ? `<rect class="badge" x="${f1(px + pw - 8 - BADGE_W())}" y="${f1(py - 8.5)}" width="${f1(BADGE_W())}" height="17" rx="8.5"/>`
       + `<text class="badge" x="${f1(px + pw - 8 - BADGE_W() / 2)}" y="${f1(py + 3.6)}" text-anchor="middle">${BADGE}</text>` : '') + `</g>`;

@@ -144,8 +144,8 @@ func TestExceptionKeepsASharedRule(t *testing.T) {
 	if narrowedTo(a) != "get pods" || narrowedTo(b) != "get pods" {
 		t.Errorf("narrowed to %s and %s, want get pods for both", narrowedTo(a), narrowedTo(b))
 	}
-	if !strings.Contains(b.Note, "excepted through another binding") || !strings.Contains(b.Note, "stays in the role") {
-		t.Errorf("note %q", b.Note)
+	if !strings.Contains(b.Note, "excepted through another binding") || !b.StaysInRole || a.StaysInRole {
+		t.Errorf("note %q, stays in role: a %v, b %v", b.Note, a.StaysInRole, b.StaysInRole)
 	}
 	var names []string
 	for _, rm := range res.Removals {

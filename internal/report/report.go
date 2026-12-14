@@ -76,7 +76,10 @@ type RuleReport struct {
 	Reason         string            `json:"reason,omitempty"`
 	CoveredBy      []rbac.GrantRef   `json:"coveredBy,omitempty"`
 	Note           string            `json:"note,omitempty"`
-	Suggestion     *rbac.Suggestion  `json:"suggestion,omitempty"`
+	// StaysInRole: other bindings of the role use or except this unused rule,
+	// so it stays in the role; remove the subject from the binding instead.
+	StaysInRole bool             `json:"staysInRole,omitempty"`
+	Suggestion  *rbac.Suggestion `json:"suggestion,omitempty"`
 }
 
 // Build arranges findings per subject, per binding, per role, per rule.
@@ -112,7 +115,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		br.Rules = append(br.Rules, RuleReport{
 			RuleIndex: g.RuleIndex, Rule: g.Rule, AggregatedFrom: g.AggregatedFrom, Verdict: f.Verdict,
 			MatchedCount: f.MatchedCount, ObservedVerbs: f.ObservedVerbs, Permissions: f.Permissions, Reason: f.Reason,
-			CoveredBy: f.CoveredBy, Note: f.Note, Suggestion: f.Suggestion,
+			CoveredBy: f.CoveredBy, Note: f.Note, StaysInRole: f.StaysInRole, Suggestion: f.Suggestion,
 		})
 		r.Summary.Grants++
 		switch f.Verdict {

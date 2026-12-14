@@ -308,9 +308,13 @@ type Finding struct {
 	// Reason explains an Unobservable verdict.
 	Reason string `json:"reason,omitempty"`
 	// CoveredBy names the grants that also allowed every request of a Redundant grant.
-	CoveredBy  []GrantRef  `json:"coveredBy,omitempty"`
-	Note       string      `json:"note,omitempty"`
-	Suggestion *Suggestion `json:"suggestion,omitempty"`
+	CoveredBy []GrantRef `json:"coveredBy,omitempty"`
+	Note      string     `json:"note,omitempty"`
+	// StaysInRole is set on an Unused grant whose rule other bindings of the
+	// same role use or except: the rule stays, and this subject should leave
+	// the binding instead.
+	StaysInRole bool        `json:"staysInRole,omitempty"`
+	Suggestion  *Suggestion `json:"suggestion,omitempty"`
 	// System is true when the default exclusion list matched the subject.
 	// Such findings appear only with Options.IncludeSystem.
 	System bool `json:"system,omitempty"`

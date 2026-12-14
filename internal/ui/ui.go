@@ -45,6 +45,33 @@ type View struct {
 	Report      report.Report   `json:"report"`
 	Workloads   []kube.Workload `json:"workloads"`
 	GeneratedAt time.Time       `json:"generatedAt"`
+	// IdlePresets are the thresholds ?idle= accepts, shortest first.
+	IdlePresets []Length `json:"idlePresets"`
+	// ExceptionDurations are the durations an exception may be set for,
+	// shortest first; 0 seconds never lapses.
+	ExceptionDurations []Length `json:"exceptionDurations"`
+}
+
+// Length is a named length the API accepts.
+type Length struct {
+	Name    string `json:"name"`
+	Seconds int64  `json:"seconds"`
+}
+
+func lengths(list []Length) map[string]time.Duration {
+	m := map[string]time.Duration{}
+	for _, l := range list {
+		m[l.Name] = time.Duration(l.Seconds) * time.Second
+	}
+	return m
+}
+
+func names(list []Length) string {
+	var out []string
+	for _, l := range list {
+		out = append(out, l.Name)
+	}
+	return strings.Join(out, ", ")
 }
 
 // Inputs are what every view is derived from. They are read once per
@@ -103,7 +130,7 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 // it was used within idle before the window's end. It only reads in, so
 // views for several presets can be derived from the same inputs at once.
 func (in Inputs) View(idle time.Duration) View {
-	v := View{Workloads: in.Workloads, GeneratedAt: in.At}
+	v := View{Workloads: in.Workloads, GeneratedAt: in.At, IdlePresets: idleList, ExceptionDurations: durationList}
 	if in.Window.EventsSeen == 0 {
 		v.Report = report.Build(analyze.Result{Window: rbac.Window{Cluster: in.Cluster}}, in.At)
 		return v
@@ -158,13 +185,12 @@ const (
 	csp         = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 )
 
-// idlePresets are the thresholds GET /api/v1/view?idle= accepts. The list is
+// idleList holds the thresholds GET /api/v1/view?idle= accepts. The list is
 // fixed, so the cache holds at most one view per preset.
-var idlePresets = map[string]time.Duration{
-	"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour,
-}
-
-const idleNames = "1h, 6h, 24h, 7d, 30d"
+var (
+	idleList    = []Length{{"1h", 3600}, {"6h", 6 * 3600}, {"24h", 24 * 3600}, {"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}}
+	idlePresets = lengths(idleList)
+)
 
 // Server answers with views cached as gzipped JSON, one per idle preset
 // ("" for the whole window), all derived from one read of the inputs per
@@ -341,7 +367,7 @@ func headers(mode string, readOnly bool, next http.Handler) http.Handler {
 func (s *Server) serveView(w http.ResponseWriter, r *http.Request) {
 	preset := r.URL.Query().Get("idle")
 	if _, ok := idlePresets[preset]; preset != "" && !ok {
-		jsonError(w, http.StatusBadRequest, "idle must be one of "+idleNames)
+		jsonError(w, http.StatusBadRequest, "idle must be one of "+names(idleList))
 		return
 	}
 	b, err := s.view(r.Context(), preset)

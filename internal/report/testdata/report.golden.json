@@ -926,6 +926,7 @@
                 }
               ],
               "note": "this rule is used through other bindings of the same role, so it stays in the role; remove this subject from the binding instead",
+              "staysInRole": true,
               "suggestion": {
                 "action": "NarrowRule",
                 "targets": [
