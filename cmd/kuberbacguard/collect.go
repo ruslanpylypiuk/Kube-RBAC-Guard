@@ -62,7 +62,7 @@ func runCollect(ctx context.Context, args []string) error {
 			cfg.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		}
 	}
-	src := &source.File{Path: path, Follow: *follow, StartAtEnd: *start == "end", PollInterval: *poll}
+	src := &source.File{Path: path, Follow: *follow, StartAtEnd: *start == "end", PollInterval: *poll, Logf: log.Printf}
 	cfg.SourceID = src.ID()
 	c := collect.New(cfg, st)
 	src.Gap = c.RecordGap

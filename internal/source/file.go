@@ -38,6 +38,8 @@ type File struct {
 	PollInterval time.Duration
 	// Gap is told about any part of the log that could not be read.
 	Gap func(msg string)
+	// Logf, when set, is told which file is read from which offset.
+	Logf func(format string, args ...any)
 }
 
 // Position is the file source's cursor payload.
@@ -73,6 +75,7 @@ func (f *File) Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.
 	if err != nil {
 		return err
 	}
+	f.logf("reading %s from offset %d", cur.name, cur.offset)
 	defer func() { cur.file.Close() }()
 	poll := f.PollInterval
 	if poll <= 0 {
@@ -111,6 +114,7 @@ func (f *File) Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.
 			}
 			cur.file.Close()
 			cur = next
+			f.logf("log rotated, reading %s from offset %d", cur.name, cur.offset)
 			continue
 		}
 		if !f.Follow {
@@ -139,6 +143,12 @@ func (f *File) truncated(cur *openFile) bool {
 		return true
 	}
 	return cur.head != "" && readHead(cur.file) != cur.head
+}
+
+func (f *File) logf(format string, args ...any) {
+	if f.Logf != nil {
+		f.Logf(format, args...)
+	}
 }
 
 func (f *File) gap(msg string) {
