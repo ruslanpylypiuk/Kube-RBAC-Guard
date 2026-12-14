@@ -1,6 +1,8 @@
 /* The view from GET /api/v1/view, joined into map nodes: one per workload, one per identity that no workload runs as. */
 
 export const CLUSTER = '*';
+// Workloads and identities here count as system, like the report's control-plane subjects.
+const SYSTEM_NS = 'kube-system';
 
 export const subjectKey = s => s.kind === 'ServiceAccount' ? `sa:${s.namespace}/${s.name}` : `${s.kind.toLowerCase()}:${s.name}`;
 export const bindingKey = b => `${b.kind}/${b.namespace || ''}/${b.name}`;
@@ -59,7 +61,7 @@ export function buildModel(view) {
     running.add(skey);
     add({
       type: 'workload', kind: w.kind, name: w.name, ns: w.namespace, sa: w.serviceAccount, pods: w.pods || [],
-      subject: subjectBy.get(skey) || null, skey, system: false,
+      subject: subjectBy.get(skey) || null, skey, system: w.namespace === SYSTEM_NS,
     }, `${w.namespace}/${w.name}`, `${w.namespace}/${w.kind.toLowerCase()}:${w.name}`);
   }
   for (const s of subjects) {
@@ -69,7 +71,7 @@ export function buildModel(view) {
     const isSA = kind === 'ServiceAccount';
     add({
       type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [],
-      subject: s, skey, system: !!s.system,
+      subject: s, skey, system: !!s.system || (isSA && namespace === SYSTEM_NS),
     }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
   }
 
