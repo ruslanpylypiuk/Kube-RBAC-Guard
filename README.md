@@ -1,37 +1,118 @@
-<p align="center">
-  <img src="assets/icon.svg" width="96" height="96" alt="KubeRBACGuard">
-</p>
+<div align="center">
 
-<h1 align="center">KubeRBACGuard</h1>
+<img src="assets/icon.svg" width="88" height="88" alt="KubeRBACGuard">
 
-<p align="center">
-  Find the Kubernetes RBAC permissions nobody uses, from what your cluster actually did.
-</p>
+# KubeRBACGuard
 
-<p align="center">
-  <a href="https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml"><img src="https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/go-1.27-00ADD8?logo=go&logoColor=white" alt="Go 1.27">
-  <img src="https://img.shields.io/badge/kubernetes-1.35%2B-326CE5?logo=kubernetes&logoColor=white" alt="Kubernetes 1.35+">
-</p>
+**Find the Kubernetes RBAC permissions nobody uses, from what your cluster actually did.**
+
+<pre>
+✅ Built on audit logs          ✅ Read-only, no cluster writes    ✅ Single static binary
+✅ File or webhook collection   ✅ Helm chart + Prometheus         ✅ Narrower-rule suggestions
+✅ kind, k3s, kubeadm           ✅ JSON and Markdown reports       ✅ Never guesses "Unused"
+</pre>
 
 ---
 
-Roles accumulate permissions. Nobody removes them, because nobody knows which ones are in use. KubeRBACGuard records every request the API server authorizes over an observation window, then compares that usage with every Role, ClusterRole and binding in the cluster. For each rule it tells you whether it was used, and for partly used rules it suggests the narrower rule that still allows everything observed.
+[![CI](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml/badge.svg)](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-1.35%2B-326CE5?logo=kubernetes&logoColor=white)
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> •
+  <a href="#how-it-works">How it works</a> •
+  <a href="#workflows">Workflows</a> •
+  <a href="#run-it-in-your-cluster">Run in a cluster</a> •
+  <a href="#configuration">Configuration</a> •
+  <a href="#safety-first-verdicts">Safety</a> •
+  <a href="#roadmap">Roadmap</a> •
+  <a href="docs/architecture.md">Architecture</a>
+</p>
+
+&nbsp;
+
+</div>
+
+# Least privilege, based on evidence
+
+Roles accumulate permissions. Nobody removes them, because nobody can prove which ones are unused. KubeRBACGuard records every request the API server authorizes over an observation window, compares that usage with every Role, ClusterRole and binding, and tells you rule by rule what can go.
+
+✅ **Evidence, not guesses -** Every verdict comes from requests the API server actually authorized.</br>
+✅ **Safe by design -** Permissions the audit log cannot observe are reported as such, never marked for removal.</br>
+✅ **Actionable -** Partly used rules get the narrower rule that still allows everything observed.</br>
+✅ **Cheap to run -** One counter per subject and action, not one row per event. 2,500 events become a few hundred rows.</br>
+
+&nbsp;
+
+# Quick start
+
+Install the CLI:
+
+```bash
+go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest
+```
+
+Point it at an API server audit log, use the cluster for a while, then ask what went unused:
+
+```bash
+kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod --db rbac.db
+# ...observation window: hours, days or weeks. Ctrl-C stops it; restarting resumes from its cursor.
+kuberbacguard report --cluster prod --db rbac.db --format markdown
+```
 
 ```
 ### ServiceAccount:demo/excess
 
 #### RoleBinding demo/excess → Role demo/excess
 
-| # | Rule                                  | Verdict | Requests | Observed verbs  | Suggestion                                         |
-|---|---------------------------------------|---------|----------|-----------------|----------------------------------------------------|
-| 0 | get,list,watch,create,delete on pods  | Used    | 5        | get, list, watch | Replace Role demo/excess rule 0 with get,list,watch on pods |
-| 1 | get on secrets                        | Unused  | 0        |                 | Remove Role demo/excess rule 1                     |
-| 2 | get,create on pods/exec               | Used    | 2        | create, get     |                                                    |
+| # | Rule                                 | Verdict | Requests | Observed verbs   | Suggestion                                 |
+|---|--------------------------------------|---------|----------|------------------|--------------------------------------------|
+| 0 | get,list,watch,create,delete on pods | Used    | 5        | get, list, watch | Replace rule 0 with get,list,watch on pods |
+| 1 | get on secrets                       | Unused  | 0        |                  | Remove Role demo/excess rule 1             |
+| 2 | get,create on pods/exec              | Used    | 2        | create, get      |                                            |
 ```
 
-## How it works
+&nbsp;
+
+✅ Works on any cluster where you control the API server flags</br>
+✅ Needs only read access to the audit log and `get, list, watch` on RBAC objects</br>
+✅ Survives restarts and log rotation without losing or double-counting requests</br>
+
+<details>
+  <summary>Try it on a local cluster with audit logging</summary>
+
+&nbsp;
+
+You need Go 1.27, Docker and [k3d](https://k3d.io/) or [kind](https://kind.sigs.k8s.io/).
+
+```bash
+git clone https://github.com/ruslanpylypiuk/Kube-RBAC-Guard
+cd Kube-RBAC-Guard
+
+# 1) Start k3s with audit logging (the log lands in .k3s-audit/)
+make k3s-up
+
+# 2) Build and record
+make build
+bin/kuberbacguard collect --audit-log .k3s-audit/audit.log --context k3d-krg-k3s --cluster dev --db rbac.db
+
+# 3) In another shell, use the cluster. Then stop collect and report
+bin/kuberbacguard report --context k3d-krg-k3s --cluster dev --db rbac.db
+
+# 4) Or run the whole scenario end to end
+make e2e-k3s
+```
+
+`make kind-up` and `make e2e` do the same on kind.
+
+</details>
+
+&nbsp;
+
+---
+
+# How it works
 
 ```mermaid
 flowchart LR
@@ -42,83 +123,246 @@ flowchart LR
   report --> out[Markdown / JSON]
 ```
 
-1. **Collect.** The API server's audit log, at `Metadata` level, says who did what and whether RBAC allowed it. `collect` reads it from the log file or receives it as an audit webhook, and keeps one counter per subject, verb and resource, not one row per event.
-2. **Report.** `report` reads the current RBAC objects, expands every binding into the rules it grants, and matches each recorded request against them with the API server's own rule-matching code.
+1. **Collect.** The audit log, at `Metadata` level, records who did what and whether RBAC allowed it, without request bodies or secrets. `collect` reads it from the log file or receives it as the API server's audit webhook.
+2. **Report.** `report` reads the live RBAC objects, expands every binding into the rules it grants, and matches each recorded request against them with the API server's own rule-matching code.
 
-Each rule gets one of four verdicts:
+Every rule gets one verdict:
 
 | Verdict | Meaning |
 |---|---|
 | **Used** | At least one request in the window needed it |
 | **Unused** | No request needed it. A removal candidate |
-| **Unobservable** | The audit log cannot show this permission being used, so absence proves nothing. Never suggested for removal |
+| **Unobservable** | The audit log cannot show this permission being used, so its absence proves nothing. Never suggested for removal |
 | **Redundant** | Everything it allowed was also allowed by another grant the subject holds |
 
-### Not telling you to delete what you use
+[Read the architecture](docs/architecture.md)
 
-A false "Unused" is the worst bug this tool can have, so the design treats these cases explicitly. Each one was reproduced on a real cluster during review:
+&nbsp;
 
-- `kubectl exec` logs only `get pods/exec`, but the API server also checks `create`. The implied check counts as used.
-- Impersonated requests are credited to the impersonated user, and the impersonator's `impersonate` grant is credited separately.
-- `bind`, `escalate`, `approve`, `sign`, `use` and kubelet subresources such as `nodes/metrics` never appear as audit requests, so they are reported as Unobservable.
-- Rules with `resourceNames` are matched by object name. If names were not recorded for the whole window, the rule is Unobservable.
-- Watches and exec sessions log two stages, and webhook batches are retried. Each request is counted once, keyed on more than its client-supplied `Audit-ID`.
-- A permission used less often than your window (a monthly CronJob, a disaster-recovery runbook) still shows as Unused. Pick a window that covers your slowest cycle.
+---
 
-## Quick start
+# Workflows
 
-You need Go 1.27, Docker and either [kind](https://kind.sigs.k8s.io/) or [k3d](https://k3d.io/).
+<p align="center">
+  <a href="#record-usage">Record usage</a> •
+  <a href="#generate-a-report">Report</a> •
+  <a href="#run-it-in-your-cluster">Run in a cluster</a> •
+  <a href="#test-locally">Test locally</a>
+</p>
+
+## All workflows
 
 ```bash
-make k3s-up          # local k3s cluster with audit logging, log in .k3s-audit/
-make build
-
-bin/kuberbacguard collect --audit-log .k3s-audit/audit.log --context k3d-krg-k3s --db rbac.db --cluster dev
-# ...use the cluster, then stop collect with Ctrl-C...
-bin/kuberbacguard report  --db rbac.db --cluster dev --context k3d-krg-k3s --format markdown
+# kuberbacguard [command] [flags]
+kuberbacguard  collect  --audit-log /var/log/kubernetes/audit.log         # tail a log file
+kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # receive the audit webhook
+kuberbacguard  report   --format markdown                                  # or --format json
 ```
 
-`make kind-up` gives the same setup on kind. The collector only needs read access to the audit log, plus `get, list, watch` on the four RBAC resources.
+&nbsp;
 
-## Running in a cluster
+----
 
-The Helm chart in [`charts/kuberbacguard`](charts/kuberbacguard) runs the collector in one of two modes:
+## Record usage
+
+The API server needs an audit policy that logs every request at `Metadata` level. Bodies are never recorded.
+
+```yaml
+# audit-policy.yaml
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata
+```
+
+```bash
+# 1) Enable it on the API server
+#    --audit-policy-file=/etc/kubernetes/audit-policy.yaml
+#    --audit-log-path=/var/log/kubernetes/audit.log
+
+# 2) Record for the observation window, with metrics on :9090
+kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod --db rbac.db \
+  --metrics-listen :9090
+
+# 3) Check what it has seen so far
+curl -s localhost:9090/metrics | grep kuberbacguard_events_total
+```
+
+Pick a window that covers your slowest cycle. A permission used only by a monthly CronJob shows as Unused in a one-week window.
+
+&nbsp;
+
+----
+
+## Generate a report
+
+```bash
+# Markdown for people, grouped by subject, binding and role
+kuberbacguard report --cluster prod --db rbac.db --format markdown --out report.md
+
+# JSON for pipelines
+kuberbacguard report --cluster prod --db rbac.db --format json | jq '.summary'
+
+# Offline, from an exported snapshot instead of the live API
+kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml > rbac.yaml
+kuberbacguard report --cluster prod --db rbac.db --snapshot-file rbac.yaml
+
+# Include control-plane subjects, hidden by default
+kuberbacguard report --cluster prod --db rbac.db --include-system
+```
+
+&nbsp;
+
+----
+
+## Run it in your cluster
+
+The Helm chart runs the collector in one of two modes:
 
 | Mode | Runs as | Use when |
 |---|---|---|
-| `file` | DaemonSet on control-plane nodes, reading the audit log through a read-only `hostPath` | You control the API server flags and run a single API server (k3s, kubeadm) |
-| `webhook` | Deployment behind a Service. The API server's audit webhook backend posts to it over TLS, and a batch is acknowledged only after it is committed | Several API servers, or no access to the log files |
+| `file` | DaemonSet on control-plane nodes, reading the audit log through a read-only `hostPath` | One API server whose flags you control (k3s, kubeadm) |
+| `webhook` | Deployment behind a Service. The API server's audit webhook posts to it over TLS, and each batch is acknowledged only after it is committed | Several API servers, or no access to the log files |
 
-Both expose `/metrics` and `/healthz`. Setup, TLS, NetworkPolicy and measured memory limits are in [docs/deploy.md](docs/deploy.md).
+```bash
+# 1) Build and push the image
+make image IMAGE=registry.example.com/kuberbacguard:0.2.0
+docker push registry.example.com/kuberbacguard:0.2.0
 
-## Supported clusters
+# 2) Install in file mode
+helm install kbg charts/kuberbacguard -n kuberbacguard --create-namespace \
+  --set mode=file --set cluster=prod \
+  --set image.repository=registry.example.com/kuberbacguard --set image.tag=0.2.0
+
+# 3) Read the report from inside the collector pod
+POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
+kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
+  --db /data/kuberbacguard.db --cluster prod --format markdown > report.md
+```
+
+Webhook mode needs a serving certificate and a webhook kubeconfig on each API server. [Read the deployment guide](docs/deploy.md)
+
+&nbsp;
+
+----
+
+## Test locally
+
+```bash
+make test                  # unit tests
+make chart-check           # helm lint and template assertions
+make e2e-k3s               # grant, use some, collect, assert the report
+make e2e-k3s-incluster     # the same with the chart installed, in file and webhook mode
+```
+
+&nbsp;
+
+---
+
+# Configuration
+
+The chart's main values, with their defaults:
+
+```yaml
+# file: DaemonSet tailing the audit log. webhook: Deployment receiving the audit webhook.
+mode: file
+
+# Cluster name recorded with every access. Pass the same name to `report`.
+cluster: default
+
+# How often counts and the resume cursor are committed, and how often RBAC is re-read.
+flushInterval: 10s
+snapshotRefresh: 5m
+
+file:
+  # Host directory with the audit log, mounted read-only.
+  auditLogDir: /var/log/kubernetes
+  # Without a saved cursor, start at the beginning or the end of the log.
+  start: beginning
+
+webhook:
+  # Larger batches get 413. The API server sends about 0.5 MiB per 400-event batch.
+  maxBodyBytes: 2097152
+  # Batches decoded at once. Another waits 5s, then gets 429 and is retried.
+  maxConcurrentBatches: 4
+  tls:
+    secretName: ""
+
+# An empty peer list admits nobody to that port.
+networkPolicy:
+  enabled: false
+  webhookFrom: []
+  metricsFrom: []
+
+# Measured peak under the worst allowed webhook load: 87-93 MiB.
+goMemLimit: 100MiB
+resources:
+  limits:
+    cpu: 200m
+    memory: 128Mi
+```
+
+[See all values](charts/kuberbacguard/values.yaml)
+
+&nbsp;
+
+---
+
+# Safety-first verdicts
+
+A false "Unused" would tell you to delete a permission that is in use. Each case below was reproduced on a real cluster during design review, and the tool handles it explicitly:
+
+| Case | What the audit log shows | What KubeRBACGuard does |
+|---|---|---|
+| `kubectl exec` | Only `get pods/exec`, though `create` is also checked | Counts the implied `create` as used |
+| Impersonation (`--as`) | The impersonator as the user | Credits the impersonated user, and the impersonator's `impersonate` grant separately |
+| `bind`, `escalate`, `approve`, `sign`, `use` | Never logged as request verbs | Unobservable |
+| Kubelet endpoints (`nodes/metrics`, `nodes/log`, ...) | A SubjectAccessReview with no body | Unobservable |
+| Rules with `resourceNames` | Object names | Matched by name. Unobservable if names were not recorded all window |
+| Watches, exec, webhook retries | Two stages per request, redelivered batches | Counted once, keyed on more than the client-supplied `Audit-ID` |
+
+[Read the design review](docs/plan.md#review-record)
+
+&nbsp;
+
+---
+
+# Supported clusters
 
 | Cluster | Audit source | Status |
 |---|---|---|
-| kind, k3s / k3d, kubeadm | log file or webhook | Tested |
+| kind, k3s, k3d, kubeadm | Log file or webhook | ✅ Tested |
 | EKS | CloudWatch Logs | Planned |
 | AKS | Diagnostic setting `kube-audit` (not `kube-audit-admin`, which omits reads) | Planned |
 | GKE | Cloud Logging | Planned |
 
-## Roadmap
+&nbsp;
+
+# Roadmap
 
 - [x] **Phase 1.** Audit log collection, rule matching, verdicts, narrowing suggestions, JSON and Markdown reports
-- [x] **Phase 2.** In-cluster collection (file and webhook modes), Helm chart, Prometheus metrics
-- [ ] **Phase 3.** EKS, AKS and GKE log sources, HTML report
-- [ ] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants are listed first
-- [ ] **Phase 5.** Generated least-privilege Roles, Postgres store and multi-cluster view
+- [x] **Phase 2.** In-cluster collection in file and webhook mode, Helm chart, Prometheus metrics
+- [ ] **Phase 3.** EKS, AKS and GKE log sources, HTML report, published container image
+- [ ] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first
+- [ ] **Phase 5.** Generated least-privilege Roles, Postgres store, multi-cluster view
 
-## Development
+&nbsp;
 
-```bash
-make test            # unit tests
-make chart-check     # helm lint and template assertions
-make e2e-k3s         # end to end on k3s: grant, use some, collect, assert the report
-make e2e-k3s-incluster   # the same, with the chart installed in file and webhook mode
-```
+# Documentation
 
-Design documents: [architecture](docs/architecture.md), [plan and review record](docs/plan.md), [deployment](docs/deploy.md).
+| Document | What's in it |
+|---|---|
+| [Architecture](docs/architecture.md) | Modules, state ownership, extension points |
+| [Plan and review record](docs/plan.md) | Data shapes, phases, adversarial review findings |
+| [Deployment](docs/deploy.md) | File and webhook mode setup, TLS, NetworkPolicy, measured memory |
 
-## License
+&nbsp;
 
-Apache-2.0. The RBAC rule matcher is adapted from [Kubernetes](https://github.com/kubernetes/kubernetes) (Apache-2.0), with attribution in the source.
+### Acknowledgments
+
+The RBAC rule matcher is adapted from [Kubernetes](https://github.com/kubernetes/kubernetes) (Apache-2.0), with attribution in the source, so matching behaves exactly like the API server.
+
+### License
+
+KubeRBACGuard is released under the [Apache 2.0](LICENSE) license.
