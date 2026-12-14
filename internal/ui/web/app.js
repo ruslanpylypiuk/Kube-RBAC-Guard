@@ -44,6 +44,7 @@ function writeHash() {
 function showStatus(kind, title, text, action) {
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
+  $('#foot').hidden = true;
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
   document.body.classList.remove('pinned');
   $('#crumb').hidden = true;
@@ -90,6 +91,7 @@ function redraw() {
     return;
   }
   $('#status').hidden = true;
+  $('#foot').hidden = false;
   document.body.classList.remove('blank');
   drawMap(mapEl, L);
   $('#crumb').hidden = !L.single;
