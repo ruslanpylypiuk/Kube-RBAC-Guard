@@ -93,9 +93,12 @@ type Usage struct {
 
 // Window describes what the collector observed for one cluster.
 type Window struct {
-	Cluster       string    `json:"cluster"`
-	Start         time.Time `json:"start,omitzero"`
-	End           time.Time `json:"end,omitzero"`
+	Cluster string    `json:"cluster"`
+	Start   time.Time `json:"start,omitzero"`
+	End     time.Time `json:"end,omitzero"`
+	// ObservedFrom is set only when Start was moved later to count usage
+	// within an idle threshold before End; it keeps the collector's start.
+	ObservedFrom  time.Time `json:"observedFrom,omitzero"`
 	EventsSeen    int64     `json:"eventsSeen"`
 	EventsCounted int64     `json:"eventsCounted"`
 	EventsDenied  int64     `json:"eventsDenied"`

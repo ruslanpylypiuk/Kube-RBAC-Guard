@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,7 +39,7 @@ func (c *clock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func newServer(mode auth.Mode, load func(context.Context) (View, error)) (*Server, *clock) {
+func newServer(mode auth.Mode, load func(context.Context, time.Duration) (View, error)) (*Server, *clock) {
 	c := &clock{t: t0}
 	return &Server{Auth: mode, Load: load, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, c
 }
@@ -61,8 +62,8 @@ func viewWith(eventsSeen int64) View {
 	return v
 }
 
-func static(v View) func(context.Context) (View, error) {
-	return func(context.Context) (View, error) { return v, nil }
+func static(v View) func(context.Context, time.Duration) (View, error) {
+	return func(context.Context, time.Duration) (View, error) { return v, nil }
 }
 
 func TestHeadersOnEveryResponse(t *testing.T) {
@@ -170,7 +171,7 @@ func TestViewGzip(t *testing.T) {
 func TestViewIsComputedOncePerRefresh(t *testing.T) {
 	var calls atomic.Int32
 	release := make(chan struct{})
-	s, c := newServer(auth.None{}, func(context.Context) (View, error) {
+	s, c := newServer(auth.None{}, func(context.Context, time.Duration) (View, error) {
 		calls.Add(1)
 		<-release
 		return viewWith(1), nil
@@ -206,21 +207,21 @@ func TestViewIsComputedOncePerRefresh(t *testing.T) {
 func TestViewSurvivesACanceledRequest(t *testing.T) {
 	release := make(chan struct{})
 	var sawCancel atomic.Bool
-	s, _ := newServer(auth.None{}, func(ctx context.Context) (View, error) {
+	s, _ := newServer(auth.None{}, func(ctx context.Context, _ time.Duration) (View, error) {
 		<-release
 		sawCancel.Store(ctx.Err() != nil)
 		return viewWith(1), nil
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { _, err := s.view(ctx); done <- err }()
+	go func() { _, err := s.view(ctx, ""); done <- err }()
 	time.Sleep(20 * time.Millisecond)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled request: %v", err)
 	}
 	close(release)
-	if body, err := s.view(context.Background()); err != nil || body == nil {
+	if body, err := s.view(context.Background(), ""); err != nil || body == nil {
 		t.Fatalf("view after a canceled request: %v", err)
 	}
 	if sawCancel.Load() {
@@ -234,7 +235,7 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 	var calls atomic.Int32
 	var fail atomic.Bool
 	events := atomic.Int64{}
-	s, c := newServer(auth.None{}, func(context.Context) (View, error) {
+	s, c := newServer(auth.None{}, func(context.Context, time.Duration) (View, error) {
 		calls.Add(1)
 		if fail.Load() {
 			return View{}, errors.New("snapshot: forbidden")
@@ -270,7 +271,7 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 	}
 
 	// Without a good view the error is answered, and cached for retry.
-	s2, c2 := newServer(auth.None{}, func(context.Context) (View, error) { calls.Add(1); return View{}, errors.New("boom") })
+	s2, c2 := newServer(auth.None{}, func(context.Context, time.Duration) (View, error) { calls.Add(1); return View{}, errors.New("boom") })
 	h2 := s2.Handler()
 	w := get(h2, "/api/v1/view")
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "boom") || w.Header().Get("Content-Type") != "application/json" {
@@ -347,14 +348,14 @@ func TestLoaderEmptyStates(t *testing.T) {
 		}
 	}
 	missing := filepath.Join(dir, "missing.db")
-	v, err := loader(t, missing).Load(ctx)
+	v, err := loader(t, missing).Load(ctx, 0)
 	check("missing database", v, err)
 
 	bare := filepath.Join(dir, "bare.db")
 	if err := os.WriteFile(bare, nil, 0o660); err != nil {
 		t.Fatal(err)
 	}
-	v, err = loader(t, bare).Load(ctx)
+	v, err = loader(t, bare).Load(ctx, 0)
 	check("database created but without its schema yet", v, err)
 
 	path := filepath.Join(dir, "kbg.db")
@@ -363,7 +364,7 @@ func TestLoaderEmptyStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Close()
-	v, err = loader(t, path).Load(ctx)
+	v, err = loader(t, path).Load(ctx, 0)
 	check("database without events", v, err)
 }
 
@@ -383,7 +384,7 @@ func TestLoaderBuildsTheView(t *testing.T) {
 	defer st.Close()
 
 	l := loader(t, path)
-	v, err := l.Load(ctx)
+	v, err := l.Load(ctx, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,12 +412,166 @@ func TestLoaderBuildsTheView(t *testing.T) {
 
 	// Without workloads the view still loads.
 	l.Workloads = func(context.Context) ([]kube.Workload, error) { return nil, errors.New("pods is forbidden") }
-	if v, err := l.Load(ctx); err != nil || v.Workloads == nil || len(v.Workloads) != 0 || len(v.Report.Subjects) != 2 {
+	if v, err := l.Load(ctx, 0); err != nil || v.Workloads == nil || len(v.Workloads) != 0 || len(v.Report.Subjects) != 2 {
 		t.Fatalf("view without workloads: %v %+v", err, v.Workloads)
 	}
 	l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return rbac.Snapshot{}, errors.New("forbidden") }
-	if _, err := l.Load(ctx); err == nil {
+	if _, err := l.Load(ctx, 0); err == nil {
 		t.Fatal("a failed snapshot gave a view")
+	}
+}
+
+// With an idle threshold a permission counts as used only if it was used
+// within the threshold before the window's end; verdicts, suggestions,
+// removable bindings and the confidence text all follow.
+func TestLoaderIdleThreshold(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	end := t0.Add(48 * time.Hour)
+	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
+	coredns := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "kube-system", Name: "coredns"}
+	at := func(u rbac.Usage, last time.Time) rbac.Usage { u.LastSeen = last; return u }
+	if err := st.Flush(ctx, []rbac.Usage{
+		at(use(excess, "get", "pods", "demo"), t0.Add(10*time.Hour)),
+		at(use(excess, "list", "pods", "demo"), end.Add(-time.Hour)),
+		at(use(coredns, "list", "services", ""), t0.Add(time.Hour)),
+	}, rbac.Window{Cluster: "kind", Start: t0, End: end, EventsSeen: 6, EventsCounted: 6}, rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	type outcome struct {
+		verbs     map[string]rbac.Verdict
+		narrowed  []string
+		removable []string
+		window    rbac.Window
+		caveat    string
+	}
+	load := func(idle time.Duration) outcome {
+		t.Helper()
+		v, err := loader(t, path).Load(ctx, idle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := outcome{verbs: map[string]rbac.Verdict{}, window: v.Report.Window, caveat: v.Report.Confidence[0]}
+		for _, s := range v.Report.Subjects {
+			if s.Subject != excess {
+				continue
+			}
+			rule := s.Bindings[0].Rules[0]
+			for _, p := range rule.Permissions {
+				o.verbs[p.Verb] = p.Verdict
+			}
+			if sg := rule.Suggestion; sg != nil && sg.Action == rbac.NarrowRule {
+				for _, r := range sg.Rules {
+					o.narrowed = append(o.narrowed, r.Verbs...)
+				}
+			}
+		}
+		for _, rm := range v.Report.RemovableBindings {
+			o.removable = append(o.removable, rm.Binding.Name)
+		}
+		return o
+	}
+
+	whole := load(0)
+	if whole.verbs["get"] != rbac.Used || whole.verbs["list"] != rbac.Used || whole.verbs["delete"] != rbac.Unused {
+		t.Fatalf("whole window: %v", whole.verbs)
+	}
+	if strings.Join(whole.narrowed, ",") != "get,list" || len(whole.removable) != 0 {
+		t.Fatalf("whole window: narrowed to %v, removable %v", whole.narrowed, whole.removable)
+	}
+	if !whole.window.Start.Equal(t0) || !whole.window.ObservedFrom.IsZero() || strings.Contains(whole.caveat, "idle") {
+		t.Fatalf("whole window: %+v %q", whole.window, whole.caveat)
+	}
+
+	day := load(24 * time.Hour)
+	if day.verbs["get"] != rbac.Unused || day.verbs["list"] != rbac.Used || day.verbs["delete"] != rbac.Unused {
+		t.Fatalf("24h: %v", day.verbs)
+	}
+	if strings.Join(day.narrowed, ",") != "list" || strings.Join(day.removable, ",") != "dns" {
+		t.Fatalf("24h: narrowed to %v, removable %v", day.narrowed, day.removable)
+	}
+	if !day.window.Start.Equal(end.Add(-24*time.Hour)) || !day.window.End.Equal(end) || !day.window.ObservedFrom.Equal(t0) ||
+		!strings.Contains(day.caveat, "used in the last 24h before the window's end") {
+		t.Fatalf("24h: %+v %q", day.window, day.caveat)
+	}
+
+	// A threshold longer than the window changes nothing.
+	if month := load(30 * 24 * time.Hour); !month.window.Start.Equal(t0) || month.verbs["get"] != rbac.Used {
+		t.Fatalf("30d over a 48h window: %+v %v", month.window, month.verbs)
+	}
+}
+
+// Each idle preset is cached on its own, built only when asked for, and every
+// cached view goes stale at the same refresh. Anything else is refused.
+func TestViewPerIdlePreset(t *testing.T) {
+	var mu sync.Mutex
+	var loads []time.Duration
+	s, c := newServer(auth.None{}, func(_ context.Context, idle time.Duration) (View, error) {
+		mu.Lock()
+		loads = append(loads, idle)
+		mu.Unlock()
+		v := viewWith(1)
+		v.Report.Cluster = idle.String()
+		return v, nil
+	})
+	h := s.Handler()
+	cluster := func(target string) string {
+		t.Helper()
+		w := get(h, target)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", target, w.Code, w.Body)
+		}
+		var v View
+		json.Unmarshal(w.Body.Bytes(), &v)
+		return v.Report.Cluster
+	}
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(loads) }
+
+	for _, bad := range []string{"2h", "24", "1d", "0", "-1h", "whole"} {
+		w := get(h, "/api/v1/view?idle="+bad)
+		if w.Code != http.StatusBadRequest || w.Header().Get("Content-Type") != "application/json" ||
+			!strings.Contains(w.Body.String(), "1h, 6h, 24h, 7d, 30d") {
+			t.Errorf("idle=%s: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("refused presets loaded %d views", n)
+	}
+
+	if got := cluster("/api/v1/view?idle=24h"); got != "24h0m0s" {
+		t.Fatalf("idle=24h served %q", got)
+	}
+	if got := cluster("/api/v1/view?idle=7d"); got != "168h0m0s" {
+		t.Fatalf("idle=7d served %q", got)
+	}
+	if got := cluster("/api/v1/view"); got != "0s" {
+		t.Fatalf("whole window served %q", got)
+	}
+	if got := cluster("/api/v1/view?idle="); got != "0s" {
+		t.Fatalf("empty idle served %q", got)
+	}
+	cluster("/api/v1/view?idle=24h")
+	if n := count(); n != 3 {
+		t.Fatalf("%d loads for three presets asked twice: %v", n, loads)
+	}
+
+	// A preset first asked for late in a refresh period is rebuilt with the others.
+	c.add(4 * time.Minute)
+	cluster("/api/v1/view?idle=1h")
+	c.add(time.Minute)
+	for _, q := range []string{"", "?idle=1h", "?idle=24h", "?idle=7d", "", "?idle=1h"} {
+		cluster("/api/v1/view" + q)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 0, time.Hour, 0, time.Hour, 24 * time.Hour, 7 * 24 * time.Hour}; !slices.Equal(loads, want) {
+		t.Fatalf("loads %v, want %v", loads, want)
 	}
 }
 
