@@ -85,7 +85,7 @@ function redraw() {
   L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight });
   st.ns = L.ns;
   if (!L.visible.length) {
-    showStatus('filtered', 'Only system identities here', 'Every identity in this report belongs to the control plane, and no workload is running.',
+    showStatus('filtered', 'Only system identities here', 'Every workload and identity in this report belongs to the control plane or to kube-system.',
       { label: 'Show system identities', run: () => { st.hideSystem = false; $('#sys').checked = false; redraw(); } });
     return;
   }
