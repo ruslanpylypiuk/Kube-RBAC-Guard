@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -33,8 +34,16 @@ type Webhook struct {
 	// CertFile and KeyFile serve HTTPS. With both empty the webhook serves
 	// plain HTTP, which the caller must have been asked for explicitly.
 	CertFile, KeyFile string
-	// MaxBodyBytes caps a request body; a larger one gets 413. Default 32 MiB.
+	// MaxBodyBytes caps a request body; a larger one gets 413. Default 2 MiB:
+	// the API server's default batch of 400 events at Metadata level is
+	// about 0.5 MiB.
 	MaxBodyBytes int64
+	// MaxConcurrent bounds the batches read and decoded at once, and with
+	// MaxBodyBytes the memory they hold. A batch that finds no free slot
+	// within BusyWait gets 429, which the API server retries. Defaults 4 and
+	// 5s.
+	MaxConcurrent int
+	BusyWait      time.Duration
 	// DedupeCapacity bounds the recently delivered (request, stage) pairs used
 	// to drop redelivered events. Eviction can only double-count an event,
 	// never drop one. Default 65536.
@@ -45,13 +54,17 @@ type Webhook struct {
 	// before Commit, rejected ones before their 4xx. A rejected body that
 	// was already rejected recently is a retry and is not reported again.
 	Batch func(accepted bool)
+	// Throttled, when set, is told about every delivery answered 429.
+	Throttled func()
 	// Answered, when set, is told the status code of every response.
 	Answered func(code int)
 	Logf     func(format string, args ...any)
 }
 
 const (
-	defaultMaxBodyBytes   = 32 << 20
+	defaultMaxBodyBytes   = 2 << 20
+	defaultMaxConcurrent  = 4
+	defaultBusyWait       = 5 * time.Second
 	defaultDedupeCapacity = 65536
 	rejectedCapacity      = 1024
 )
@@ -124,6 +137,8 @@ type webhookHandler struct {
 	// emitted.
 	mu   sync.Mutex
 	seen *recent
+	// slots holds one token per batch being read and decoded.
+	slots chan struct{}
 	// rejected holds hashes of recently rejected bodies, so the sender's
 	// retries of one bad batch are reported once.
 	rejected *recent
@@ -134,7 +149,12 @@ func (w *Webhook) handler(emit func(*auditv1.Event, rbac.Cursor) error) http.Han
 	if capacity <= 0 {
 		capacity = defaultDedupeCapacity
 	}
-	return &webhookHandler{w: w, emit: emit, seen: newRecent(capacity), rejected: newRecent(rejectedCapacity)}
+	slots := w.MaxConcurrent
+	if slots <= 0 {
+		slots = defaultMaxConcurrent
+	}
+	return &webhookHandler{w: w, emit: emit, seen: newRecent(capacity), rejected: newRecent(rejectedCapacity),
+		slots: make(chan struct{}, slots)}
 }
 
 func (h *webhookHandler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -156,6 +176,50 @@ func (h *webhookHandler) handle(rw http.ResponseWriter, r *http.Request) (int, e
 	if r.Method != http.MethodPost {
 		return http.StatusMethodNotAllowed, errors.New("only POST is accepted")
 	}
+	if !h.acquire(r.Context()) {
+		if h.w.Throttled != nil {
+			h.w.Throttled()
+		}
+		rw.Header().Set("Retry-After", "1")
+		return http.StatusTooManyRequests, errors.New("too many batches in progress")
+	}
+	if err := h.receive(rw, r); err != nil {
+		return err.code, err.err
+	}
+	// The commit must finish even if the sender gives up waiting: its events
+	// are emitted, and a redelivery is acknowledged only after they commit.
+	if err := h.w.Commit(context.WithoutCancel(r.Context())); err != nil {
+		return http.StatusInternalServerError, fmt.Errorf("events not stored: %w", err)
+	}
+	return http.StatusOK, nil
+}
+
+func (h *webhookHandler) acquire(ctx context.Context) bool {
+	wait := h.w.BusyWait
+	if wait <= 0 {
+		wait = defaultBusyWait
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+type httpError struct {
+	code int
+	err  error
+}
+
+// receive reads, checks and emits one batch while holding a slot. It holds
+// the body and at most one decoded event.
+func (h *webhookHandler) receive(rw http.ResponseWriter, r *http.Request) *httpError {
+	defer func() { <-h.slots }()
 	limit := h.w.MaxBodyBytes
 	if limit <= 0 {
 		limit = defaultMaxBodyBytes
@@ -167,27 +231,21 @@ func (h *webhookHandler) handle(rw http.ResponseWriter, r *http.Request) (int, e
 	}
 	if err != nil {
 		// The sender went away; it retries what it did not see acknowledged.
-		return http.StatusBadRequest, fmt.Errorf("read body: %w", err)
+		return &httpError{http.StatusBadRequest, fmt.Errorf("read body: %w", err)}
 	}
-	events, err := decodeEventList(body)
-	if err != nil {
+	if err := checkEventList(body); err != nil {
 		return h.reject(http.StatusBadRequest, body, err)
 	}
 	if h.w.Batch != nil {
 		h.w.Batch(true)
 	}
-	if err := h.emitNew(events); err != nil {
-		return http.StatusInternalServerError, err
+	if err := h.emitNew(body); err != nil {
+		return &httpError{http.StatusInternalServerError, err}
 	}
-	// The commit must finish even if the sender gives up waiting: its events
-	// are emitted, and a redelivery is acknowledged only after they commit.
-	if err := h.w.Commit(context.WithoutCancel(r.Context())); err != nil {
-		return http.StatusInternalServerError, fmt.Errorf("events not stored: %w", err)
-	}
-	return http.StatusOK, nil
+	return nil
 }
 
-func (h *webhookHandler) reject(code int, body []byte, err error) (int, error) {
+func (h *webhookHandler) reject(code int, body []byte, err error) *httpError {
 	sum := sha256.Sum256(body)
 	key := strconv.Itoa(code) + "/" + string(sum[:])
 	h.mu.Lock()
@@ -196,23 +254,36 @@ func (h *webhookHandler) reject(code int, body []byte, err error) (int, error) {
 		h.rejected.add(key)
 	}
 	h.mu.Unlock()
-	if retry {
-		return code, err
+	if !retry {
+		if h.w.Batch != nil {
+			h.w.Batch(false)
+		}
+		h.w.logf("rejected an audit batch with %d; the API server retries it, then drops it and its events: %v", code, err)
 	}
-	if h.w.Batch != nil {
-		h.w.Batch(false)
-	}
-	h.w.logf("rejected an audit batch with %d; the API server retries it, then drops it and its events: %v", code, err)
-	return code, err
+	return &httpError{code, err}
 }
 
-// emitNew emits the events of a batch that were not delivered before. An
-// event is marked delivered only after it was emitted.
-func (h *webhookHandler) emitNew(events []*auditv1.Event) error {
+// emitNew decodes a checked EventList one item at a time and emits the
+// events that were not delivered before. An event is marked delivered only
+// after it was emitted. An item that does not decode as an event is emitted
+// as nil, so one bad event does not lose the batch.
+func (h *webhookHandler) emitNew(body []byte) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	cursor := rbac.Cursor{Source: h.w.ID()}
-	for _, ev := range events {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	found, err := seekItems(dec)
+	if err != nil {
+		return err
+	}
+	for found && dec.More() {
+		ev := &auditv1.Event{}
+		if err := dec.Decode(ev); err != nil {
+			if errors.As(err, new(*json.SyntaxError)) {
+				return fmt.Errorf("decode EventList: %w", err)
+			}
+			ev = nil
+		}
 		key := ""
 		if id := requestID(ev); id != "" {
 			key = id + "/" + string(ev.Stage)
@@ -237,29 +308,56 @@ func requestID(ev *auditv1.Event) string {
 	return audit.RequestID(ev)
 }
 
-// decodeEventList decodes an audit.k8s.io/v1 EventList. An item that does not
-// decode as an event is returned as nil, so one bad event does not lose the
-// batch.
-func decodeEventList(body []byte) ([]*auditv1.Event, error) {
+// seekItems advances dec to the first element of the top-level items list.
+// It reports false when the list is missing or null.
+func seekItems(dec *json.Decoder) (bool, error) {
+	if _, err := dec.Token(); err != nil {
+		return false, fmt.Errorf("decode EventList: %w", err)
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return false, fmt.Errorf("decode EventList: %w", err)
+		}
+		if key != "items" {
+			if err := dec.Decode(&skipped{}); err != nil {
+				return false, fmt.Errorf("decode EventList: %w", err)
+			}
+			continue
+		}
+		switch tok, err := dec.Token(); {
+		case err != nil:
+			return false, fmt.Errorf("decode EventList: %w", err)
+		case tok == nil:
+			return false, nil
+		case tok != json.Delim('['):
+			return false, errors.New("decode EventList: items is not a list")
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// skipped consumes any JSON value without keeping it.
+type skipped struct{}
+
+func (*skipped) UnmarshalJSON([]byte) error { return nil }
+
+// checkEventList checks that body is one audit.k8s.io/v1 EventList, without
+// decoding its items, so a bad batch is rejected before any event is emitted.
+func checkEventList(body []byte) error {
 	var list struct {
-		Kind       string            `json:"kind"`
-		APIVersion string            `json:"apiVersion"`
-		Items      []json.RawMessage `json:"items"`
+		Kind       string    `json:"kind"`
+		APIVersion string    `json:"apiVersion"`
+		Items      []skipped `json:"items"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("decode EventList: %w", err)
+		return fmt.Errorf("decode EventList: %w", err)
 	}
 	if list.Kind != "EventList" || list.APIVersion != auditv1.SchemeGroupVersion.String() {
-		return nil, fmt.Errorf("want an %s EventList, got kind %q apiVersion %q", auditv1.SchemeGroupVersion, list.Kind, list.APIVersion)
+		return fmt.Errorf("want an %s EventList, got kind %q apiVersion %q", auditv1.SchemeGroupVersion, list.Kind, list.APIVersion)
 	}
-	events := make([]*auditv1.Event, len(list.Items))
-	for i, raw := range list.Items {
-		ev := &auditv1.Event{}
-		if json.Unmarshal(raw, ev) == nil {
-			events[i] = ev
-		}
-	}
-	return events, nil
+	return nil
 }
 
 // recent is a bounded set that forgets its oldest key first.

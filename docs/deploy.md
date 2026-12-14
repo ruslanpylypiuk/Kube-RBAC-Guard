@@ -82,6 +82,21 @@ Why a NodePort on `127.0.0.1`: the API server runs on the host network of each c
 
 The API server retries a failed batch for about two minutes, then drops it. A collector that starts more than a minute after its last stored event records a gap, which the report lists under Confidence. Batches the API server drops for other reasons (its buffer overflowing) are visible only in its own `apiserver_audit_error_total` metric.
 
+### Memory
+
+The collector reads at most `webhook.maxConcurrentBatches` batches at once (default 4), each at most `webhook.maxBodyBytes` (default 2 MiB), and decodes one event at a time, so its memory does not grow with the number of events in a batch. Another batch waits up to 5 seconds for a slot and then gets `429`, which the API server retries like any error; the report lists those refusals under Confidence, because a batch refused on every attempt is dropped. A real batch is far smaller than the cap: on k3s, Metadata-level events average 1.1 KB, so the API server's default batch of 400 events is about 0.5 MiB.
+
+Measured on 14 Dec 2026 with `go test ./internal/source -run TestWebhookPeakMemoryAtLimits -v`, which sends four 2 MiB batches at once and samples the Go runtime's memory (`/memory/classes/total` minus released) every 100 µs above an idle baseline:
+
+| Batch shape (4 at once, 2 MiB each) | Peak Go memory above idle |
+|---|---|
+| realistic Metadata events (about 1,500 each) | +22 to +25 MiB |
+| empty events `{}` (about 700,000 each) | +37 to +42 MiB |
+| one event with about 1,000,000 empty group names (worst found) | +71 to +73 MiB |
+| one event with about 150,000 annotations | +43 to +45 MiB |
+
+The worst case stays inside the default 128 MiB limit with the idle process (about 20 MiB) added, and the chart sets `GOMEMLIMIT=100MiB` so the garbage collector works harder before the kernel would kill the pod. Before this bound, five concurrent 7.2 MB batches killed a 128 MiB pod. If you raise `maxBodyBytes` or `maxConcurrentBatches`, raise `resources.limits.memory` and `goMemLimit` in proportion.
+
 Plain HTTP (`webhook.insecureHTTP=true`) works but sends audit metadata unencrypted. `networkPolicy.enabled=true` renders an example policy that admits only the peers you list.
 
 ## Report
@@ -105,6 +120,6 @@ Both modes serve `/metrics` and `/healthz` on port 9090 (Service `<release>-kube
 | `kuberbacguard_flush_duration_seconds` | commit latency |
 | `kuberbacguard_last_flush_timestamp_seconds` | time of the last successful commit; alert when it stops moving |
 | `kuberbacguard_pending_keys` | accesses held in memory until the next commit |
-| `kuberbacguard_webhook_batches_total{code}` | webhook answers by HTTP status |
+| `kuberbacguard_webhook_batches_total{code}` | webhook answers by HTTP status; `429` means the collector was busy |
 
 `/healthz` answers `503` after a failed commit. The collector then exits and Kubernetes restarts it: file mode rereads from the saved cursor, webhook mode relies on the API server's retries.

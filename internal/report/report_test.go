@@ -92,3 +92,11 @@ func TestConfidenceWebhookRejections(t *testing.T) {
 		t.Fatalf("confidence:\n%s", got)
 	}
 }
+
+// A delivery refused with 429 is retried; one refused every time is dropped.
+func TestConfidenceWebhookThrottled(t *testing.T) {
+	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Throttled: 3}}), "\n")
+	if !strings.Contains(got, "3 webhook deliveries were refused with 429") {
+		t.Fatalf("confidence:\n%s", got)
+	}
+}

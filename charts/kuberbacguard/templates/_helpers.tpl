@@ -63,6 +63,7 @@ kuberbacguard.io/mode: {{ .Values.mode }}
     {{- else }}
     - --listen=:{{ .Values.webhook.port }}
     - --max-body-bytes={{ int64 .Values.webhook.maxBodyBytes }}
+    - --max-concurrent-batches={{ int64 .Values.webhook.maxConcurrentBatches }}
     {{- if .Values.webhook.insecureHTTP }}
     - --insecure-http
     {{- else }}
@@ -73,6 +74,11 @@ kuberbacguard.io/mode: {{ .Values.mode }}
     {{- range .Values.extraArgs }}
     - {{ . }}
     {{- end }}
+  {{- with .Values.goMemLimit }}
+  env:
+    - name: GOMEMLIMIT
+      value: {{ . | quote }}
+  {{- end }}
   ports:
     - name: metrics
       containerPort: {{ .Values.metrics.port }}

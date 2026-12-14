@@ -24,7 +24,7 @@ const webhookIdleGap = time.Minute
 
 var (
 	fileFlags    = []string{"audit-log", "follow", "start", "poll-interval"}
-	webhookFlags = []string{"listen", "tls-cert-file", "tls-key-file", "insecure-http", "max-body-bytes"}
+	webhookFlags = []string{"listen", "tls-cert-file", "tls-key-file", "insecure-http", "max-body-bytes", "max-concurrent-batches"}
 )
 
 func runCollect(ctx context.Context, args []string) error {
@@ -40,7 +40,8 @@ func runCollect(ctx context.Context, args []string) error {
 	certFile := fs.String("tls-cert-file", "", "webhook mode: TLS certificate (PEM)")
 	keyFile := fs.String("tls-key-file", "", "webhook mode: TLS private key (PEM)")
 	insecureHTTP := fs.Bool("insecure-http", false, "webhook mode: serve plain HTTP instead of TLS")
-	maxBody := fs.Int64("max-body-bytes", 32<<20, "webhook mode: largest accepted batch; larger ones get 413")
+	maxBody := fs.Int64("max-body-bytes", 2<<20, "webhook mode: largest accepted batch; larger ones get 413")
+	maxConcurrent := fs.Int("max-concurrent-batches", 4, "webhook mode: batches read at once; more wait up to 5s, then get 429")
 	flushEvery := fs.Duration("flush-interval", 10*time.Second, "how often counts and the cursor are saved")
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules, then in-cluster)")
 	kubeContext := fs.String("context", "", "kubeconfig context")
@@ -107,13 +108,14 @@ func runCollect(ctx context.Context, args []string) error {
 			return fmt.Errorf("collect: webhook mode needs --tls-cert-file and --tls-key-file, or --insecure-http")
 		}
 		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, MaxBodyBytes: *maxBody,
-			Answered: m.WebhookBatch, Logf: log.Printf}
+			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Logf: log.Printf}
 		cfg.SourceID = w.ID()
 		cfg.IdleGap = webhookIdleGap
 		src, what = w, "audit webhook on "+*listen
 		wire = func(c *collect.Collector) {
 			w.Commit = c.Flush
 			w.Batch = c.RecordBatch
+			w.Throttled = c.RecordThrottled
 		}
 	default:
 		return fmt.Errorf("collect: --mode must be file or webhook")

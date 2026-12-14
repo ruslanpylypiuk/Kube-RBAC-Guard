@@ -119,6 +119,15 @@ func (c *Collector) RecordBatch(accepted bool) {
 	c.dirty = true
 }
 
+// RecordThrottled counts a webhook delivery refused because the collector
+// was busy.
+func (c *Collector) RecordThrottled() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.delta.WebhookBatches.Throttled++
+	c.dirty = true
+}
+
 // Err returns the store error that stopped the collector, if any.
 func (c *Collector) Err() error {
 	c.mu.Lock()

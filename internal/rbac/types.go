@@ -117,11 +117,14 @@ type Window struct {
 // the API server retries those like any error, about five times over about
 // 80 seconds, and then drops them, so their events are missing. Retries of
 // a rejected batch the collector still remembers are not counted again.
-// Batches answered 5xx are counted only in metrics, because the store that
-// would record them is what failed.
+// Throttled counts deliveries answered 429 because the collector was busy,
+// one per attempt; the API server retries them too, so only a batch refused
+// on every attempt is missing. Batches answered 5xx are counted only in
+// metrics, because the store that would record them is what failed.
 type WebhookBatches struct {
-	Received int64 `json:"received"`
-	Rejected int64 `json:"rejected"`
+	Received  int64 `json:"received"`
+	Rejected  int64 `json:"rejected"`
+	Throttled int64 `json:"throttled,omitempty"`
 }
 
 // NamedResource is an (apiGroup, resource) pattern taken verbatim from a rule
