@@ -1,0 +1,9 @@
+:root { color-scheme: dark; font: 14px/1.5 system-ui, sans-serif; background: #0f1115; color: #d7dae0; }
+body { margin: 0 auto; max-width: 72rem; padding: 1rem 2rem; }
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { font-size: 1.25rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 0.25rem 0.5rem; border-bottom: 1px solid #262a33; }
+tr.system { opacity: 0.55; }
+.muted { color: #8b919c; }
+.error { color: #f28b82; }
