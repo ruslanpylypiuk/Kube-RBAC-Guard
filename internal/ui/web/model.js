@@ -23,12 +23,14 @@ export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, e
 export const roleManaged = b => !!(b.managed && b.managed.role);
 export const managedBinding = b => !!(b.managed && b.managed.role && b.managed.binding);
 
-/* The class of a permission's mark: used, unused (a removal candidate), managed (unused, but Kubernetes restores it) or unobs. */
-export const verdictClass = (verdict, managed = false) => verdict === 'Used' ? 'used' : verdict === 'Unused' ? (managed ? 'managed' : 'unused') : 'unobs';
+/* The class of a permission's mark: used, unused (a removal candidate), managed (unused, but Kubernetes restores it),
+   excepted (unused, kept on purpose by an exception) or unobs. */
+export const verdictClass = (verdict, managed = false) => verdict === 'Used' ? 'used' : verdict === 'Unused' ? (managed ? 'managed' : 'unused')
+  : verdict === 'Excepted' ? 'excepted' : 'unobs';
 
-/* unused counts only the unused permissions the operator can remove; managed counts the rest. */
+/* unused counts only the unused permissions the operator can remove; managed and excepted count the rest. */
 export function countPerms(subject) {
-  const c = { used: 0, unused: 0, managed: 0, unobs: 0, total: 0 };
+  const c = { used: 0, unused: 0, managed: 0, excepted: 0, unobs: 0, total: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) for (const p of r.permissions || []) {
     c.total++;
     c[verdictClass(p.verdict, managedBinding(b))]++;
@@ -47,6 +49,24 @@ function countActions(subject) {
     if (action === 'RemoveRule') a.remove++; else if (action === 'NarrowRule') a.narrow++;
   }
   return a;
+}
+
+/* "until 21 Dec", or with the year when it is not this one; "with no end date" for an exception that never lapses. */
+export function untilText(e) {
+  if (!e.until) return 'with no end date';
+  const d = new Date(e.until), opts = { day: 'numeric', month: 'short' };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+  return 'until ' + d.toLocaleDateString('en-GB', opts);
+}
+/* "Excepted until 21 Dec by ruslan: monthly backup" */
+export const exceptedTip = e => e ? `Excepted ${untilText(e)}${e.createdBy ? ' by ' + e.createdBy : ''}${e.reason ? ': ' + e.reason : ''}` : 'Excepted';
+
+/* What an exception covers, in words: "get secrets, rule 1", "rule 2" or "everything this binding grants". */
+export function scopeText(scope) {
+  if (scope.kind === 'binding') return 'everything this binding grants';
+  if (scope.kind === 'rule') return `rule ${scope.ruleIndex}`;
+  const what = scope.nonResourceURL || scope.resource + (scope.apiGroup ? '.' + scope.apiGroup : '');
+  return `${scope.verb} ${what}, rule ${scope.ruleIndex}`;
 }
 
 /* Nothing to draw until the collector has stored events and the report has subjects. */
@@ -110,6 +130,7 @@ export function buildModel(view, idle) {
   idle = report.window && report.window.observedFrom ? idle : '';
   return {
     report, nodes, byId, shares, removable, systemIdentities: nodes.filter(n => n.system).length,
+    exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
     idle, unusedLabel: idle ? `not used in ${idle}` : 'never used', within: idle ? ` in the last ${idle}` : '',
   };
 }

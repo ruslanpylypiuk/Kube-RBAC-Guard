@@ -1,4 +1,4 @@
-const VIEW_URL = 'api/v1/view';
+const VIEW_URL = 'api/v1/view', EXCEPTIONS_URL = 'api/v1/exceptions';
 const RELOAD_KEY = 'krg-signin-reload';
 
 /* The server answers 401 once the session is gone and redirects a page load to sign-in.
@@ -11,11 +11,26 @@ function reloadForSignIn() {
   return new Promise(() => {});
 }
 
-/* Resolves to { view, auth }. idle is one of the server's presets, or '' for the whole window. */
+/* Resolves to { view, auth, readOnly }. idle is one of the server's presets, or '' for the whole window. */
 export async function loadView(idle) {
   const res = await fetch(VIEW_URL + (idle ? '?idle=' + encodeURIComponent(idle) : ''), { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' });
   const json = (res.headers.get('Content-Type') || '').includes('json');
   if (res.status === 401 || (res.redirected && !json)) return reloadForSignIn();
   if (!res.ok || !json) throw new Error(`The server answered ${res.status} ${res.statusText}`.trim() + '.');
-  return { view: await res.json(), auth: res.headers.get('X-KRG-Auth') || 'none' };
+  return { view: await res.json(), auth: res.headers.get('X-KRG-Auth') || 'none', readOnly: res.headers.get('X-KRG-Read-Only') === 'true' };
+}
+
+/* Adds an exception (POST with its body) or removes one (DELETE with its id). Resolves to the server's answer;
+   rejects with the server's reason. */
+export async function changeException(method, { body, id } = {}) {
+  const res = await fetch(EXCEPTIONS_URL + (id ? '/' + encodeURIComponent(id) : ''), {
+    method, credentials: 'same-origin', cache: 'no-store',
+    headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.ok) return res.status === 204 ? null : res.json();
+  if (res.status === 401) throw new Error('Your session has ended. Reload the page to sign in again.');
+  let reason = '';
+  try { reason = (await res.json()).error || ''; } catch { /* not JSON */ }
+  throw new Error(reason ? reason[0].toUpperCase() + reason.slice(1) + (reason.endsWith('.') ? '' : '.') : `The server answered ${res.status}.`);
 }

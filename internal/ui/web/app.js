@@ -1,11 +1,11 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
-import { $, esc, clamp, span, f1, iconHtml, loadIcons } from './util.js';
-import { loadView } from './data.js';
+import { $, esc, clamp, span, f1, iconHtml, markHtml, loadIcons } from './util.js';
+import { loadView, changeException } from './data.js';
 import { CLUSTER, buildModel, isEmpty, observedWindow } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy } from './panel.js';
+import { drawPanel, handleCopy, exceptTarget, exceptForm } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
 // shorter than this, the audit window misses permissions used daily or weekly
@@ -23,6 +23,7 @@ let raw = null;   // the view as the server sent it
 let rawIdle = ''; // the idle preset it was fetched with
 let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
+let readOnly = false; // the server refuses exceptions, so the page offers none
 let pollTimer = 0, statusAction = null;
 
 const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -85,6 +86,7 @@ function render() {
     return;
   }
   M = buildModel(view, rawIdle);
+  M.readOnly = readOnly;
   drawIdle();
   drawNotice();
   $('#sysLabel').textContent = `Hide system identities (${M.systemIdentities})`;
@@ -156,6 +158,7 @@ function drawLegend(focused) {
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
       + `<span><i class="chip unused">get</i>${M.idle ? `not used in the last ${M.idle}` : 'never used'}, removal candidate</span>`
+      + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: never used, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="The API server restores roles annotated rbac.authorization.kubernetes.io/autoupdate=true on restart"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}, roles Kubernetes manages aside</span>`
@@ -198,7 +201,7 @@ function drawFocusChain(quiet) {
   chainAt = null;
   if (!p) { chainEl.innerHTML = ''; return; }
   chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
-    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held });
+    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, offerExcept: !M.readOnly });
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
 }
@@ -238,12 +241,13 @@ mapEl.addEventListener('focusin', e => {
 mapEl.addEventListener('focusout', () => { if (!st.pin && st.hover) { st.hover = null; applyFocus(); } });
 svg.addEventListener('click', e => {
   if (!L || swallowClick) return;
-  const node = e.target.closest('.node'), bubble = e.target.closest('.bubble');
-  if (node) {
+  const node = e.target.closest('.node'), bubble = e.target.closest('.bubble'), chip = e.target.closest('#chain .c[data-b]');
+  if (chip) showRole(+chip.dataset.b);
+  else if (node) {
     const id = node.dataset.id;
     if (st.pin === id) { st.hover = id; pin(null); } else pin(id);
   } else if (bubble) openNamespace(bubble.dataset.ns);
-  else if (!e.target.closest('.pill, .via-icon')) pin(null);
+  else if (!e.target.closest('.pill, .via-icon, .c')) pin(null);
 });
 
 /* ---------- camera: drag to pan, wheel or pinch to zoom, buttons and keys for both ---------- */
@@ -397,9 +401,92 @@ chainEl.addEventListener('pointerout', e => {
 
 panel.addEventListener('click', e => {
   if (e.target.closest('.close')) return pin(null);
+  const except = e.target.closest('button[data-except]'), remove = e.target.closest('button[data-remove]');
+  if (except) return openExcept(except);
+  if (e.target.closest('[data-cancel]')) return closeExcept(true);
+  if (remove) return removeException(remove);
   const button = e.target.closest('button.copy');
   if (button && M && M.byId.has(st.pin)) handleCopy(button, M.byId.get(st.pin));
 });
+
+/* ---------- exceptions: added and removed from the pinned panel ---------- */
+const motion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+let draft = null; // the open except form: { body, opener }
+
+/* A never-used verb clicked in the pinned chain: the panel shows its role, focused on its first never-used cell. */
+function showRole(index) {
+  const role = panel.querySelector(`.role[data-b="${index}"]`);
+  if (!role) return;
+  role.scrollIntoView({ block: 'start', behavior: motion() });
+  const cell = role.querySelector('button.cell');
+  if (cell) cell.focus({ preventScroll: true });
+  role.classList.remove('flash');
+  void role.offsetWidth;
+  role.classList.add('flash');
+}
+function openExcept(button) {
+  const node = M && M.byId.get(st.pin);
+  if (!node) return;
+  closeExcept(false);
+  const target = exceptTarget(button, node);
+  const slot = button.closest(button.dataset.except === 'binding' ? '.role' : '.rule').querySelector(':scope > .slot');
+  slot.innerHTML = exceptForm(target, node);
+  draft = { body: target.body, opener: button };
+  button.setAttribute('aria-expanded', 'true');
+  slot.querySelector('input').focus({ preventScroll: true });
+  slot.scrollIntoView({ block: 'nearest', behavior: motion() });
+}
+function closeExcept(refocus) {
+  const form = panel.querySelector('form.except');
+  if (form) form.remove();
+  if (draft) {
+    draft.opener.removeAttribute('aria-expanded');
+    if (refocus && draft.opener.isConnected) draft.opener.focus();
+  }
+  draft = null;
+}
+/* After a change the view is fetched again; focus goes to what the change left behind. */
+async function afterChange(...focus) {
+  await load(true);
+  const el = focus.map(sel => panel.querySelector(sel)).find(Boolean);
+  if (el) el.focus({ preventScroll: true });
+}
+function busy(el, on) {
+  el.classList.toggle('busy', on);
+  for (const b of el.querySelectorAll('button')) b.disabled = on;
+}
+panel.addEventListener('submit', async e => {
+  const form = e.target.closest('form.except');
+  if (!form) return;
+  e.preventDefault();
+  if (!draft || form.classList.contains('busy')) return;
+  // Enter in the reason field submits with the first choice, the shortest
+  const duration = (e.submitter && e.submitter.value) || '7d', error = form.querySelector('.error');
+  busy(form, true);
+  try {
+    const created = await changeException('POST', { body: { ...draft.body, duration, reason: form.elements.reason.value.trim() } });
+    draft = null;
+    await afterChange(`[data-remove="${CSS.escape(created.id)}"]`);
+  } catch (err) {
+    error.textContent = err.message || String(err);
+    error.hidden = false;
+    busy(form, false);
+  }
+});
+async function removeException(button) {
+  const item = button.closest('li');
+  busy(item, true);
+  try {
+    await changeException('DELETE', { id: button.dataset.remove });
+    await afterChange('[data-remove]', '.close');
+  } catch (err) {
+    busy(item, false);
+    const error = item.querySelector('.error') || item.querySelector('div').appendChild(document.createElement('p'));
+    error.className = 'error';
+    error.setAttribute('role', 'alert');
+    error.textContent = err.message || String(err);
+  }
+}
 
 /* ---------- controls ---------- */
 $('#up').addEventListener('click', () => openNamespace(null));
@@ -469,6 +556,11 @@ results.addEventListener('pointerdown', e => {
 
 addEventListener('keydown', e => {
   const active = document.activeElement;
+  // typing a reason: no shortcuts, and Escape closes the form, not the panel
+  if (active && active.closest('form.except')) {
+    if (e.key === 'Escape') { e.preventDefault(); closeExcept(true); }
+    return;
+  }
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
   else if (e.key === 'Escape' && L) { if (st.pin) pin(null); else if (L.single) openNamespace(null); }
   else if ((e.key === 'Enter' || e.key === ' ') && active && active.closest('#map')) { e.preventDefault(); active.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
@@ -486,13 +578,15 @@ addEventListener('hashchange', () => {
 
 /* ---------- loading ---------- */
 let loads = 0;
-async function load() {
+/* force redraws even an unchanged view, after a change made here. */
+async function load(force = false) {
   const idle = st.idle, seq = ++loads;
   const next = await loadView(idle);
   // a later load, for another threshold, has the newer answer
   if (seq !== loads) return;
   $('#signout').hidden = next.auth !== 'oidc';
-  if (raw && idle === rawIdle && next.view.generatedAt === raw.generatedAt) return;
+  readOnly = next.readOnly;
+  if (!force && raw && idle === rawIdle && next.view.generatedAt === raw.generatedAt) return;
   raw = next.view;
   rawIdle = idle;
   const scroll = panel.scrollTop;
@@ -501,7 +595,8 @@ async function load() {
 }
 async function refresh() {
   try {
-    if (!raw || !document.hidden) await load();
+    // an open except form is not swept away by a newer view
+    if (!raw || (!document.hidden && !panel.querySelector('form.except'))) await load();
   } catch (err) {
     if (err.signIn) {
       M = null;

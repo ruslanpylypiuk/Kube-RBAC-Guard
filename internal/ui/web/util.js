@@ -52,6 +52,9 @@ export async function loadIcons() {
   document.body.prepend(document.importNode(sprite, true));
 }
 
-/* Verdict marks: filled for used, hollow for never used (amber, or grey when Kubernetes manages it), dashed for unobservable. */
-export const markSvg = (cls, cx, cy, r = 3.2) => `<circle class="mark ${cls}" cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/>`;
+/* Verdict marks: filled for used, hollow for never used (amber, or grey when Kubernetes manages it), dashed for unobservable,
+   a small clock for excepted. */
+export const markSvg = (cls, cx, cy, r = 3.2) => cls === 'excepted'
+  ? `<g class="mark excepted"><circle cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/><path d="M${f1(cx)},${f1(cy - r * .6)}V${f1(cy)}L${f1(cx + r * .45)},${f1(cy + r * .3)}"/></g>`
+  : `<circle class="mark ${cls}" cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/>`;
 export const markHtml = cls => `<svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true">${markSvg(cls, 0, 0, 3.6)}</svg>`;

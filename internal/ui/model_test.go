@@ -22,10 +22,6 @@ import (
 // binding of the operator's own to such a role still counts as unused: it can
 // be removed.
 func TestModelCountsManagedPermissionsApart(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
 	snap, err := kube.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
@@ -64,7 +60,53 @@ items:
 	ci := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "ci", Name: "ci"}
 	api := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: "kind", Subject: ci, Verb: "get", NonResourceURL: "/api"}, Count: 3, FirstSeen: t0, LastSeen: t0}
 	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 5, EventsCounted: 5}
-	res := analyze.Analyze(snap, []rbac.Usage{api, use(ci, "list", "pods", "ci")}, w, analyze.Options{IncludeSystem: true})
+	usage := []rbac.Usage{api, use(ci, "list", "pods", "ci")}
+	nodes := modelNodes(t, analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}))
+	if len(nodes) != 1 || nodes[0].ID != "ci/ci" {
+		t.Fatalf("nodes %+v", nodes)
+	}
+	// system:discovery: get /api used, get /version managed.
+	// edit, bound by ci-edit, which is the operator's: list used, get and delete unused.
+	// reader: list used, get unused.
+	n := nodes[0]
+	if n.Stats.Used != 3 || n.Stats.Unused != 3 || n.Stats.Managed != 1 || n.Stats.Unobs != 0 || n.Stats.Total != 7 {
+		t.Errorf("stats %+v, want 3 used, 3 unused, 1 managed of 7", n.Stats)
+	}
+	// Only reader's rule can be narrowed; edit is restored by the API server.
+	if n.Actions.Remove != 0 || n.Actions.Narrow != 1 {
+		t.Errorf("actions %+v, want one rule to narrow", n.Actions)
+	}
+
+	// An excepted permission leaves the removal candidates, so the ring and
+	// the counts, and is counted on its own.
+	getPods, _ := rbac.PermissionScope(0, "get", "", "pods", "")
+	reader := rbac.Exception{ID: "x", Cluster: "kind", Target: rbac.Target{Subject: ci,
+		Binding: rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: "ci", Name: "reader"},
+		Role:    rbac.ObjectRef{Kind: rbac.KindRole, Namespace: "ci", Name: "reader"}, Scope: getPods}}
+	excepted := modelNodes(t, analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true, Exceptions: []rbac.Exception{reader}}))[0]
+	if s := excepted.Stats; s.Used != 3 || s.Unused != 2 || s.Excepted != 1 || s.Managed != 1 || s.Total != 7 {
+		t.Errorf("stats with an exception %+v, want 3 used, 2 unused, 1 excepted, 1 managed of 7", s)
+	}
+	// reader's rule now keeps get: nothing to narrow there.
+	if a := excepted.Actions; a.Remove != 0 || a.Narrow != 0 {
+		t.Errorf("actions with an exception %+v, want none", a)
+	}
+}
+
+type modelNode struct {
+	ID      string
+	Stats   struct{ Used, Unused, Managed, Excepted, Unobs, Total int }
+	Actions struct{ Remove, Narrow int }
+}
+
+// modelNodes runs web/model.js with node on the view of res and returns its
+// nodes' counts.
+func modelNodes(t *testing.T, res analyze.Result) []modelNode {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
 	view := View{Report: report.Build(res, t0), GeneratedAt: t0,
 		Workloads: []kube.Workload{{Namespace: "ci", Kind: "Deployment", Name: "ci", ServiceAccount: "ci", Pods: []string{"ci-1"}}}}
 	body, err := json.Marshal(view)
@@ -90,26 +132,9 @@ console.log(JSON.stringify(m.nodes.map(n => ({ id: n.id, stats: n.stats, actions
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, stderr.String())
 	}
-	var nodes []struct {
-		ID    string
-		Stats struct{ Used, Unused, Managed, Unobs, Total int }
-		Actions struct{ Remove, Narrow int }
-	}
+	var nodes []modelNode
 	if err := json.Unmarshal(out, &nodes); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if len(nodes) != 1 || nodes[0].ID != "ci/ci" {
-		t.Fatalf("nodes %s", out)
-	}
-	// system:discovery: get /api used, get /version managed.
-	// edit, bound by ci-edit, which is the operator's: list used, get and delete unused.
-	// reader: list used, get unused.
-	n := nodes[0]
-	if n.Stats.Used != 3 || n.Stats.Unused != 3 || n.Stats.Managed != 1 || n.Stats.Unobs != 0 || n.Stats.Total != 7 {
-		t.Errorf("stats %+v, want 3 used, 3 unused, 1 managed of 7", n.Stats)
-	}
-	// Only reader's rule can be narrowed; edit is restored by the API server.
-	if n.Actions.Remove != 0 || n.Actions.Narrow != 1 {
-		t.Errorf("actions %+v, want one rule to narrow", n.Actions)
-	}
+	return nodes
 }

@@ -1,5 +1,9 @@
-/* The pinned panel: the chain in text, a resources by verbs grid per rule, and the narrowed rule as YAML. */
-import { CLUSTER, bindingsOf, bindingKey, roleKey, staysInRole, verbOrder, observedWindow, verdictClass, roleManaged, managedBinding } from './model.js';
+/* The pinned panel: the chain in text, a resources by verbs grid per rule, the narrowed rule as YAML, and the
+   exceptions that keep never-used permissions, with the actions that add and remove them. */
+import {
+  CLUSTER, bindingsOf, bindingKey, roleKey, subjectKey, staysInRole, verbOrder, observedWindow, verdictClass, roleManaged, managedBinding,
+  exceptedTip, untilText, scopeText,
+} from './model.js';
 import { esc, plural, fmt, span, iconHtml, markHtml } from './util.js';
 
 const GRID_ROWS = 12;
@@ -32,9 +36,10 @@ const MANAGED_TIP = 'Unused, but in roles Kubernetes manages: the API server res
 
 function summary(node, within) {
   const t = node.stats, a = node.actions;
-  const kept = t.managed ? ` ${plural(t.managed, 'unused permission')} ${t.managed === 1 ? 'is' : 'are'} managed by Kubernetes and ${t.managed === 1 ? 'stays' : 'stay'}.` : '';
-  if (!t.used && !t.unobs && !t.managed) return `<b>Uses none of its ${plural(t.total, 'granted permission')}${within}.</b> Every binding below is a removal candidate.`;
-  if (!t.unused) return `<b>Uses ${t.managed ? `${t.used} of ${t.total}` : `all ${t.total}`} granted permissions${t.unobs && !t.managed ? ' that can be observed' : ''}${within}.</b> Nothing to trim.${kept}`;
+  const stays = (n, what) => `${plural(n, 'unused permission')} ${n === 1 ? 'is' : 'are'} ${what} and ${n === 1 ? 'stays' : 'stay'}.`;
+  const kept = (t.managed ? ' ' + stays(t.managed, 'managed by Kubernetes') : '') + (t.excepted ? ' ' + stays(t.excepted, 'excepted') : '');
+  if (!t.used && !t.unobs && !t.managed && !t.excepted) return `<b>Uses none of its ${plural(t.total, 'granted permission')}${within}.</b> Every binding below is a removal candidate.`;
+  if (!t.unused) return `<b>Uses ${t.managed || t.excepted ? `${t.used} of ${t.total}` : `all ${t.total}`} granted permissions${t.unobs && !t.managed && !t.excepted ? ' that can be observed' : ''}${within}.</b> Nothing to trim.${kept}`;
   const todo = [];
   if (a.remove) todo.push(`${plural(a.remove, 'rule')} can go`);
   if (a.narrow) todo.push(a.remove ? `${a.narrow} can be narrowed` : `${plural(a.narrow, 'rule')} can be narrowed`);
@@ -42,7 +47,7 @@ function summary(node, within) {
 }
 
 function meter(t) {
-  const parts = [['u', t.used], ['x', t.unused], ['m', t.managed], ['o', t.unobs]].filter(p => p[1]);
+  const parts = [['u', t.used], ['x', t.unused], ['e', t.excepted], ['m', t.managed], ['o', t.unobs]].filter(p => p[1]);
   const gap = 1.2, room = 100 - gap * (parts.length - 1);
   let x = 0, rects = '';
   for (const [cls, n] of parts) {
@@ -53,21 +58,28 @@ function meter(t) {
   return `<svg class="meter" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">${rects}</svg>`;
 }
 
-function ruleGrid(rule, unusedLabel, managed) {
+/* bi and ri locate the rule in the node's bindings, so a never-used cell can name the permission to except. */
+function ruleGrid(rule, model, managed, bi, ri) {
+  const unusedLabel = model.unusedLabel, offer = !model.readOnly && !managed;
   const rows = [], verbs = [], cells = new Map();
   const manyGroups = (rule.rule.apiGroups || []).length > 1;
-  for (const p of rule.permissions || []) {
+  (rule.permissions || []).forEach((p, pi) => {
     const name = p.nonResourceURL || p.resource, key = (p.apiGroup || '') + '|' + name;
     if (!cells.has(key)) { cells.set(key, new Map()); rows.push({ key, name, group: p.nonResourceURL ? '' : p.apiGroup || 'core' }); }
     if (!verbs.includes(p.verb)) verbs.push(p.verb);
-    cells.get(key).set(p.verb, p);
-  }
+    cells.get(key).set(p.verb, { ...p, pi });
+  });
   verbs.sort((a, b) => verbOrder(a) - verbOrder(b));
   const shown = rows.slice(0, GRID_ROWS);
   const body = shown.map(row => `<tr><th scope="row">${esc(row.name)}${manyGroups ? ` <small>${esc(row.group)}</small>` : ''}</th>` + verbs.map(verb => {
     const p = cells.get(row.key).get(verb);
     if (!p) return '<td></td>';
     const cls = verdictClass(p.verdict, managed);
+    if (cls === 'excepted') return `<td class="excepted" title="${esc(exceptedTip(model.exceptions.get(p.exception)))}">${markHtml('excepted')}</td>`;
+    if (cls === 'unused' && offer) {
+      return `<td class="unused"><button class="cell" type="button" data-except="permission" data-b="${bi}" data-r="${ri}" data-p="${p.pi}"`
+        + ` title="${esc(sentence(unusedLabel))}. Except it…" aria-label="${esc(`${p.verb} ${row.name}: ${unusedLabel}. Except it`)}">0</button></td>`;
+    }
     const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel)
       : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `Cannot be observed${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
     return `<td class="${cls}" title="${esc(title)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? '0' : '?'}</td>`;
@@ -78,39 +90,88 @@ function ruleGrid(rule, unusedLabel, managed) {
 
 const sentence = s => s[0].toUpperCase() + s.slice(1);
 
-/* A rule of a role Kubernetes manages gets no edit to make: the role section says why, once. */
-function ruleSection(b, r, model) {
+const unusedIn = r => (r.permissions || []).filter(p => p.verdict === 'Unused').length;
+const exceptedIn = r => (r.permissions || []).some(p => p.verdict === 'Excepted');
+
+/* A rule of a role Kubernetes manages gets no edit to make: the role section says why, once.
+   A rule with more than one never-used permission can be excepted whole; one cell at a time otherwise. */
+function ruleSection(b, r, model, bi, ri) {
   const groups = r.rule.nonResourceURLs ? 'non-resource URLs' : (r.rule.apiGroups || []).map(g => g || 'core').join(', ');
   const managed = managedBinding(b), cls = verdictClass(r.verdict, managed), marked = r.verdict !== 'Redundant';
   let h = `<section class="rule"><div class="rule-head"><b>Rule ${r.ruleIndex}</b><span class="sep">·</span><span>${esc(groups)}</span><span class="sep">·</span><span>${plural(r.matchedCount || 0, 'request')}</span>`
-    + `<span class="tag ${esc(cls === 'managed' ? 'managed' : r.verdict)}">${marked ? markHtml(cls) : ''}${esc(r.verdict === 'Unused' ? sentence(model.unusedLabel) : r.verdict)}</span></div>` + ruleGrid(r, model.unusedLabel, managed);
+    + `<span class="tag ${esc(cls === 'managed' ? 'managed' : r.verdict)}">${marked ? markHtml(cls) : ''}${esc(r.verdict === 'Unused' ? sentence(model.unusedLabel) : r.verdict)}</span></div>` + ruleGrid(r, model, managed, bi, ri);
+  if (!model.readOnly && !managed && unusedIn(r) > 1) {
+    h += `<p class="actions"><button class="link" type="button" data-except="rule" data-b="${bi}" data-r="${ri}">Except the ${unusedIn(r)} never-used permissions of this rule…</button></p>`;
+  }
+  h += `<div class="slot"></div>`;
   const sg = r.suggestion, shared = staysInRole(r);
   if (r.coveredBy && r.coveredBy.length) h += `<p class="advice"><b>Redundant.</b> Covered by ${r.coveredBy.map(c => `${esc(c.role.name)} rules[${c.ruleIndex}]`).join(', ')}.</p>`;
   if (roleManaged(b)) return h + (r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + `</section>`;
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
   else if (sg && sg.action === 'NarrowRule') {
-    h += `<p class="advice has-copy"><span><b>Narrow it</b> to what was observed:</span><button class="copy" type="button">Copy YAML</button></p>`
+    h += `<p class="advice has-copy"><span><b>Narrow it</b> to what was observed${exceptedIn(r) ? ' and what is excepted' : ''}:</span><button class="copy" type="button">Copy YAML</button></p>`
       + yamlBlock(`# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]\n` + sg.rules.map(yamlRule).join('\n'));
   } else if (sg && sg.action === 'RemoveRule') h += `<p class="advice"><b>Remove this rule.</b> No request matched it${model.within}.</p>`;
   else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> Its use never shows up in the audit log.</p>`;
+  else if (r.verdict === 'Excepted') h += `<p class="advice"><b>Keep.</b> An exception says it is used rarely.</p>`;
   const why = [...new Set([r.reason, r.note, sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
   if (why) h += `<p class="note" title="${esc(why.slice(0, 1200))}">${esc(why.length > 230 ? why.slice(0, 228) + '…' : why)}</p>`;
   return h + `</section>`;
 }
 
 function roleSection(node, model, b, index) {
+  const rules = b.rules || [];
+  const offer = !model.readOnly && !managedBinding(b) && rules.filter(r => unusedIn(r)).length > 1;
   const others = model.shares.get(roleKey(b)).size - 1;
   const canNarrow = !roleManaged(b) && (b.rules || []).some(r => r.suggestion && !staysInRole(r));
   const removable = model.removable.get(node.skey);
   const whole = removable && removable.has(bindingKey(b.binding)) && !managedBinding(b);
-  let h = `<section class="role"><div class="role-head">${iconHtml(b.role.kind)}<h4>${esc(b.role.name)}</h4>${roleManaged(b) ? '<span class="badge">managed</span>' : ''}</div>`
+  let h = `<section class="role" data-b="${index}"><div class="role-head">${iconHtml(b.role.kind)}<h4>${esc(b.role.name)}</h4>${roleManaged(b) ? '<span class="badge">managed</span>' : ''}</div>`
     + `<p class="via">${esc(b.role.kind)} via ${esc(b.binding.kind)} ${esc(b.binding.name)}${others > 0 ? ` · also granted to ${plural(others, 'other identity', 'other identities')}` : ''}</p>`
     + (canNarrow ? `<p class="via"><button class="copy" type="button" data-binding="${index}">Copy narrowed ${esc(b.role.kind)}</button></p>` : '');
   if (managedBinding(b)) h += `<p class="advice"><b>Managed by Kubernetes.</b> The API server restores this role and its binding on restart, so edits are reverted. Their unused permissions are not removal candidates.</p>`;
   else if (roleManaged(b)) h += `<p class="advice"><b>${esc(b.role.name)} is managed by Kubernetes.</b> The API server restores it on restart, so it cannot be narrowed. The binding is yours: remove it, or bind a role of your own that grants only what was used.</p>`;
   if (roleManaged(b)) h += `<p class="note">To edit anyway, first set the annotation rbac.authorization.kubernetes.io/autoupdate to false.</p>`;
   if (whole) h += `<p class="advice"><b>The whole binding can go.</b> Nothing it grants was used${model.within}.</p>` + (removable.get(bindingKey(b.binding)) ? `<p class="note">${esc(removable.get(bindingKey(b.binding)))}</p>` : '');
-  return h + (b.rules || []).map(r => ruleSection(b, r, model)).join('') + `</section>`;
+  if (offer) h += `<p class="actions"><button class="link" type="button" data-except="binding" data-b="${index}">Except everything never used in ${esc(b.role.name)}…</button></p>`;
+  return h + `<div class="slot"></div>` + rules.map((r, ri) => ruleSection(b, r, model, index, ri)).join('') + `</section>`;
+}
+
+/* The exceptions in force for this identity, each with what it covers, until when, who set it and why. */
+function exceptionsSection(node, model) {
+  const mine = [...model.exceptions.values()].filter(e => subjectKey(e.subject) === node.skey);
+  if (!mine.length) return '';
+  return `<h3>Exceptions</h3><ul class="exceptions">` + mine.map(e => `<li>${markHtml('excepted')}<div>`
+    + `<b>${esc(sentence(scopeText(e.scope)))}</b><span>${esc(e.role.kind)} ${esc(e.role.name)} via ${esc(e.binding.kind)} ${esc(e.binding.name)}</span>`
+    + `<small>${esc([sentence(untilText(e)), e.createdBy && 'by ' + e.createdBy, e.reason].filter(Boolean).join(' · '))}</small></div>`
+    + (model.readOnly ? '' : `<button class="mini" type="button" data-remove="${esc(e.id)}" aria-label="${esc(`Remove the exception for ${scopeText(e.scope)}`)}">Remove</button>`)
+    + `</li>`).join('') + `</ul>`;
+}
+
+/* ---------- except: what a clicked action covers, and the form that asks for how long ---------- */
+const DURATIONS = [['7d', '1 week'], ['30d', '1 month'], ['never', 'Never warn']];
+
+/* The request body (without duration and reason) for an except action in the panel of node, and how to name it. */
+export function exceptTarget(button, node) {
+  const d = button.dataset, b = bindingsOf(node.subject)[+d.b];
+  const body = { subject: node.subject.subject, binding: b.binding, role: b.role };
+  if (d.except === 'binding') return { body: { ...body, scope: { kind: 'binding' } }, title: `Except everything never used in ${b.role.name}`, detail: `through ${b.binding.kind} ${b.binding.name}` };
+  const r = b.rules[+d.r];
+  if (d.except === 'rule') return { body: { ...body, scope: { kind: 'rule', ruleIndex: r.ruleIndex } }, title: `Except rule ${r.ruleIndex} of ${b.role.name}`, detail: `its ${unusedIn(r)} never-used permissions` };
+  const p = r.permissions[+d.p];
+  const scope = p.nonResourceURL
+    ? { kind: 'permission', ruleIndex: r.ruleIndex, verb: p.verb, nonResourceURL: p.nonResourceURL }
+    : { kind: 'permission', ruleIndex: r.ruleIndex, verb: p.verb, apiGroup: p.apiGroup || '', resource: p.resource };
+  return { body: { ...body, scope }, title: `Except ${scopeText(scope).replace(/, rule \d+$/, '')}`, detail: `rule ${r.ruleIndex} of ${b.role.name}` };
+}
+
+export function exceptForm(target, node) {
+  const who = node.type === 'workload' ? `${node.ns}/${node.sa}` : node.name;
+  return `<form class="except" aria-label="${esc(target.title)}"><p class="except-head"><b>${esc(target.title)}</b> <span>${esc(target.detail)}</span></p>`
+    + `<p class="note">Stops marking it as a removal candidate for ${esc(who)}, for everyone who opens this page. Nothing changes in the cluster.</p>`
+    + `<input name="reason" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Reason, such as: monthly backup job" aria-label="Reason (optional)">`
+    + `<div class="except-actions">${DURATIONS.map(([v, label]) => `<button class="btn" type="submit" value="${v}">${label}</button>`).join('')}`
+    + `<button class="btn ghost" type="button" data-cancel>Cancel</button></div><p class="error" role="alert" hidden></p></form>`;
 }
 
 function pathList(node) {
@@ -140,6 +201,7 @@ export function drawPanel(panel, node, model) {
     h += `<p class="lede">${summary(node, model.within)}</p>`
       + `<p class="span">${model.idle ? `Counted as used only if used in the last ${esc(model.idle)} of ${observed}` : `Observed over ${observed}`} of audit log.</p>` + meter(t)
       + `<div class="counts"><span>${markHtml('used')}<b>${t.used}</b> used</span><span>${markHtml('unused')}<b>${t.unused}</b> ${esc(model.unusedLabel)}</span>`
+      + (t.excepted ? `<span title="Never used, kept on purpose by an exception">${markHtml('excepted')}<b>${t.excepted}</b> excepted</span>` : '')
       + (t.managed ? `<span title="${MANAGED_TIP}">${markHtml('managed')}<b>${t.managed}</b> managed by Kubernetes</span>` : '')
       + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable</span>` : '') + `</div>`;
   } else {
@@ -148,6 +210,7 @@ export function drawPanel(panel, node, model) {
   h += `<h3>Access chain</h3>` + pathList(node);
   const bindings = bindingsOf(node.subject);
   if (bindings.length) h += `<h3>Rules by role</h3>` + bindings.map((b, i) => roleSection(node, model, b, i)).join('');
+  h += exceptionsSection(node, model);
   const caveat = (report.confidence || [])[0];
   if (caveat) h += `<p class="foot">${esc(caveat)}</p>`;
   panel.innerHTML = h;

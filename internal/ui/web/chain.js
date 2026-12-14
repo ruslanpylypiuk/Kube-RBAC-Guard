@@ -1,5 +1,5 @@
 /* The access chain of the focused node: identity, binding, role, then one row per group of resources with a chip per verb. */
-import { bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding } from './model.js';
+import { bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding, exceptedTip } from './model.js';
 import { screenOf } from './layout.js';
 import { setCamera } from './map.js';
 import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg } from './util.js';
@@ -24,7 +24,8 @@ const MANAGED_TIP = 'Managed by Kubernetes: the API server restores this role on
 // --panel-w in app.css
 const PANEL_W = 468;
 
-/* One row per set of resources that share an API group and the same verdict for every verb. */
+/* One row per set of resources that share an API group and the same verdict for every verb. A verb granted by several
+   rules reads used if any used it, else never used if any left it unexcepted. */
 function rowsFor(binding) {
   const managed = managedBinding(binding);
   const resources = new Map();
@@ -33,8 +34,11 @@ function rowsFor(binding) {
     const key = group + '|' + name;
     if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
     const verbs = resources.get(key).verbs, seen = verbs.get(p.verb);
-    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0 });
-    else { seen.count += p.count || 0; if (p.verdict === 'Used') seen.verdict = 'Used'; }
+    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception });
+    else {
+      seen.count += p.count || 0;
+      if (p.verdict === 'Used' || (p.verdict === 'Unused' && seen.verdict === 'Excepted')) seen.verdict = p.verdict;
+    }
   }
   const rows = new Map();
   for (const res of resources.values()) {
@@ -71,7 +75,7 @@ function chipsFor(row, max) {
     const cls = verdictClass(v.verdict, row.managed);
     const count = cls === 'used' && v.count ? fmt(v.count) : '';
     const verb = v.verb === '*' ? 'any verb' : v.verb;
-    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls };
+    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls, exception: v.exception };
     x += chip.w + CHIP_GAP;
     return chip;
   });
@@ -140,7 +144,7 @@ function plan(node, room, limits, unusedLabel) {
   if (!roles.length) return { limits, sa, roles, more: 0, w: sa.colW + LINK + tw(NO_ROLES, F_MORE), h: 80 };
 
   const t = node.stats;
-  const sum = [['used', t.used, 'used'], ['unused', t.unused, unusedLabel], ['managed', t.managed, 'managed by Kubernetes'], ['unobs', t.unobs, 'unobservable']]
+  const sum = [['used', t.used, 'used'], ['unused', t.unused, unusedLabel], ['excepted', t.excepted, 'excepted'], ['managed', t.managed, 'managed by Kubernetes'], ['unobs', t.unobs, 'unobservable']]
     .filter(part => part[1] || part[0] === 'used' || part[0] === 'unused')
     .map(([cls, n, label]) => ({ cls, n, label, w: 13 + tw(`${n} ${label}`, F_SUM) + 16 }));
   const more = bindings.length - shown.length;
@@ -167,9 +171,12 @@ const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
 /* The chain unfolds to the right of the node, to the left when the right has no room, above or below as a last resort.
    A pinned chain shares the screen with the panel, so unless slide is off the map slides to keep node and chain in view.
    quiet draws it without the entrance animation; prefer keeps it on the left when it was there and still fits.
-   Returns the side it took. */
-export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = 'never used', quiet = false, prefer = '', slide = true } = {}) {
+   exceptions maps an exception's id to it, for the tooltips of excepted verbs. offerExcept makes a pinned chain's
+   never-used verbs lead to the panel, where they can be excepted. Returns the side it took. */
+export function drawChain({ mapEl, chainEl }, node, L, pinned,
+  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), offerExcept = false } = {}) {
   chainEl.classList.toggle('quiet', quiet);
+  chainEl.classList.toggle('pinned', pinned);
   const p = L.pos.get(node.id);
   const viewW = L.W - (pinned ? PANEL_W : 0), top = 70 + L.top, bottom = L.H - 50;
   let sp = screenOf(L, p);
@@ -292,7 +299,9 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
         const x = cx + chip.x;
         if (chip.cls === 'rest') { s += `<text class="c rest" x="${f1(x)}" y="${f1(ry + 4)}">${esc(chip.verb)}</text>`; continue; }
         // never used: a marker highlight behind the dot and the verb, as wide on both sides
-        s += `<g class="c ${chip.cls}">`
+        const tip = chip.cls === 'excepted' ? exceptedTip(exceptions.get(chip.exception))
+          : chip.cls === 'unused' && pinned && offerExcept ? `${unusedLabel[0].toUpperCase() + unusedLabel.slice(1)}. Click to except it in the panel` : '';
+        s += `<g class="c ${chip.cls}"${tip && chip.cls === 'unused' ? ` data-b="${ri}"` : ''}>${tip ? `<title>${esc(tip)}</title>` : ''}`
           + (chip.cls === 'unused' || chip.cls === 'managed' ? `<rect class="hl" x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5)}" width="${f1(chip.w + HL_PAD * 2)}" height="18" rx="4"/>` : '')
           + markSvg(chip.cls, x + 3, ry, 3)
           + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text></g>`;

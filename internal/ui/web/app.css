@@ -32,6 +32,8 @@
   --managed: #8d97a6;
   --managed-ink: #c3cad4;
   --managed-fill: rgb(162 173 187 / .14);
+  --excepted: #96a0ae;
+  --excepted-ink: #b9c1cc;
   --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 18px 48px -10px rgb(0 0 0 / .75);
   --glow: none;
   --card-shadow: drop-shadow(0 14px 22px rgb(0 0 0 / .5));
@@ -63,6 +65,8 @@
   --managed: #6b7482;
   --managed-ink: #3d4755;
   --managed-fill: rgb(79 91 107 / .12);
+  --excepted: #5d6979;
+  --excepted-ink: #3d4755;
   --shadow: 0 1px 2px rgb(18 24 33 / .08), 0 14px 36px -10px rgb(18 24 33 / .22);
   --glow: none;
   --card-shadow: drop-shadow(0 10px 18px rgb(18 24 33 / .14));
@@ -309,6 +313,11 @@ body.noticed #crumb { top: calc(66px + var(--notice-h)); }
 #chain .pill .badge { fill: none; stroke: var(--track); stroke-width: 1; }
 #chain .pill text.badge { fill: var(--muted); stroke: none; font: 500 10.5px var(--ui); }
 #chain .c.unobs text { fill: var(--unobs-ink); font-style: italic; }
+#chain .c.excepted text { fill: var(--excepted-ink); }
+/* a pinned chain: excepted verbs explain themselves, never-used ones lead to the panel */
+#chain.pinned .c.excepted, #chain.pinned .c[data-b] { pointer-events: auto; }
+#chain.pinned .c[data-b] { cursor: pointer; }
+#chain.pinned .c[data-b]:hover .hl { stroke: var(--unused); stroke-width: 1; }
 #chain .c.rest { fill: var(--muted); font: 12px var(--ui); }
 
 /* verdict marks: filled, hollow, dashed, so they read without colour */
@@ -317,6 +326,7 @@ body.noticed #crumb { top: calc(66px + var(--notice-h)); }
 .mark.unused { stroke: var(--unused); }
 .mark.managed { stroke: var(--managed); }
 .mark.unobs { stroke: var(--unobs); stroke-dasharray: 1.6 1.4; }
+.mark.excepted { stroke: var(--excepted); stroke-width: 1.15; stroke-linecap: round; stroke-linejoin: round; }
 svg.mark-box { width: 10px; height: 10px; flex: none; overflow: visible; }
 
 /* ---------- chips in the legend ---------- */
@@ -334,6 +344,9 @@ svg.mark-box { width: 10px; height: 10px; flex: none; overflow: visible; }
 .chip.managed::before { border: 1.5px solid var(--managed); }
 .chip.unobs { color: var(--unobs-ink); font-style: italic; }
 .chip.unobs::before { border: 1.25px dashed var(--unobs); }
+.chip.excepted { color: var(--excepted-ink); }
+.chip.excepted::before { display: none; }
+.chip.excepted svg.mark-box { margin-right: 2px; }
 
 /* ---------- side panel ---------- */
 #panel {
@@ -359,6 +372,7 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 .meter .x, .counts .x { fill: var(--unused); }
 .meter .o, .counts .o { fill: var(--unobs); }
 .meter .m { fill: var(--track); }
+.meter .e { fill: var(--excepted); opacity: .45; }
 .counts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .counts span { display: inline-flex; align-items: center; gap: 6px; }
 .counts b { color: var(--ink); font-weight: 650; }
@@ -399,6 +413,7 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 .tag.Unused { color: var(--unused-ink); border-color: transparent; background: var(--unused-fill); }
 .tag.managed { color: var(--managed-ink); border-color: transparent; background: var(--managed-fill); }
 .tag.Unobservable { color: var(--unobs-ink); border: 1px dashed var(--line); background: transparent; }
+.tag.Excepted { color: var(--excepted-ink); border-color: var(--line); background: transparent; }
 .grid-wrap { overflow-x: auto; scrollbar-width: thin; }
 table.grid { border-collapse: separate; border-spacing: 2px; margin: -2px; font: 12.5px var(--ui); font-variant-numeric: tabular-nums; }
 table.grid th { font-weight: 400; color: var(--muted); padding: 0 4px 2px; text-align: center; white-space: nowrap; }
@@ -409,6 +424,16 @@ td.used { background: var(--used-fill); color: var(--ink); font-weight: 500; }
 td.unused { background: var(--unused-fill); color: var(--unused-ink); }
 td.managed { background: var(--managed-fill); color: var(--managed-ink); }
 td.unobs { color: var(--unobs-ink); font-style: italic; }
+td.excepted { color: var(--excepted-ink); }
+td.excepted svg.mark-box { width: 11px; height: 11px; vertical-align: -1px; }
+/* a never-used cell is a button: it opens the except form */
+td.unused:has(> button.cell) { padding: 0; }
+button.cell {
+  display: block; width: 100%; min-width: 46px; height: 26px; padding: 0 6px; border: 0; border-radius: 4px;
+  background: none; color: inherit; font: inherit; cursor: pointer;
+}
+button.cell:hover, button.cell[aria-expanded="true"] { box-shadow: inset 0 0 0 1.5px var(--unused); }
+button.cell:focus-visible { outline-offset: 1px; }
 .advice { margin: 12px 0 0; font-size: 12.5px; }
 .advice.has-copy { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .advice b { font-weight: 650; }
@@ -419,11 +444,45 @@ td.unobs { color: var(--unobs-ink); font-style: italic; }
 }
 .yaml .cm { color: var(--faint); }
 .yaml .key { color: var(--accent); }
-button.copy {
+button.copy, button.mini {
   flex: none; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px;
   font-size: 12px; height: 26px; padding: 0 10px; cursor: pointer; white-space: nowrap; transition: border-color .15s;
 }
-button.copy:hover { border-color: var(--accent); }
+button.copy:hover, button.mini:hover { border-color: var(--accent); }
+button.mini:disabled { cursor: progress; opacity: .6; }
+button.link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+button.link:hover { text-decoration: underline; }
+.actions { margin: 10px 0 0; }
+.role > .actions { margin: 10px 14px 0; }
+.role > .slot { margin: 0 14px; }
+.role.flash { animation: flash 1.4s var(--ease); }
+@keyframes flash { 0%, 35% { box-shadow: 0 0 0 2px var(--unused); } 100% { box-shadow: 0 0 0 2px transparent; } }
+
+/* ---------- exceptions: the form that adds one, and the list of those in force ---------- */
+form.except { margin: 10px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+form.except.busy { cursor: progress; }
+.except-head { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.except-head b { font-weight: 650; }
+.except-head span { color: var(--muted); }
+form.except .note { margin: 4px 0 10px; }
+form.except input {
+  width: 100%; height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--well); caret-color: var(--accent);
+}
+form.except input::placeholder { color: var(--faint); }
+form.except input:focus { outline: none; border-color: var(--accent); }
+.except-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.except-actions .btn { height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12px; }
+.except-actions .btn:disabled { cursor: progress; opacity: .6; }
+.except-actions .btn.ghost { margin-left: auto; border-color: transparent; background: none; color: var(--muted); }
+.except-actions .btn.ghost:hover { color: var(--ink); }
+#panel .error { margin: 8px 0 0; color: var(--unused-ink); font-size: 12px; }
+.exceptions { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.exceptions li { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.exceptions li > svg.mark-box { width: 12px; height: 12px; margin-top: 3px; }
+.exceptions li > div { flex: 1; min-width: 0; }
+.exceptions b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.exceptions span, .exceptions small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .foot { margin: 28px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; max-width: 62ch; text-wrap: pretty; }
 
 @media (max-width: 1600px) { body.pinned #sysLabel { display: none; } }
