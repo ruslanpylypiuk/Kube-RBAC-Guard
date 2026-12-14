@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -226,7 +227,7 @@ items:
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: Role
   metadata: {name: app, namespace: demo}
-  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list, delete]}]
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list, watch, patch, delete]}]
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
   metadata: {name: app, namespace: demo}
@@ -235,7 +236,7 @@ items:
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: Role
   metadata: {name: old, namespace: demo}
-  rules: [{apiGroups: [""], resources: [configmaps], verbs: [get]}]
+  rules: [{apiGroups: [""], resources: [configmaps], verbs: [get, list, watch]}]
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
   metadata: {name: old, namespace: demo}
@@ -288,6 +289,45 @@ out(Object.fromEntries(m.nodes.map(n => [n.id, n.removals.map(r => (r.whole ? 'd
 	for id, w := range want {
 		if g := strings.Join(got[id], ","); g != w {
 			t.Errorf("%s: removals %q, want %q", id, g, w)
+		}
+	}
+}
+
+// The candidates list and the empty search put an identity with a binding
+// to delete first, then the most never-used permissions; one with nothing
+// to remove is not a candidate.
+func TestModelRanksCandidates(t *testing.T) {
+	var got []string
+	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
+out(M.rankCandidates(m.nodes).map(n => n.id + ': ' + M.candidateText(n)));`, &got)
+	want := []string{
+		"demo/old: delete a binding · leave a binding · 4 never used",
+		"kube-system/helm: delete a binding · 2 never used",
+		"demo/app: 4 never used",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ranked\n%q\nwant\n%q", got, want)
+	}
+}
+
+// Search finds identities by their own names first, then by the roles,
+// bindings and resources they hold, and says through which.
+func TestModelSearch(t *testing.T) {
+	var got map[string][]string
+	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
+out(Object.fromEntries(['app', 'cluster-admin', 'secrets', 'shared', 'demo', 'nothing', ' '].map(q => [q, M.search(m.nodes, q).map(h => h.node.id + (h.via ? ' via ' + h.via : ''))])));`, &got)
+	want := map[string][]string{
+		"app":           {"demo/app"},
+		"cluster-admin": {"kube-system/helm via role cluster-admin"},
+		"secrets":       {"kube-system/helm via holds secrets"},
+		"shared":        {"demo/app via binding shared", "demo/old via binding shared"},
+		"demo":          {"demo/app", "demo/old"},
+		"nothing":       {},
+		" ":             {},
+	}
+	for q, w := range want {
+		if !slices.Equal(got[q], w) {
+			t.Errorf("%q found %q, want %q", q, got[q], w)
 		}
 	}
 }

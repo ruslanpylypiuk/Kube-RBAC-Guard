@@ -52,6 +52,53 @@ function countActions(subject) {
   return a;
 }
 
+/* Removal candidates, most to remove first: identities with a binding nobody used, which can be deleted whole, then by
+   the never-used permissions they can remove. */
+export function rankCandidates(nodes) {
+  const whole = n => n.removals.some(r => r.whole);
+  return nodes.filter(n => n.stats.unused > 0)
+    .sort((a, b) => whole(b) - whole(a) || b.stats.unused - a.stats.unused || a.name.localeCompare(b.name));
+}
+/* "delete 2 bindings · 27 never used" */
+export function candidateText(n, unusedLabel = 'never used') {
+  const whole = n.removals.filter(r => r.whole).length, leave = n.removals.length - whole;
+  return [whole && `delete ${whole === 1 ? 'a binding' : whole + ' bindings'}`, leave && `leave ${leave === 1 ? 'a binding' : leave + ' bindings'}`,
+    `${n.stats.unused} ${unusedLabel}`].filter(Boolean).join(' · ');
+}
+
+/* What search finds a node by: its own names (name, namespace, ServiceAccount), then the roles, bindings and resources
+   its identity holds. */
+function searchIndex(n) {
+  const roles = new Set(), bindings = new Set(), resources = new Set();
+  for (const b of bindingsOf(n.subject)) {
+    roles.add(b.role.name);
+    bindings.add(b.binding.name);
+    for (const r of b.rules || []) for (const p of r.permissions || []) if (p.resource !== '*') resources.add(p.nonResourceURL || p.resource);
+  }
+  const lower = set => [...set].map(v => [v, v.toLowerCase()]);
+  return { name: n.name.toLowerCase(), own: [n.ns === CLUSTER ? '' : n.ns, n.sa || ''].join('\n').toLowerCase(),
+    roles: lower(roles), bindings: lower(bindings), resources: lower(resources) };
+}
+
+/* Nodes matching query, best first: by name (a prefix first), namespace or ServiceAccount, then by a role, binding or
+   resource they hold, which via names. */
+export function search(nodes, query) {
+  const term = query.trim().toLowerCase();
+  if (!term) return [];
+  const hits = [];
+  for (const node of nodes) {
+    const f = node.find, held = (list, what) => { const m = list.find(([, v]) => v.includes(term)); return m && `${what} ${m[0]}`; };
+    let rank = f.name.startsWith(term) ? 0 : f.name.includes(term) ? 1 : f.own.includes(term) ? 2 : -1, via = '';
+    if (rank < 0) {
+      via = held(f.roles, 'role') || held(f.bindings, 'binding') || held(f.resources, 'holds');
+      if (!via) continue;
+      rank = via.startsWith('role') ? 3 : via.startsWith('binding') ? 4 : 5;
+    }
+    hits.push({ node, via, rank });
+  }
+  return hits.sort((a, b) => a.rank - b.rank || (b.node.type === 'workload') - (a.node.type === 'workload') || a.node.name.localeCompare(b.node.name));
+}
+
 /* "until 21 Dec", or with the year when it is not this one; "with no end date" for an exception that never lapses. */
 export function untilText(e) {
   if (!e.until) return 'with no end date';
@@ -107,6 +154,7 @@ export function buildModel(view, idle) {
       const r = mine && mine.get(bindingKey(b.binding));
       return r && !managedBinding(b) ? [{ ...r, binding: b }] : [];
     });
+    node.find = searchIndex(node);
     byId.set(node.id, node);
     nodes.push(node);
   };

@@ -1,7 +1,7 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
-import { $, esc, clamp, span, f1, iconHtml, markHtml, loadIcons } from './util.js';
+import { $, esc, clamp, plural, span, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, changeException } from './data.js';
-import { CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow } from './model.js';
+import { CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, rankCandidates, candidateText, search as searchNodes } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
@@ -88,6 +88,7 @@ function render() {
   M.readOnly = readOnly;
   drawIdle();
   drawNotice();
+  drawCandidates();
   $('#sysLabel').textContent = `Hide system identities (${M.quiet})`;
   const wanted = M.byId.get(st.pin || st.hover);
   if (wanted) {
@@ -512,46 +513,89 @@ $('#theme').addEventListener('click', () => {
   writeHash();
 });
 
-/* Search dims everything that does not match while typing; Enter flies to the pick and pins it. */
-let hits = [], selected = 0;
+/* Search dims everything that does not match while typing; Enter flies to the pick and pins it. It finds identities by
+   name, namespace, and the roles, bindings and resources they hold. With nothing typed it lists the removal candidates,
+   most to remove first. Matches the switch hides are counted in a last row that shows them. */
+const MAX_RESULTS = 7;
+let options = [], selected = 0;
 function applySearch() {
   if (!L) return;
-  const term = st.query.trim().toLowerCase();
-  const starts = n => n.name.toLowerCase().startsWith(term);
-  hits = term ? L.visible
-    .filter(n => n.name.toLowerCase().includes(term) || (n.ns !== CLUSTER && n.ns.toLowerCase().includes(term)))
-    .sort((a, b) => starts(b) - starts(a) || (b.type === 'workload') - (a.type === 'workload') || a.name.localeCompare(b.name)) : [];
+  const term = st.query.trim();
+  const found = searchNodes(M.nodes, term), shown = found.filter(h => !(st.hideSystem && h.node.quiet)), hidden = found.length - shown.length;
   svg.classList.toggle('searching', !!term);
-  const ids = new Set(hits.map(n => n.id)), namespaces = new Set(hits.map(n => n.ns));
+  const ids = new Set(shown.map(h => h.node.id)), namespaces = new Set(shown.map(h => h.node.ns));
   for (const [id, p] of L.pos) if (p.el) p.el.classList.toggle('match', ids.has(id));
   for (const bubble of mapEl.querySelectorAll('.bubble')) bubble.classList.toggle('match', namespaces.has(bubble.dataset.ns));
-  selected = clamp(selected, 0, Math.max(0, Math.min(hits.length, 7) - 1));
-  const open = !!term && document.activeElement === search;
+  options = term ? shown.slice(0, MAX_RESULTS)
+    : rankCandidates(M.nodes).slice(0, MAX_RESULTS).map(node => ({ node, via: candidateText(node, M.unusedLabel) }));
+  if (hidden) options.push({ unhide: hidden });
+  selected = clamp(selected, 0, Math.max(0, options.length - 1));
+  const open = document.activeElement === search && (!!term || options.length > 0);
   results.hidden = !open;
   search.setAttribute('aria-expanded', String(open));
-  results.innerHTML = hits.length
-    ? hits.slice(0, 7).map((n, i) => `<li role="option" data-id="${esc(n.id)}" aria-selected="${i === selected}">${iconHtml(n.kind)}<span class="name">${esc(n.name)}</span>`
-      + `<span class="meta">${esc(n.kind)}${n.ns === CLUSTER ? '' : ' · ' + esc(n.ns)}</span></li>`).join('')
-    : `<li class="none">Nothing named “${esc(st.query.trim())}”. Try a workload, namespace or account.</li>`;
+  const where = n => n.ns === CLUSTER ? n.kind : n.ns;
+  const row = (o, i) => o.unhide
+    ? `<li role="option" id="r${i}" class="unhide" data-unhide aria-selected="${i === selected}">${plural(o.unhide, 'hidden match', 'hidden matches')}: show system identities</li>`
+    : `<li role="option" id="r${i}" data-id="${esc(o.node.id)}" aria-selected="${i === selected}">${iconHtml(o.node.kind)}<span class="name">${esc(o.node.name)}</span>`
+      + `<span class="meta">${esc(term ? where(o.node) + (o.via ? ' · ' + o.via : '') : o.via)}</span></li>`;
+  results.innerHTML = (term ? '' : '<li class="head" role="presentation">Most to remove</li>') + (options.length ? options.map(row).join('')
+    : `<li class="none">Nothing named “${esc(term)}”. Try a workload, namespace, account, role or resource.</li>`);
+  if (open && options.length) search.setAttribute('aria-activedescendant', 'r' + selected);
+  else search.removeAttribute('aria-activedescendant');
+}
+function choose(o) {
+  if (!o) return;
+  if (o.unhide) { st.hideSystem = false; $('#sys').checked = false; redraw(); return; }
+  flyTo(o.node.id);
 }
 function flyTo(id) {
   st.query = search.value = '';
   search.blur();
   applySearch();
-  pin(id);
+  pin(id, true);
 }
 search.addEventListener('input', () => { st.query = search.value; selected = 0; applySearch(); });
 search.addEventListener('focus', applySearch);
-search.addEventListener('blur', () => setTimeout(() => { results.hidden = true; }, 120));
+search.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== search) { results.hidden = true; search.setAttribute('aria-expanded', 'false'); } }, 120));
 search.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); selected += e.key === 'ArrowDown' ? 1 : -1; applySearch(); }
-  else if (e.key === 'Enter' && hits[selected]) flyTo(hits[selected].id);
+  else if (e.key === 'Enter') { e.preventDefault(); choose(options[selected]); }
   else if (e.key === 'Escape') { e.stopPropagation(); st.query = search.value = ''; search.blur(); applySearch(); }
 });
 results.addEventListener('pointerdown', e => {
-  const item = e.target.closest('li[data-id]');
-  if (item) { e.preventDefault(); flyTo(item.dataset.id); }
+  const item = e.target.closest('li[role="option"]');
+  if (item) { e.preventDefault(); choose(options[+item.id.slice(1)]); }
 });
+
+/* The removal candidates, most to remove first, behind a button in the header. A pick flies to it and pins it. */
+const candsBtn = $('#candsBtn'), candList = $('#candList');
+function drawCandidates() {
+  const ranked = rankCandidates(M.nodes), label = plural(ranked.length, 'removal candidate');
+  $('#candsN').textContent = ranked.length;
+  candsBtn.disabled = !ranked.length;
+  candsBtn.setAttribute('aria-label', label);
+  candsBtn.title = ranked.length ? `${label}: identities with permissions never used${M.within}` : `No removal candidates${M.within}`;
+  candList.querySelector('ol').innerHTML = ranked.map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
+    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('');
+  if (!ranked.length) showCandidates(false);
+}
+function showCandidates(open, focus = false) {
+  candList.hidden = !open;
+  candsBtn.setAttribute('aria-expanded', String(open));
+  if (open && focus) { const first = candList.querySelector('button'); if (first) first.focus(); }
+}
+candsBtn.addEventListener('click', e => showCandidates(candList.hidden, e.detail === 0));
+candList.addEventListener('click', e => {
+  const item = e.target.closest('button[data-id]');
+  if (item) { showCandidates(false); pin(item.dataset.id, true); }
+});
+candList.addEventListener('keydown', e => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const items = [...candList.querySelectorAll('button')], at = items.indexOf(document.activeElement);
+  items[clamp(at + (e.key === 'ArrowDown' ? 1 : -1), 0, items.length - 1)].focus();
+});
+addEventListener('pointerdown', e => { if (!candList.hidden && !e.target.closest('.cands')) showCandidates(false); });
 
 addEventListener('keydown', e => {
   const active = document.activeElement;
@@ -560,6 +604,7 @@ addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); closeExcept(true); }
     return;
   }
+  if (e.key === 'Escape' && !candList.hidden) { showCandidates(false); candsBtn.focus(); return; }
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
   else if (e.key === 'Escape' && L) { if (st.pin) pin(null); else if (L.single) openNamespace(null); }
   else if ((e.key === 'Enter' || e.key === ' ') && active && active.closest('#map')) { e.preventDefault(); active.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
