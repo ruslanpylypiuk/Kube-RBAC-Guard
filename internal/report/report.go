@@ -48,7 +48,17 @@ type SubjectReport struct {
 type BindingReport struct {
 	Binding rbac.ObjectRef `json:"binding"`
 	Role    rbac.ObjectRef `json:"role"`
-	Rules   []RuleReport   `json:"rules"`
+	// Managed is set when Kubernetes maintains the binding or its role.
+	Managed Managed      `json:"managed,omitzero"`
+	Rules   []RuleReport `json:"rules"`
+}
+
+// Managed says which of a binding and its role carry
+// rbac.authorization.kubernetes.io/autoupdate=true. The API server restores
+// those on restart, so removing or narrowing them does not last.
+type Managed struct {
+	Binding bool `json:"binding,omitempty"`
+	Role    bool `json:"role,omitempty"`
 }
 
 type RuleReport struct {
@@ -87,7 +97,8 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		}
 		sr := &r.Subjects[len(r.Subjects)-1]
 		if n := len(sr.Bindings); n == 0 || sr.Bindings[n-1].Binding != g.Binding || sr.Bindings[n-1].Role != g.Role {
-			sr.Bindings = append(sr.Bindings, BindingReport{Binding: g.Binding, Role: g.Role})
+			sr.Bindings = append(sr.Bindings, BindingReport{Binding: g.Binding, Role: g.Role,
+				Managed: Managed{Binding: res.Managed[g.Binding], Role: res.Managed[g.Role]}})
 		}
 		br := &sr.Bindings[len(sr.Bindings)-1]
 		br.Rules = append(br.Rules, RuleReport{

@@ -26,6 +26,10 @@ type Result struct {
 	Removals []Removal
 	// Excluded counts binding subjects hidden by the default exclusion list.
 	Excluded int
+	// Managed holds the roles and bindings the API server reconciles
+	// (rbac.authorization.kubernetes.io/autoupdate=true). It restores them on
+	// restart, so edits to them do not last.
+	Managed map[rbac.ObjectRef]bool
 }
 
 type Removal struct {
@@ -202,7 +206,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	coveredBy := markRedundant(states, applying)
 	suggestions, notes := suggest(states, aggregated, bootstrap)
 
-	res := Result{Window: w}
+	res := Result{Window: w, Managed: bootstrap}
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {

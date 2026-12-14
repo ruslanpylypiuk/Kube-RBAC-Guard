@@ -138,3 +138,67 @@ func TestConfidenceWebhookThrottled(t *testing.T) {
 		t.Fatalf("confidence:\n%s", got)
 	}
 }
+
+// A binding says which of itself and its role Kubernetes maintains, and a
+// binding that has neither carries no managed field at all.
+func TestManagedBindings(t *testing.T) {
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: system:discovery, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{nonResourceURLs: [/api, /version], verbs: [get]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: system:discovery, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:discovery}
+  subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: dev}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: ci-discovery}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:discovery}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: ci}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: reader, namespace: ci}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: reader, namespace: ci}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: ci}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := rbac.Window{Cluster: "kind", Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)}
+	r := Build(analyze.Analyze(snap, nil, w, analyze.Options{}), w.End)
+	got := map[string]Managed{}
+	for _, s := range r.Subjects {
+		for _, b := range s.Bindings {
+			got[b.Binding.Name] = b.Managed
+		}
+	}
+	want := map[string]Managed{
+		"system:discovery": {Binding: true, Role: true},
+		"ci-discovery":     {Role: true},
+		"reader":           {},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("bindings %v, want %v", got, want)
+	}
+	for name, m := range want {
+		if got[name] != m {
+			t.Errorf("%s: managed %+v, want %+v", name, got[name], m)
+		}
+	}
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), `"managed"`); n != 2 {
+		t.Errorf(`"managed" appears %d times in the JSON, want 2 (only the two bindings that have it)`, n)
+	}
+}

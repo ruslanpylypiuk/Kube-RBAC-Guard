@@ -361,6 +361,10 @@
             "kind": "ClusterRole",
             "name": "self-review"
           },
+          "managed": {
+            "binding": true,
+            "role": true
+          },
           "rules": [
             {
               "ruleIndex": 0,
