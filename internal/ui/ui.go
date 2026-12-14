@@ -7,13 +7,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -187,6 +191,15 @@ type Server struct {
 	gen uint64
 }
 
+// body is a response kept gzipped, with the entity tag of each encoding.
+type body struct {
+	gz []byte
+	// plain is the uncompressed bytes of a static file; a view is
+	// decompressed for the rare client without gzip.
+	plain         []byte
+	gzTag, rawTag string
+}
+
 // inputs are the current Inputs and the views derived from them so far.
 type inputs struct {
 	in Inputs
@@ -194,11 +207,11 @@ type inputs struct {
 	err     error
 	expires time.Time
 	gen     uint64
-	views   map[string][]byte
+	views   map[string]body
 }
 
 func (s *Server) Handler() http.Handler {
-	files, err := fs.Sub(web, "web")
+	files, err := staticFiles()
 	if err != nil {
 		panic(err)
 	}
@@ -207,11 +220,107 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/exceptions", s.listExceptions)
 	mux.HandleFunc("POST /api/v1/exceptions", s.writer(s.createException))
 	mux.HandleFunc("DELETE /api/v1/exceptions/{id}", s.writer(s.deleteException))
-	// Not the file server: its errors drop Cache-Control.
-	mux.HandleFunc("GET /api/", http.NotFound)
-	mux.HandleFunc("GET /auth/", http.NotFound)
-	mux.Handle("GET /", http.FileServerFS(files))
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		f, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", f.ctype)
+		// Revalidated on every load, so a new build is picked up at once.
+		w.Header().Set("Cache-Control", "no-cache")
+		respond(w, r, f.body)
+	})
 	return headers(s.Auth.Name(), s.ReadOnly, s.Auth.Handler(mux))
+}
+
+type file struct {
+	ctype string
+	body
+}
+
+// staticFiles reads the front end once, each file gzipped where that makes
+// it smaller. "/" serves index.html.
+func staticFiles() (map[string]file, error) {
+	out := map[string]file{}
+	err := fs.WalkDir(web, "web", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		plain, err := web.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		f := file{ctype: mime.TypeByExtension(path.Ext(name)), body: body{plain: plain, rawTag: etag(plain)}}
+		if f.ctype == "" {
+			f.ctype = http.DetectContentType(plain)
+		}
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		zw.Write(plain)
+		if err := zw.Close(); err != nil {
+			return err
+		}
+		if buf.Len() < len(plain) {
+			f.gz, f.gzTag = buf.Bytes(), etag(buf.Bytes())
+		}
+		out[strings.TrimPrefix(name, "web")] = f
+		return nil
+	})
+	out["/"] = out["/index.html"]
+	return out, err
+}
+
+func etag(b []byte) string {
+	sum := sha256.Sum256(b)
+	return `"` + hex.EncodeToString(sum[:12]) + `"`
+}
+
+// respond answers with b gzipped when the client accepts it, and with 304
+// when the client already holds that encoding's entity tag.
+func respond(w http.ResponseWriter, r *http.Request, b body) {
+	h := w.Header()
+	gz := b.gz != nil && acceptsGzip(r.Header.Get("Accept-Encoding"))
+	tag := b.rawTag
+	if gz {
+		tag = b.gzTag
+	}
+	if b.gz != nil {
+		h.Set("Vary", "Accept-Encoding")
+	}
+	h.Set("ETag", tag)
+	if noneMatch(r.Header.Get("If-None-Match"), tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	switch {
+	case gz:
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Length", strconv.Itoa(len(b.gz)))
+		w.Write(b.gz)
+	case b.plain != nil:
+		h.Set("Content-Length", strconv.Itoa(len(b.plain)))
+		w.Write(b.plain)
+	default:
+		zr, err := gzip.NewReader(bytes.NewReader(b.gz))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer zr.Close()
+		io.Copy(w, zr)
+	}
+}
+
+// noneMatch reports whether an If-None-Match header names tag, compared
+// weakly as RFC 9110 asks.
+func noneMatch(header, tag string) bool {
+	for _, t := range strings.Split(header, ",") {
+		if t = strings.TrimSpace(t); t == "*" || strings.TrimPrefix(t, "W/") == tag {
+			return true
+		}
+	}
+	return false
 }
 
 func headers(mode string, readOnly bool, next http.Handler) http.Handler {
@@ -235,25 +344,13 @@ func (s *Server) serveView(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "idle must be one of "+idleNames)
 		return
 	}
-	body, err := s.view(r.Context(), preset)
+	b, err := s.view(r.Context(), preset)
 	if err != nil {
 		jsonError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Vary", "Accept-Encoding")
-	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
-		w.Write(body)
-		return
-	}
-	zr, err := gzip.NewReader(bytes.NewReader(body))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	io.Copy(w, zr)
+	respond(w, r, b)
 }
 
 func jsonError(w http.ResponseWriter, code int, msg string) {
@@ -280,54 +377,54 @@ func acceptsGzip(header string) bool {
 // view returns the cached body for an idle preset, deriving it when it is
 // missing or stale. A request that gives up stops waiting but does not
 // cancel the shared computation.
-func (s *Server) view(ctx context.Context, preset string) ([]byte, error) {
+func (s *Server) view(ctx context.Context, preset string) (body, error) {
 	s.mu.Lock()
 	cur, gen := s.cur, s.gen
 	fresh := cur != nil && cur.gen == gen && s.Now().Before(cur.expires)
-	var body []byte
+	var b body
 	if fresh {
-		body = cur.views[preset]
+		b = cur.views[preset]
 	}
 	s.mu.Unlock()
 	if fresh && cur.err != nil {
-		return nil, cur.err
+		return body{}, cur.err
 	}
-	if body != nil {
-		return body, nil
+	if b.gz != nil {
+		return b, nil
 	}
 	// A request after a write never joins a computation that began before it.
 	ch := s.flight.DoChan(fmt.Sprintf("view %s@%d", preset, gen), func() (any, error) { return s.derive(preset, gen) })
 	select {
 	case res := <-ch:
 		if res.Err != nil {
-			return nil, res.Err
+			return body{}, res.Err
 		}
-		return res.Val.([]byte), nil
+		return res.Val.(body), nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return body{}, ctx.Err()
 	}
 }
 
-func (s *Server) derive(preset string, gen uint64) ([]byte, error) {
+func (s *Server) derive(preset string, gen uint64) (body, error) {
 	cur, err := s.current(gen)
 	if err != nil {
-		return nil, err
+		return body{}, err
 	}
 	s.mu.Lock()
-	body := cur.views[preset]
+	b := cur.views[preset]
 	s.mu.Unlock()
-	if body != nil {
-		return body, nil
+	if b.gz != nil {
+		return b, nil
 	}
-	if body, err = encode(cur.in.View(idlePresets[preset])); err != nil {
-		return nil, err
+	if b, err = encode(cur.in.View(idlePresets[preset])); err != nil {
+		return body{}, err
 	}
 	// Derived from inputs that a write has since made stale, it is still
 	// served to those waiting, but never from the cache.
 	s.mu.Lock()
-	cur.views[preset] = body
+	cur.views[preset] = b
 	s.mu.Unlock()
-	return body, nil
+	return b, nil
 }
 
 // current returns the inputs for generation gen: the cached ones while they
@@ -351,7 +448,7 @@ func (s *Server) current(gen uint64) (*inputs, error) {
 				if err == nil {
 					in := cur.in
 					in.Exceptions, in.At = exceptions, now.UTC()
-					return s.replace(&inputs{in: in, expires: cur.expires, gen: gen, views: map[string][]byte{}}), nil
+					return s.replace(&inputs{in: in, expires: cur.expires, gen: gen, views: map[string]body{}}), nil
 				}
 				s.Logf("view: reread exceptions: %v", err)
 			}
@@ -372,7 +469,7 @@ func (s *Server) current(gen uint64) (*inputs, error) {
 		if in.Window.EventsSeen == 0 && now.Add(retry).Before(expires) {
 			expires = now.Add(retry)
 		}
-		return s.replace(&inputs{in: in, expires: expires, gen: gen, views: map[string][]byte{}}), nil
+		return s.replace(&inputs{in: in, expires: expires, gen: gen, views: map[string]body{}}), nil
 	})
 	if err != nil {
 		return nil, err
@@ -395,16 +492,17 @@ func (s *Server) invalidate() {
 	s.mu.Unlock()
 }
 
-func encode(v View) ([]byte, error) {
+func encode(v View) (body, error) {
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
-	if err := json.NewEncoder(zw).Encode(v); err != nil {
-		return nil, err
+	plain := sha256.New()
+	if err := json.NewEncoder(io.MultiWriter(zw, plain)).Encode(v); err != nil {
+		return body{}, err
 	}
 	if err := zw.Close(); err != nil {
-		return nil, err
+		return body{}, err
 	}
-	return buf.Bytes(), nil
+	return body{gz: buf.Bytes(), gzTag: etag(buf.Bytes()), rawTag: `"` + hex.EncodeToString(plain.Sum(nil)[:12]) + `"`}, nil
 }
 
 // Health answers /healthz with 200 while the process serves.

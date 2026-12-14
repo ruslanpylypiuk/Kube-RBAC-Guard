@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,6 +166,80 @@ func TestViewGzip(t *testing.T) {
 	}
 }
 
+// A poll that already holds the view gets 304 and no body until the view
+// changes. Each encoding has its own tag.
+func TestViewNotModified(t *testing.T) {
+	var events atomic.Int64
+	events.Store(3)
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) { return inputsWith(events.Load()), nil })
+	h := s.Handler()
+	first := get(h, "/api/v1/view", "Accept-Encoding", "gzip")
+	tag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || !strings.HasPrefix(tag, `"`) {
+		t.Fatalf("first: %d, ETag %q", first.Code, tag)
+	}
+	for _, inm := range []string{tag, "W/" + tag, `"other", ` + tag, "*"} {
+		w := get(h, "/api/v1/view", "Accept-Encoding", "gzip", "If-None-Match", inm)
+		if w.Code != http.StatusNotModified || w.Body.Len() != 0 || w.Header().Get("ETag") != tag || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("If-None-Match %s: %d, %d bytes, %v", inm, w.Code, w.Body.Len(), w.Header())
+		}
+	}
+	plain := get(h, "/api/v1/view", "If-None-Match", tag)
+	if plain.Code != http.StatusOK || plain.Header().Get("ETag") == tag || plain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("without gzip, the gzip tag matched: %d %v", plain.Code, plain.Header())
+	}
+	if w := get(h, "/api/v1/view", "If-None-Match", plain.Header().Get("ETag")); w.Code != http.StatusNotModified {
+		t.Errorf("plain tag: %d", w.Code)
+	}
+
+	events.Store(4)
+	c.add(5 * time.Minute)
+	w := get(h, "/api/v1/view", "Accept-Encoding", "gzip", "If-None-Match", tag)
+	if w.Code != http.StatusOK || w.Header().Get("ETag") == tag || w.Body.Len() == 0 {
+		t.Fatalf("a changed view: %d %v", w.Code, w.Header())
+	}
+}
+
+// The front end is gzipped once, served gzipped to clients that accept it,
+// revalidated on every load and answered 304 while unchanged.
+func TestStaticFilesGzipAndRevalidate(t *testing.T) {
+	s, _ := newServer(auth.None{}, static(inputsWith(1)))
+	h := s.Handler()
+	want, err := web.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := get(h, "/app.js", "Accept-Encoding", "gzip")
+	hd := gz.Header()
+	if gz.Code != http.StatusOK || hd.Get("Content-Encoding") != "gzip" || hd.Get("Cache-Control") != "no-cache" ||
+		hd.Get("Vary") != "Accept-Encoding" || hd.Get("ETag") == "" || hd.Get("Content-Length") != strconv.Itoa(gz.Body.Len()) {
+		t.Fatalf("gzip: %d %v", gz.Code, hd)
+	}
+	if gz.Body.Len() >= len(want)/2 {
+		t.Errorf("app.js gzipped to %d of %d bytes", gz.Body.Len(), len(want))
+	}
+	zr, err := gzip.NewReader(gz.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(zr); !bytes.Equal(got, want) {
+		t.Fatal("gzipped app.js differs from the embedded file")
+	}
+	if w := get(h, "/app.js", "Accept-Encoding", "gzip", "If-None-Match", hd.Get("ETag")); w.Code != http.StatusNotModified || w.Body.Len() != 0 {
+		t.Errorf("revalidate: %d, %d bytes", w.Code, w.Body.Len())
+	}
+	plain := get(h, "/app.js")
+	if plain.Code != http.StatusOK || !bytes.Equal(plain.Body.Bytes(), want) || plain.Header().Get("ETag") == hd.Get("ETag") {
+		t.Fatalf("plain: %d %v", plain.Code, plain.Header())
+	}
+	if get(h, "/").Body.String() != get(h, "/index.html").Body.String() {
+		t.Error("/ is not index.html")
+	}
+	if w := get(h, "/icons/"); w.Code != http.StatusNotFound {
+		t.Errorf("a directory: %d", w.Code)
+	}
+}
+
 // Concurrent requests share one read, and it is reused until the refresh
 // interval passes.
 func TestViewIsComputedOncePerRefresh(t *testing.T) {
@@ -219,7 +295,7 @@ func TestViewSurvivesACanceledRequest(t *testing.T) {
 		t.Fatalf("canceled request: %v", err)
 	}
 	close(release)
-	if body, err := s.view(context.Background(), ""); err != nil || body == nil {
+	if b, err := s.view(context.Background(), ""); err != nil || b.gz == nil {
 		t.Fatalf("view after a canceled request: %v", err)
 	}
 	if sawCancel.Load() {

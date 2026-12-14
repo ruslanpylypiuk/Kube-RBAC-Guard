@@ -21,6 +21,7 @@ const IDLE = [['1h', 1], ['6h', 6], ['24h', 24], ['7d', 168], ['30d', 720]].map(
 const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', cam: null };
 let raw = null;   // the view as the server sent it
 let rawIdle = ''; // the idle preset it was fetched with
+let rawTag = '';  // its entity tag, sent with each poll
 let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
 let readOnly = false; // the server refuses exceptions, so the page offers none
@@ -581,14 +582,15 @@ let loads = 0;
 /* force redraws even an unchanged view, after a change made here. */
 async function load(force = false) {
   const idle = st.idle, seq = ++loads;
-  const next = await loadView(idle);
+  const next = await loadView(idle, !force && raw && idle === rawIdle ? rawTag : '');
   // a later load, for another threshold, has the newer answer
   if (seq !== loads) return;
   $('#signout').hidden = next.auth !== 'oidc';
   readOnly = next.readOnly;
-  if (!force && raw && idle === rawIdle && next.view.generatedAt === raw.generatedAt) return;
+  if (!next.view) return;
   raw = next.view;
   rawIdle = idle;
+  rawTag = next.etag;
   const scroll = panel.scrollTop;
   render();
   panel.scrollTop = scroll;

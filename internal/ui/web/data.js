@@ -11,13 +11,18 @@ function reloadForSignIn() {
   return new Promise(() => {});
 }
 
-/* Resolves to { view, auth, readOnly }. idle is one of the server's presets, or '' for the whole window. */
-export async function loadView(idle) {
-  const res = await fetch(VIEW_URL + (idle ? '?idle=' + encodeURIComponent(idle) : ''), { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' });
+/* Resolves to { view, etag, auth, readOnly }. idle is one of the server's presets, or '' for the whole window. Given the
+   entity tag of the view the page holds, view is null while the server's view is still that one (304, nothing to parse). */
+export async function loadView(idle, etag = '') {
+  const headers = { Accept: 'application/json' };
+  if (etag) headers['If-None-Match'] = etag;
+  const res = await fetch(VIEW_URL + (idle ? '?idle=' + encodeURIComponent(idle) : ''), { headers, cache: 'no-store', credentials: 'same-origin' });
+  const meta = { auth: res.headers.get('X-KRG-Auth') || 'none', readOnly: res.headers.get('X-KRG-Read-Only') === 'true' };
+  if (res.status === 304) return { view: null, etag, ...meta };
   const json = (res.headers.get('Content-Type') || '').includes('json');
   if (res.status === 401 || (res.redirected && !json)) return reloadForSignIn();
-  if (!res.ok || !json) throw new Error(`The server answered ${res.status} ${res.statusText}`.trim() + '.');
-  return { view: await res.json(), auth: res.headers.get('X-KRG-Auth') || 'none', readOnly: res.headers.get('X-KRG-Read-Only') === 'true' };
+  if (!res.ok || !json) throw Object.assign(new Error(`The server answered ${res.status} ${res.statusText}`.trim() + '.'), { status: res.status });
+  return { view: await res.json(), etag: res.headers.get('ETag') || '', ...meta };
 }
 
 /* Adds an exception (POST with its body) or removes one (DELETE with its id). Resolves to the server's answer;
