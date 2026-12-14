@@ -25,8 +25,14 @@ let panelW = 0;
 const panelWidth = () => Math.min(panelW ||= parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--panel-w')) || 0, innerWidth);
 
 /* One row per set of resources that share an API group and the same verdict for every verb. A verb granted by several
-   rules reads used if any used it, else never used if any left it unexcepted. */
+   rules reads used if any used it, else never used if any left it unexcepted. Kept per binding of the current view. */
+const rowsCache = new WeakMap();
 function rowsFor(binding) {
+  let rows = rowsCache.get(binding);
+  if (!rows) rowsCache.set(binding, rows = groupRows(binding));
+  return rows;
+}
+function groupRows(binding) {
   const managed = managedBinding(binding);
   const resources = new Map();
   for (const rule of binding.rules || []) for (const p of rule.permissions || []) {
@@ -182,19 +188,28 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   let sp = screenOf(L, p);
   const reach = sp.r + 32;
   const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;
-  const plans = LIMITS.map(limits => plan(node, bottom - top, limits, unusedLabel));
-  const roomiest = fits => plans.find(fits) || plans[plans.length - 1];
+  // planned only as far as needed: roomiest first, stopping at the first that fits
+  const plans = [], planAt = i => plans[i] || (plans[i] = plan(node, bottom - top, LIMITS[i], unusedLabel));
+  const firstPlan = fits => { for (let i = 0; i < LIMITS.length; i++) if (fits(planAt(i))) return planAt(i); };
+  const roomiest = fits => firstPlan(fits) || planAt(LIMITS.length - 1);
   let c;
   if (pinned && slide) {
     const bx = sp.x - L.shift.x, by = sp.y - L.shift.y, leftmost = Math.max(sp.r + 30, 66);
     c = roomiest(c => leftmost + reach + c.w + EDGE <= viewW);
+    // with no room for the chain the node alone is kept clear of the panel
+    const right = c.w + EDGE * 2 <= viewW ? viewW - reach - c.w - EDGE : viewW - leftmost;
     const shift = {
-      x: clamp(bx, leftmost, Math.max(leftmost, viewW - reach - c.w - EDGE)) - bx,
+      x: clamp(bx, leftmost, Math.max(leftmost, right)) - bx,
       y: clamp(by, top + sp.r, Math.max(top + sp.r, bottom - sp.r - 24)) - by,
     };
     if (shift.x !== L.shift.x || shift.y !== L.shift.y) { L.shift = shift; setCamera(mapEl, L); sp = screenOf(L, p); }
   } else {
-    c = plans.find(c => fitsRight(c) || fitsLeft(c)) || roomiest(c => c.w <= viewW - EDGE * 2);
+    c = firstPlan(c => fitsRight(c) || fitsLeft(c)) || roomiest(c => c.w <= viewW - EDGE * 2);
+  }
+  // beside a pinned panel in a narrow window: no chain rather than one under the panel; the panel has it all
+  if (pinned && c.w > viewW - EDGE * 2) {
+    chainEl.innerHTML = '';
+    return 'none';
   }
   const workload = node.type === 'workload';
   const labelH = (p.r + 18) * L.s + (workload ? 22 : 8);

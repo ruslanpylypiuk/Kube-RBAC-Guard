@@ -515,7 +515,7 @@ form.except input:focus { outline: none; border-color: var(--accent); }
 .foot { margin: 28px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; max-width: 62ch; text-wrap: pretty; }
 
 @media (max-width: 1600px) { body.pinned #sysLabel, body.pinned .cands-label { display: none; } }
-@media (max-width: 1240px) { body.pinned .idle-label { display: none; } }
+@media (max-width: 1400px) { body.pinned .idle-label { display: none; } }
 @media (max-width: 1100px) { .cands-label { display: none; } }
 @media (max-width: 900px) { .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; } #sysLabel, .brand span, .idle-label { display: none; } }
 @media (prefers-reduced-motion: reduce) {

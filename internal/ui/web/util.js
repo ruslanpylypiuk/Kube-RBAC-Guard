@@ -12,9 +12,18 @@ export const UI = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Rob
 export const MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 
 const ruler = document.createElement('canvas').getContext('2d');
+// measured once per font and text: hovering draws the same labels again and again
+const widths = new Map();
+let rulerFont = '';
 export function textWidth(text, font) {
-  ruler.font = font;
-  return ruler.measureText(text).width;
+  const key = font + '\n' + text;
+  let w = widths.get(key);
+  if (w === undefined) {
+    if (widths.size > 20000) widths.clear();
+    if (rulerFont !== font) ruler.font = rulerFont = font;
+    widths.set(key, w = ruler.measureText(text).width);
+  }
+  return w;
 }
 export function fit(text, font, max) {
   if (textWidth(text, font) <= max) return text;

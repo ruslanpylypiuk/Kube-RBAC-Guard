@@ -89,7 +89,10 @@ function render() {
   drawIdle();
   drawNotice();
   drawCandidates();
-  $('#sysLabel').textContent = `Hide system identities (${M.quiet})`;
+  // the label hides in a narrow window; the switch keeps its name
+  const sysText = `Hide system identities (${M.quiet})`;
+  $('#sysLabel').textContent = sysText;
+  $('#sys').setAttribute('aria-label', sysText);
   const wanted = M.byId.get(st.pin || st.hover);
   if (wanted) {
     if (wanted.quiet) st.hideSystem = false;
@@ -194,10 +197,13 @@ function drawFocusChain(quiet) {
   const id = st.pin || st.hover, p = id && L.pos.get(id);
   clearMarks('shared');
   clearMarks('under');
-  chainEl.classList.add('snap');
-  chainEl.style.transform = '';
-  chainEl.getBoundingClientRect();
-  chainEl.classList.remove('snap');
+  // a chain moved with the camera snaps back without its transition; the reflow is only needed then
+  if (chainEl.style.transform) {
+    chainEl.classList.add('snap');
+    chainEl.style.transform = '';
+    chainEl.getBoundingClientRect();
+    chainEl.classList.remove('snap');
+  }
   chainAt = null;
   if (!p) { chainEl.innerHTML = ''; return; }
   chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
@@ -613,7 +619,8 @@ addEventListener('keydown', e => {
     if (e.key === '0') fitCamera(); else zoomBy(e.key === '+' || e.key === '=' ? STEP : 1 / STEP);
   }
 });
-addEventListener('resize', () => { if (M) redraw(); });
+let resizing = 0;
+addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => { if (M) redraw(); }); });
 addEventListener('hashchange', () => {
   readHash();
   if (raw && st.idle !== rawIdle) load().catch(() => {});
