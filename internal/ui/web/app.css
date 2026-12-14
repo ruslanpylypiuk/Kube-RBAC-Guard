@@ -77,14 +77,14 @@ svg.k { display: inline-block; flex: none; vertical-align: -3px; width: 16px; he
 svg.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 body.blank .search, body.blank .switch { visibility: hidden; }
 
-/* ---------- top controls float on the map ---------- */
+/* ---------- the bars above and below the map: opaque, so the map moves under them ---------- */
 .bar {
   position: fixed; inset: 0 0 auto 0; height: 60px; z-index: 5;
   display: grid; grid-template-columns: auto minmax(150px, 340px) 1fr; align-items: center; gap: 28px;
-  padding: 0 24px; pointer-events: none; transition: right .42s var(--ease);
+  padding: 0 24px; transition: right .42s var(--ease);
+  background: var(--surface); border-bottom: 1px solid var(--line);
 }
-body.pinned .bar { right: min(var(--panel-w), 100vw); }
-.bar > * { pointer-events: auto; }
+body.pinned .bar, body.pinned #foot { right: min(var(--panel-w), 100vw); }
 .brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; min-width: 0; }
 .brand img { width: 24px; height: 24px; }
 .brand strong { font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
@@ -99,7 +99,7 @@ body.pinned .bar { right: min(var(--panel-w), 100vw); }
 }
 .search input {
   width: 100%; height: 34px; padding: 0 34px; border-radius: 10px;
-  border: 1px solid var(--line); background: var(--surface); caret-color: var(--accent);
+  border: 1px solid var(--line); background: var(--well); caret-color: var(--accent);
 }
 .search input::placeholder { color: var(--muted); }
 .search input:focus { outline: none; border-color: var(--accent); }
@@ -152,10 +152,12 @@ body.pinned .bar { right: min(var(--panel-w), 100vw); }
 #crumb .btn { height: 28px; padding: 0 10px 0 6px; border-radius: 8px; }
 #crumb .btn svg { width: 14px; height: 14px; }
 
-.legend {
-  position: absolute; left: 24px; bottom: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px;
-  color: var(--muted); font-size: 12px; max-width: calc(100% - 48px); pointer-events: none;
+#foot {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; min-height: 40px;
+  display: flex; align-items: center; gap: 8px 20px; padding: 6px 16px 6px 24px;
+  background: var(--surface); border-top: 1px solid var(--line); transition: right .42s var(--ease);
 }
+.legend { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; color: var(--muted); font-size: 12px; }
 .legend > span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .legend svg { width: 18px; height: 18px; overflow: visible; fill: none; }
 .legend .track { stroke: var(--track); }
