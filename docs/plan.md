@@ -179,7 +179,7 @@ Verification:
 
 - [x] PR 6: tests send a recorded EventList, kill the store mid-flush (Flush returns an error) and assert the response is non-2xx and nothing was counted. A redelivered batch counts once. A body over the cap gets 413. A malformed body gets 400. (`internal/collect/webhook_test.go`, `internal/source/webhook_test.go`; every 200 is also checked to follow its commit, and webhook counts equal the file source's on the same events.)
 - [x] PR 7: test scrapes `/metrics` after a fixture run and asserts the counters equal the window's counts. (`internal/metrics/metrics_test.go`, file and webhook runs, plus `/healthz` 503 after a failed flush.)
-- [x] PR 8: `helm lint` and `helm template` for both modes pass. The rendered ClusterRole has only `get, list, watch` on the four RBAC resources. (`make chart-check`.)
+- [x] PR 8: `helm lint` and `helm template` for both modes pass. The rendered ClusterRole has only `list` on the four RBAC resources (`get, list, watch` until phase 2b found nothing gets or watches). (`make chart-check`.)
 - [x] PR 9, live on k3s. File mode: the DaemonSet pod tails `/var/log/kubernetes/audit.log` on the server node. Webhook mode: k3s is started with `--audit-webhook-config-file` pointing at the chart's NodePort on `127.0.0.1`. Both modes pass the same predicate as phase 1 (`make e2e-k3s`). Restarting the collector pod mid-run in file mode leaves the verdicts unchanged. (`make e2e-k3s-incluster`: the file-mode collector is stopped, the scenario's watch runs while none is up, and the restarted pod must count it from its cursor.)
 
 Built as planned, with these differences:
@@ -195,11 +195,22 @@ Out of scope for phase 2: high availability for webhook mode (needs `store.Postg
 
 ## Phase 2b: web UI
 
-Goal: an operator opens a page and sees every Role and ClusterRole in the cluster, which of its permissions were used in the window and which were not, and drills from the cluster down to a single binding and rule. Read-only. Sign-in with the common schemes. Collection is never affected by the UI.
+Goal: an operator opens a page and sees every Role and ClusterRole in the cluster, which of its permissions were used in the window and which were not, and drills from the cluster down to a single binding and rule. Read-only toward the cluster: the UI's one write is an [exception](#exceptions-keeping-a-rarely-used-permission), kept in the tool's own database. Sign-in with the common schemes. Collection is never affected by the UI.
 
 ### Interaction: calm map, detail on focus
 
 Chosen after three prototype rounds (tables and lists, then a node-link graph and a zoomable treemap, all rejected by the operator as tables or as overloaded). The default screen is a dark map: namespaces as soft regions, one ring per workload with the Kubernetes resource icon inside (Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod), the ring's arc the share of its granted permissions never used. ServiceAccounts with no running pod, users and groups are smaller secondary nodes. No edges, roles or permissions are drawn until the operator hovers a node: then everything else dims and that node's chain appears beside it, workload, ServiceAccount, binding, role, and one row per rule with a chip per verb (used with its request count, never used, unobservable). Click pins it and opens a panel with the chain in text, a resources by verbs grid per rule, and the narrowed rule as copyable YAML. Icons: the Kubernetes community icon set (Apache-2.0).
+
+Changed after the operator used it on k3s:
+
+- Never used is amber everywhere and never struck through: a marker highlight behind the verb in the chain and the legend, with the hollow dot kept as the shape cue, and the same amber for the ring arcs, the meter, the counts, the tags and the grid cells. Used stays a green dot with its count, unobservable a grey dashed dot in italics.
+- "Unused if idle for" in the header: whole window, 3 days, 1 week or 1 month, all three always offered, 1 week by default ([round 6](#round-6-operator-feedback)). The choice is in the hash (`idle=3d`, `idle=all` for the whole window, nothing for the default), refetches the view, and the chain, panel, legend and footer say "not used in the last 3 days" instead of "never used", or "not used in the 4h 13m observed" while the window is shorter than the threshold.
+- "Hide system identities" (on by default) hides every system identity: control-plane subjects, `system:` users and groups, and the workloads and ServiceAccounts in `kube-system`, and counts them. The removal candidates follow it ([round 6](#round-6-operator-feedback), which reverses [the fix round](#fix-round-after-the-ux-and-code-review)).
+- The map pans and zooms: drag with the mouse or one finger, zoom with the wheel or a pinch around the pointer, or with the footer's zoom out, zoom level, zoom in and fit buttons, and the keys `+`, `-` and `0`. Zoom stays between half the fit scale and 3x, and part of the map always stays on screen. A drag never counts as a click. The focused chain moves with its node while the camera moves and is redrawn at the new scale once it settles. The camera is in the hash (`zoom=1.60&at=x,y`, the map point at the window's centre), survives data refreshes and resizes, and resets on fit and on opening or leaving a namespace. Pinning or picking a search hit still slides the map so the node and its chain are in view. The page opens fitted.
+- The header and the footer (legend, status line, zoom controls) are opaque bars, so the map moves under them.
+- The never-used marker wraps its hollow dot and the verb, with the same room on both sides, in the chain and the legend.
+- Roles Kubernetes manages are not removal candidates. On k3s 782 of the 1,095 granted permissions sat in roles annotated `rbac.authorization.kubernetes.io/autoupdate=true`, which the API server restores on restart, so editing them is reverted. When Kubernetes manages both a binding and its role, their never-used verbs get a grey marker with the hollow dot (tooltip and legend: managed by Kubernetes, edits are reverted on restart) and count as "managed by Kubernetes": the ring arcs, the meter, the amber counts, the chain's header and "Uses X of Y" count only the never-used permissions the operator can remove, and name the managed ones apart. A managed role's pill and panel card carry a `managed` badge; the panel explains it and offers no narrowed copy or rule edit, only the note on the annotation. A binding of the operator's own to a managed role (on k3s `helm-kube-system-traefik` grants `cluster-admin` to `kube-system/helm-traefik`) stays amber: the binding can be removed, or pointed at a narrower role, and muting it would hide the widest grants. Its role still offers no narrowed copy.
+- While the observed window (`observedFrom`, or `start`, to `end`) is under 7 days, a quiet strip under the header says "Observed for 4h 13m. Permissions used less often, such as by daily jobs or weekly backups, show as never used. Collect for at least 7 days before removing anything." The map fits below it. Dismissing it is remembered per cluster and window start, so it returns when the collector starts a new window.
 
 ### Data shape: `GET /api/v1/view`
 
@@ -213,6 +224,24 @@ View        report     report.Report, built with IncludeSystem: true; each subje
                        pods resolved to their top owner: Pod -> ReplicaSet -> Deployment, Pod -> Job -> CronJob,
                        DaemonSet, StatefulSet; a pod without an owner is its own workload
             generatedAt
+            report.subjects[].bindings[].managed  {binding, role}: which of the two carry
+                       rbac.authorization.kubernetes.io/autoupdate=true; omitted when neither does, so the
+                       default JSON report changes by the bootstrap bindings alone and Markdown not at all
+            report.subjects[].bindings[].rules[].staysInRole  true when an unused rule stays because other
+                       identities use it through the role, or an exception keeps it; omitted when false
+            idlePresets         [{name, seconds}]  the thresholds the server accepts, in order
+            exceptionDurations  [{name, seconds}]  the exception lengths it accepts (0: never lapses)
+            dataLoss   []string, omitted when empty: the confidence lines that mean activity is missing
+                       (object names not recorded, log gaps, webhook batches rejected or throttled,
+                       malformed lines), in that order
+
+GET /api/v1/view?idle=3d|7d|30d           absent or empty: the whole window; any other value: 400
+            a permission counts as used only if its last use is within idle before window.end
+            (the end, not the clock, so a stopped collector still gives a meaningful view): usage
+            is filtered before analyze, so verdicts, narrowed rules, removable bindings and the
+            summary agree. report.window.start becomes max(start, end - idle), window.observedFrom
+            keeps the collector's start, and confidence[0] names the threshold. Request counts
+            still include earlier requests of the same kind.
 ```
 
 The client joins workloads to report subjects by `system:serviceaccount:<namespace>:<serviceAccount>`. A ServiceAccount used by several workloads shows its chain on each. The server reads pods, ReplicaSets and Jobs with `list` (added to the chart's read-only ClusterRole; still no write verbs).
@@ -220,10 +249,11 @@ The client joins workloads to report subjects by `system:serviceaccount:<namespa
 ### Server: `kuberbacguard serve`
 
 - New subcommand. `store.OpenReadOnly` (no schema or migrations, `query_only`, `Usage` read in one transaction so a read never tears across a flush). Until the database exists, or while it has no events, the API returns an empty state and the page says "waiting for the collector"; `serve` never crash-loops on a missing file.
-- RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). The view is computed once per refresh behind one in-flight computation and cached as gzipped JSON bytes; requests serve the bytes.
+- RBAC snapshot from the API (or `--snapshot-file`), refreshed every `--refresh` (default 5m, matching the collector). The inputs (usage and window, exceptions, RBAC snapshot, workloads) are read once per refresh, behind one in-flight read. Each idle preset's view (and the whole window's) is derived from them in memory when first asked for, behind one in-flight derivation per preset, and cached as gzipped JSON bytes with an entity tag; requests serve the bytes, and `If-None-Match` answers `304`. All cached views go stale together at each refresh, so at most six are held. An exception write rereads only the exceptions.
+- Static files are gzipped once at start (kept only when smaller) and served with an entity tag and `Cache-Control: no-cache`, so a browser revalidates each and picks up a new build. No directory listings.
 - Routes on `--listen`: `GET /` (embedded UI), `GET /api/v1/view`, `/auth/*`. `GET /healthz` on a separate `--health-listen` address, so kubelet probes work when the UI listens on loopback.
 - Front end embedded with `go:embed`, vanilla ES modules and CSS, no build step and no CDN (air-gapped clusters, strict CSP).
-- Chart: a second container in the collector's pod, `ui.enabled: false` by default. It shares the PVC and ServiceAccount (read-only RBAC is enough). It has a liveness probe and no readiness probe, discovers the OIDC issuer lazily, and has its own `ui.resources` and `GOMEMLIMIT`, so an unready or OOM-killed UI never takes the pod out of the webhook Service. It runs as non-root even in file mode: the pod sets `fsGroup`, and the collector creates the database group-writable (umask `0007`), so the UI can write the `-shm` file. A `ui` Service and `networkPolicy.uiFrom` admit the Ingress controller.
+- Chart: a second container in the collector's pod, `ui.enabled: false` by default. It shares the PVC and ServiceAccount (read-only RBAC is enough). It has a liveness probe and no readiness probe, discovers the OIDC issuer lazily, and has its own `ui.resources` and `GOMEMLIMIT`, so an unready or OOM-killed UI never takes the pod out of the webhook Service. It runs as non-root even in file mode: the pod sets `fsGroup`, and the collector creates the database group-writable (umask `0007`), so the UI can write the `-shm` file and the `exceptions` table. A `ui` Service and `networkPolicy.uiFrom` admit the Ingress controller.
 
 ### Authentication: `--auth`
 
@@ -238,7 +268,102 @@ Sessions (oidc): an AES-GCM sealed cookie with subject, email and expiry only (t
 
 Headers on every response: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/api/*` and `/auth/*`. Every signed-in user sees everything: the page is a map of who can do what, so the allow lists decide who may see it.
 
-Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the read-only ClusterRole does not have), per-viewer filtering, report downloads (the CLI writes them), and any write (applying a suggested rule).
+Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the read-only ClusterRole does not have), per-viewer filtering, report downloads (the CLI writes them), and any write to the cluster (applying a suggested rule).
+
+### Exceptions: keeping a rarely used permission
+
+The operator asked to except a never-used permission for 1 week, 1 month or for good, so that a monthly backup's `get secrets` stops reading as a removal candidate. This is the UI's first write. It writes the tool's own database only, never the cluster.
+
+```
+Exception   id          random text (crypto/rand), portable to another store
+            cluster
+            subject     {kind, namespace, name}
+            binding     {kind, namespace, name}   a grant is subject + binding + role + rule,
+            role        {kind, namespace, name}   so the exception names the binding too
+            scope       {kind: subject}                                         every grant of the subject, in every
+                                                                                binding, now and later; no binding or role
+                        {kind: binding}                                         every rule through this binding
+                        {kind: rule, ruleIndex}                                 one rule
+                        {kind: permission, ruleIndex, verb, apiGroup, resource} one permission
+                        {kind: permission, ruleIndex, verb, nonResourceURL}
+                        closed: unexported fields and constructors; the JSON refuses unknown fields
+                        and impossible combinations (resource and URL, neither, an apiGroup with a URL)
+            until       absent: never lapses
+            reason      optional, at most 200 characters, no control characters
+            createdBy   the signed-in user: "local" with auth none, the basic user, the OIDC email
+                        (or subject), the proxy header
+            createdAt
+```
+
+Semantics:
+
+- A permission that reads Unused and is covered by an active exception reads Excepted, a new value of the closed `Verdict` enum. Used and Unobservable are never excepted, and matching, request counts and Redundant do not change. A grant reads Used, then Unobservable, then Excepted, then Unused, so an Unused grant still means the whole grant can go.
+- The narrowed rule keeps excepted permissions. A binding whose only never-used grants are excepted is not removable. A rule excepted through one binding of a role it shares with other bindings stays in the role, and those bindings are told to drop the subject instead.
+- Expired rows are ignored when read, never deleted. Excepting the same target and scope again replaces the earlier exception.
+- `report` honours exceptions: "Excepted until 2026-12-21 by alice (monthly backup)" in the rule details, an Exceptions table, "N excepted" in the summary, and `summary.excepted` and `exceptions` in JSON. `report --ignore-exceptions` sets them aside.
+
+Storage: an `exceptions` table in the same SQLite database, created by the collector's schema (`store.Open`). `serve` reads it in the read-only transaction that reads usage and treats a missing table as empty. Writes go through a separate one-connection writer (`busy_timeout` 10s) that never creates schema: until the collector has added the table, writes answer `503`.
+
+```
+GET    /api/v1/exceptions          {"exceptions": [...]}, the active ones
+POST   /api/v1/exceptions          {subject, binding, role, scope, duration: 7d|30d|never, reason}
+                                   a subject scope names no binding or role
+                                   201 with the exception
+DELETE /api/v1/exceptions/{id}     204, or 404
+```
+
+Writes need a signed-in user (`401`), an `Origin` equal to the request's host, a missing one refused (`403`), `Content-Type: application/json` (`415`), a body under 8 KiB (`413`) with no unknown fields and a valid target, duration and reason (`400`). With `--read-only` (chart `ui.readOnly`, default false) writes answer `405` with `Allow: GET`. Every response carries `X-KRG-Read-Only`, so the page hides its actions. A write makes every cached view stale at once through a generation counter, and a view built across a write is not kept.
+
+UI: each never-used cell in the panel's grid is a button that opens the except form (a dialog since [round 7](#round-7-the-except-dialog)) with an optional reason and a duration of 1 week, 1 month or for good. A rule with two or more never-used permissions, and a role with never-used permissions in more than one rule, offer the same for all of them. In a pinned chain a never-used chip opens the same form ([round 6](#round-6-operator-feedback)). Excepted verbs are grey with a clock, titled "Excepted until 21 Dec by alice: monthly backup", left out of the ring arcs, the amber counts and "Uses X of Y", and counted as "N excepted". The panel lists the subject's exceptions with Remove. Roles Kubernetes manages offer no action. Enter on a cell opens the form with focus in the reason; Escape closes it and returns focus to the cell.
+
+Built as designed, except that exceptions enter `analyze` (`Options.Exceptions`) instead of being laid over its result. The narrowed rule needs the observed request shapes and the shared-rule grouping, which the result does not hold. The caller passes only the active exceptions, so `analyze` stays pure and expiry is tested with an injected clock.
+
+### Fix round after the UX and code review
+
+A review of the built UI by Gemini 4 Neon and Claude Fable 5.2 measured that "Hide system identities" hid 82 of the 88 never-used permissions that could be removed on k3s, `cluster-admin` bound to `kube-system/helm-traefik` among them, and that each idle preset reread the database and relisted the cluster. Done:
+
+- The switch hides only system identities with nothing to remove. On k3s the default map now shows 17 identities instead of 7, `helm-traefik` and `traefik` among them, and still hides 49, the `kube-system` controllers whose roles Kubernetes manages. The review also asked for "N removal candidates hidden" beside the switch; under this rule that count is always 0, so the switch counts the hidden identities instead.
+- Advice that applies as written. "Copy narrowed rules" gives only the `rules` as a merge patch for `kubectl patch`, which keeps the role's labels and annotations. An aggregated ClusterRole gets no whole-role copy, since the aggregation controller would overwrite it; each of its rules names the role it comes from. A binding none of whose grants was used gets `kubectl delete rolebinding|clusterrolebinding <name> [-n ns]`. A binding that other subjects did use gets "Take X out of the binding" with the subject entry to delete.
+- Every confidence line that means activity is missing (`dataLoss`) shows in an amber strip above the short-window notice, which now wraps instead of clipping.
+- "N removal candidates" in the header opens a list ranked by bindings that can go whole, then by never-used permissions that can be removed; picking one flies to it and pins it. An empty search lists the same ranking. Search also finds identities by the roles, bindings and resources they hold (`cluster-admin`, `secrets`), and a row "N hidden matches: show system identities" turns the switch off.
+- Narrow windows: beside a pinned panel with no room for the chain, the chain is left out and only the node slides clear. The switch and the idle select keep an accessible name when their labels hide.
+- A rule granted through a wildcard shows its reasons as one line that opens the list (17 for `cluster-admin`'s first rule, which used to be a paragraph cut at 230 characters), and a grid past 12 rows has "Show all N resources".
+- Keyboard: pinning moves focus to the panel's heading, and Escape or the close button returns it to the node. The map is one tab stop with a roving tabindex, and the arrow keys move to the nearest item in that direction. The focus listeners sit on the document, because Chrome made the map's SVG group, which had them, a tab stop of its own. Verdict cells have names such as "get pods: never used". Labels cut to fit carry the full name as a title.
+- Server: inputs once per refresh and presets in memory; entity tags on the view and the static files; the gzip reader is closed.
+- Front end: text widths memoized, a binding's chain rows grouped once per view, chain plans computed only until one fits, no forced reflow unless the chain moved with the camera, and resize redraws once per frame. The rule's "stays in the role" flag, the idle presets, the exception durations and the managed tooltip each come from one place, and the panel width is read from CSS.
+
+Measured against a copy of the k3s database, before and after, median of 5 runs:
+
+| | Before | After |
+|---|---|---|
+| First request for a preset (1h, 6h, 24h, 7d) | 45, 113, 790, 761 ms | 5, 4, 4, 5 ms |
+| Cold page load | 187,364 bytes | 71,978 bytes |
+| A poll with nothing new | 200, 18,094 bytes | 304, no body |
+| Revalidating `app.js` | 200, 27,917 bytes | 304, no body |
+
+The first view after a start is dominated by listing the cluster, and stays within the same range: 43 to 665 ms before, 63 to 812 ms after.
+
+### Round 6: operator feedback
+
+After using the map on k3s the operator asked for six changes. Decided:
+
+- Idle thresholds are 3 days, 1 week and 1 month (`idle=3d|7d|30d`; anything else, the old `1h`, `6h` and `24h` included, answers 400), and the page opens on 1 week. A week is the longest common regular cadence (weekly jobs, backups, reports): a shorter default calls a weekly job's permissions unused, a longer one keeps permissions dropped weeks ago. All three are always offered. A threshold at least as long as the observed window changes nothing, and the page says so: the counts read "not used in the 1h 30m observed", the open picker adds "(longer than the 1h 30m observed)" to those options, and the short-window strip stays. An old `idle=24h` link falls back to the default; the whole window is `idle=all`.
+- "Hide system identities" hides every system identity again, `kube-system` workloads included, and `system:` users and groups (`system:authenticated`) count as system. This reverses the fix round's "only those with nothing to remove": the operator wants the switch to mean what it says. The risk the review found, `cluster-admin` of `helm-traefik` hidden, is answered by the removal candidates: the list and its count follow the switch and end with "N more in system identities", which turns it off. Pinning a hidden identity (search, a link) turns it off too.
+- The pinned chain card names its columns between the counts and the first row, in the muted small caps of "Removal candidates": "Resource" and one name per verb column when the chips line up in columns (`alignVerbs`), otherwise "Verbs" and a legend of the chip kinds. The panel grid's corner reads "Resource".
+- A never-used chip in the pinned chain shows an amber "Except" tag on hover or keyboard focus; a click or Enter opens the except form beside the rule, filled in for the chip's permissions. A chip can stand for several permissions (one verb over a group of resources or rules), and each is excepted. The form offers that or "All findings for <workload>"; the panel head offers "Except all for this workload…" whenever something is unused and writes are allowed.
+- "All findings" is a new exception scope, `{"kind": "subject"}` with no binding or role: every never-used permission of the identity, in every binding, now and later. It has the same durations and the same same-origin and read-only rules. `analyze` looks exceptions up by subject, binding and role and by subject alone; `report` lists it as "every binding", "all findings of the subject". It also covers bindings Kubernetes manages, which then read Excepted rather than managed. Chosen over excepting each current grant, which would miss grants added later and fill the list.
+- "Exceptions (N)" in the header lists the active exceptions, newest first: the identity, what is excepted, the reason, who created it and when, and when it lapses or "never expires", with Remove (hidden when read-only). A row flies to its identity and pins it. Lapsed ones are not listed: the server returns only active ones.
+- The map is #0f0f11 with 1 px #222226 dots 14 px apart, a CSS background of the map whose size and offset follow the camera, so the grid pans and zooms with the map and stays out of the opaque header and footer; the light theme has #d6dbe3 dots.
+
+### Round 7: the except dialog
+
+The operator found the inline except form unattractive and unclear: its duration buttons saved at once, nothing read as the main action, and two large radio cards repeated the explanation under them. Decided:
+
+- The form is a modal `<dialog>` titled "Add exception", with the target in mono ("get secrets · rule 1 of excess · demo/excess") and a close button. It opens next to the cell, chip or link that opened it (under it, over it, or beside it, whichever has room), and centred below 640 px wide. Escape, the close button and a click outside close it and return focus to the opener; Tab stays inside it. Escape no longer reaches the page, where it would unpin the panel.
+- Scope and duration are segmented controls (radio buttons): "This permission" (or "This rule", "This role", "These N permissions") | "All of <workload>", and 1 week | 1 month | Forever, a month chosen. A line under each says the effect, counted from the model ("Hides 1 finding. 2 others of demo/excess stay flagged." / "Hides all 3 unused permissions of demo/excess, including ones that appear later.") and the date ("Warns again on 13 Jan 2027." / "Never warns again."). "Except all for this workload…" opens it without the scope switch.
+- The reason is labelled "Reason (optional)"; Enter saves. The one amber button names what it does ("Except 1 permission", "Except all of excess"), beside Cancel, under "Visible to everyone using this page. Nothing changes in the cluster." The server does not tell the page who is signed in before a save, so the dialog does not name the user.
+- A refused save shows the server's reason inside the dialog. A save closes it and shows a toast, "Excepted get secrets until 13 Jan 2027 · Undo", for 8 seconds, kept while hovered or focused; Undo deletes what the save created (a 404 counts as done) and returns focus to the opener. API and exception semantics are unchanged.
+- Measured AA contrast of every text in the dialog and toast, both themes: lowest 4.59:1 (the small-caps labels, dark). The amber button keeps dark text in both themes (10:1) and gets a darker outline in the light one.
 
 ### Verification (2b server)
 
@@ -247,14 +372,23 @@ Out of scope: Kubernetes token sign-in (TokenReview needs `create` rights the re
 - [x] Workloads: table tests for ReplicaSet to Deployment, Job to CronJob, DaemonSet, StatefulSet, ownerless and static pods, missing owners, and one owner with two ServiceAccounts. (`internal/kube`.)
 - [x] Server: the headers on every response, 401s and 404s included; content types; gzip negotiation; one computation for concurrent requests and one per refresh; a canceled request does not cancel it; empty states for a missing database and one without events; the last good view survives a failure. (`internal/ui`.)
 - [x] Auth, each mode with the attacks above: `none` refuses non-loopback listeners and foreign `Host` headers; `basic` refuses SHA, MD5, crypt, SHA-512 and plain hashes, caches only verified credentials for 5 minutes and runs at most two bcrypt checks; `oidc` against an in-process issuer: PKCE verified by the token endpoint, redirect URI from `--external-url` whatever the `Host`, missing or wrong state, missing, tampered, expired or swapped login cookie, wrong nonce, `email_verified` false, allow lists by email and by group, tampered and expired sessions, open redirects, logout without or with a foreign `Origin`, lazy discovery; `proxy` refuses a forged header from an untrusted address. (`internal/auth`.)
-- [x] Chart: `make chart-check` renders every auth mode, asserts the UI has a liveness probe and no readiness probe, runs as 65532 in group 65532, gets a Service and a `uiFrom` rule only when not `none`, and that no rendering grants a verb other than `get, list, watch`.
+- [x] Chart: `make chart-check` renders every auth mode, asserts the UI has a liveness probe and no readiness probe, runs as 65532 in group 65532, gets a Service and a `uiFrom` rule only when not `none`, and that no rendering grants a verb other than `list`.
 - [x] Live on k3s: `make e2e-k3s-ui` serves the collected database on the host with `none` and then `basic` (401 without and with a wrong password, 200 with it): `kube-system/traefik` is a Deployment and `demo/excess` reads exactly as `report` has it and passes the phase 1 predicate. `make e2e-k3s-incluster` (file mode) runs the UI container next to the collector, the collection predicate still holds, and the view fetched through a port-forward passes the same checks. UI container peak memory: 16 MiB ([deploy.md](deploy.md#ui-memory)).
-- [ ] The map front end (in progress separately; `internal/ui/web` holds a placeholder).
+- [x] Idle threshold: a permission last used before end minus the threshold reads Unused with it and Used without; the narrowed rule and the removable bindings follow, the window starts at the threshold with `observedFrom` set, and a threshold longer than the window changes nothing (`TestLoaderIdleThreshold`). Other values answer 400 without building a view; each preset is built once, and one first asked for late in a refresh goes stale with the others (`TestViewPerIdlePreset`).
+- [x] Managed roles: `managed.binding` and `managed.role` are set from the annotation on each and omitted for a binding with neither (`TestManagedBindings`); the golden JSON gains them on the fixture's bootstrap binding only. The front end's counts, run with node on a view built by analyze and report, count a managed binding's unused permission as managed, a binding of the operator's own to a managed role as unused, and offer no rule edit for a managed role (`TestModelCountsManagedPermissionsApart`, which fails on the previous `model.js`).
+- [x] The map front end, checked in headless Chrome against the k3s database: screenshots of the overview, hover, pinned panel, `idle=1h`, light theme and a zoomed and panned camera; and, driven over the DevTools protocol, a drag from a node pans without pinning while the chain stays under the node, a click still pins, the wheel zooms around the pointer, ctrl+wheel (pinch), `+`, `-`, `0` and the buttons, a drag on empty map keeps the pin and a click there unpins, a search hit is brought into view after zooming away, the hash restores camera and pin, and a drag on a namespace bubble does not open it while a click does.
+- [x] Exceptions: the scope JSON accepts its four shapes and refuses the rest, targets no grant could have are refused, and an exception lapses at `until` (`internal/rbac`). The store round-trips them, replaces by target, deletes per cluster, reads none from a database without the table and refuses to write there without changing its schema (`internal/store`). In `analyze`, an exception turns Unused into Excepted and never Used or Unobservable, keeps the permission in the narrowed rule, leaves a binding with only excepted grants unremovable, and the longest-lasting one wins (`TestExceptionsKeepNeverUsedPermissions`, `TestExceptionKeepsASharedRule`). `report` with a 7-day exception reads Excepted on day 1, Unused on day 7, and Unused with `--ignore-exceptions` (`TestReportHonoursExceptions`).
+- [x] Exceptions API: create, list, lapse after 7 days on the injected clock, delete; `401` without a user, `createdBy` the basic user, `403` cross-origin and without `Origin`, `415`, `400` for a bad duration, scope or reason, `413`, `405` read-only, `503` without the database or table (`TestExceptionsThroughTheAPI`, `TestExceptionWritesAreGuarded`). A write makes cached views stale, including one being built across it (`TestWriteInvalidatesCachedViews`, which fails without the generation check). The front end, run with node, counts an excepted permission apart (`TestModelCountsManagedPermissionsApart`). `make chart-check` asserts `ui.readOnly` renders `--read-only` and the data mount stays writable.
+- [x] In headless Chrome against a copy of the k3s database, over the DevTools protocol: `get secrets` of `demo/excess` excepted for a week from the keyboard; the cell, the chain and the Exceptions list read "Excepted until 21 Dec by local: monthly backup", the ring goes from 3 to 2 of 8 never used, and Remove brings the warning back.
+- [x] Fix round: the five presets share one read of the inputs and a refresh rereads once (`TestPresetsShareOneRead`); a write rereads only the exceptions, and one landing during a read is not lost (`TestWriteInvalidatesCachedViews`); `304` for a matching entity tag on the view (`TestViewNotModified`) and on gzipped static files (`TestStaticFilesGzipAndRevalidate`); `dataLoss` lists only the lines that mean missing activity (`TestViewListsDataLoss`); the view carries a partial removal and an aggregated rule's child targets (`TestViewCarriesRemovalsAndEditTargets`); `staysInRole` is set for a rule shared through the role or kept by an exception (`internal/analyze`). The front end, run with node: a shared rule stays without the English note (`TestModelKeepsSharedRules`, which fails on the previous regex), only quiet system identities hide (`TestModelHidesOnlyQuietSystemIdentities`), partial and whole removals (`TestModelRemovals`), the candidate ranking (`TestModelRanksCandidates`) and search by role, binding and resource (`TestModelSearch`).
+- [x] Fix round in headless Chrome against a copy of the k3s database: the default map shows `helm-traefik` with its `cluster-admin` chain and "Hide system identities (49)"; the candidates list opens, closes on Escape and returns focus to its button; searches for `cluster-admin` and `traefik` find the helm identities through the role and offer the one hidden match; pinned at 1024 px wide there is no chain and the node is clear of the panel, while at 1280 px the chain fits; Tab reaches the map once, the arrows move between items, Enter pins with focus on the heading and Escape returns it; polls answer `304`. A view with a wide rule, a partial removal and data loss added shows the amber strip, the "Take demo/excess out of the binding" advice and "Show all 16 resources". Live on k3s after `helm upgrade` to the new image: the pod is 2/2 with both containers on it, and through a port-forward the view carries `idlePresets` and `exceptionDurations`, the static files come gzipped with an entity tag and `no-cache`, and a poll with the view's tag answers `304` with no body.
+- [x] Round 6: `idle` takes only `3d`, `7d` and `30d`, four presets share one read (`TestPresetsShareOneRead`, `TestViewGzip`). The subject scope: its JSON shape and that it names no binding or role (`internal/rbac`), it excepts every never-used permission of the subject and only those (`TestSubjectExceptionKeepsAllItsFindings`), store round trip and replace (`internal/store`), `report` (`TestReportHonoursSubjectExceptions`), the API with its guards (`TestSubjectExceptionThroughTheAPI`, `TestExceptionWritesAreGuarded`). With node: the switch hides every system identity, `system:` groups included (`TestModelHidesAllSystemIdentities`, which replaces `TestModelHidesOnlyQuietSystemIdentities`), and the threshold labels on a short and a long window (`TestModelIdleLabels`). In headless Chrome against a copy of the k3s database, 25 checks over the DevTools protocol: 1 week by default and not in the hash; the switch hides `kube-system`; the open picker adds the hints at the same width; the dots scale with the zoom; "10 more in system identities" turns the switch off; the chain's column names sit over their chips (within 0.001 px); hover and focus show Except, which opens the form with both scopes; a grid cell and the panel head except; the Exceptions list shows target, reason, author and dates, a row pins and Remove removes; `idle=all` and an old `idle=24h` link.
+- [x] Live on k3s (k3d, file mode): after `helm upgrade` to the new image the pod is 2/2 and the UI logs "exceptions writable". Through a port-forward, a write without `Origin` answers `403`; `get secrets` of `demo/excess` excepted for 7 days answers `201` with `createdBy` `local`, reads Excepted in `/api/v1/view` at once, and after `DELETE` (`204`) reads Unused again.
 
 Built as planned, with these differences:
 
 - The database is group-writable because `store.Open` creates it with mode `0660`, not because of a umask: SQLite creates the file `0644`, a umask only removes bits, and SQLite gives `-wal` and `-shm` the database's mode. The file-mode pod runs the collector with primary group 65532 (`runAsGroup`), shared with the UI.
-- The ClusterRole gains `get, list, watch` on pods, ReplicaSets and Jobs only when `ui.enabled`.
+- The ClusterRole gains `list` on pods, ReplicaSets and Jobs only when `ui.enabled`. Every verb it grants is `list`: the code calls only `List` (`internal/kube`), so `get` and `watch`, which it granted at first, showed as never used on the tool's own workload.
 - The empty state is the contract's shape with `report.window.eventsSeen` 0, and it is rebuilt within 10 seconds rather than after a whole `--refresh`. A failed rebuild keeps serving the last good view; with none, `/api/v1/view` answers `503` with `{"error": ...}` for 10 seconds before trying again. A failure to list workloads gives a view without workloads, logged; a failure to read the RBAC snapshot is an error.
 - A workload is one top owner and one ServiceAccount, so a rollout that changes the ServiceAccount shows two. A static pod (owned by its Node) is its own workload, and a ReplicaSet owned by another controller (an Argo Rollout) resolves to that controller.
 - The `ui` Service and `uiFrom` exist only for auth modes other than `none`, whose listener is the pod's loopback. `ui.extraContainers` and `ui.service.targetPort` carry the oauth2-proxy sidecar, and the pod names `collect` as kubectl's default container.
@@ -264,12 +398,15 @@ Built as planned, with these differences:
 
 Interrogated by Claude Fable 5.2, Claude Opus 5.5 and Gemini 4 Neon at medium effort. Folded in: system-subject filtering must not change verdicts (now a per-subject flag on a subject-centric view, which also removed the role rollup the reviewers found underspecified: per-binding verdicts, aggregated children, `usedBy`), read-only store open (the existing `Open` migrates), empty-database state, readiness of the UI container gating the webhook Service, non-root UI with a root collector sharing `-shm`, healthz off loopback, OIDC fail-closed, cookie size, `email_verified`, configured redirect URI, sealed `state`/PKCE cookie, DNS rebinding in `none`, bcrypt cost per request, proxy header names and trusted sources, CSP directives, `uiFrom` in the NetworkPolicy. Rejected: cutting `basic` (all three proposed it; kept because the operator asked for basic auth, with the cost and lockout problems fixed by caching and a bcrypt concurrency cap instead of per-IP limits) and cutting `proxy` (kept, trusting loopback by default). Kubernetes token sign-in deferred.
 
+The built UI was reviewed for UX and code by Gemini 4 Neon and Claude Fable 5.2; see [the fix round](#fix-round-after-the-ux-and-code-review) for what changed. Deferred to later phases: last-use time per permission (a schema change), interning repeated strings in the view JSON, and allocations in the analyze hot loop together with listing Kubernetes resources in parallel.
+
 ## Later phases
 
 - Phase 2 follow-up: optional audit policy rule at `level: Request` for `subjectaccessreviews` only, which makes kubelet checks (`nodes/*`) observable.
 - Phase 3: EKS CloudWatch, AKS `kube-audit` and GKE sources. HTML report.
 - Phase 4: dangerous-permission catalogue as a data table (`secrets get/list/watch`, `pods/exec`, `pods/attach`, `nodes/proxy`, `escalate`, `bind`, `impersonate`, `serviceaccounts/token create`, `*` on `*`, workload create in `kube-system`, webhook configuration write, CSR approve). Each finding gets a risk score. Risky and unused is the first thing to remove.
 - Phase 5: generate least-privilege Role YAML and a diff against the current role. Multi-cluster store in Postgres.
+- Web UI, deferred from the review of the built UI: last-use time per permission in the view (needs a schema change to keep it per permission); interning the repeated strings of the view JSON; fewer allocations in the analyze hot loop, and listing the Kubernetes resources in parallel.
 
 ## Out of scope for phase 1
 

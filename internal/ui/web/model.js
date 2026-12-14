@@ -1,6 +1,9 @@
 /* The view from GET /api/v1/view, joined into map nodes: one per workload, one per identity that no workload runs as. */
 
 export const CLUSTER = '*';
+// Workloads and identities here count as system, like the report's control-plane subjects and the users and groups
+// named with the prefix Kubernetes keeps for itself, such as system:authenticated.
+const SYSTEM_NS = 'kube-system', SYSTEM_PREFIX = 'system:';
 
 export const subjectKey = s => s.kind === 'ServiceAccount' ? `sa:${s.namespace}/${s.name}` : `${s.kind.toLowerCase()}:${s.name}`;
 export const bindingKey = b => `${b.kind}/${b.namespace || ''}/${b.name}`;
@@ -9,28 +12,133 @@ export const roleKey = b => `${b.role.kind}/${b.role.kind === 'Role' ? b.role.na
 const VERBS = ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete', 'deletecollection'];
 export const verbOrder = verb => { const i = VERBS.indexOf(verb); return i < 0 ? VERBS.length : i; };
 
-export const bindingsOf =subject => (subject && subject.bindings) || [];
+export const bindingsOf = subject => (subject && subject.bindings) || [];
 
+// What the collector saw; with an idle threshold the report's window starts at the threshold instead.
+export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, end: w.end });
+
+/* "45m", "1h 30m", "3 days": how long a window is. */
+export function span(window) {
+  const mins = Math.round((new Date(window.end) - new Date(window.start)) / 60000);
+  if (!(mins > 0)) return 'no time';
+  if (mins < 60) return `${mins}m`;
+  if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  return `${Math.round(mins / 1440)} days`;
+}
+
+/* A length in words, for a threshold: { label: '1 week', last: 'the last week' }. */
+export function lengthText(ms) {
+  const days = ms / 864e5;
+  for (const [n, unit] of [[30, 'month'], [7, 'week'], [1, 'day']]) {
+    const k = days / n;
+    if (Number.isInteger(k) && k > 0) return { label: `${k} ${unit}${k === 1 ? '' : 's'}`, last: k === 1 ? `the last ${unit}` : `the last ${k} ${unit}s` };
+  }
+  const h = Math.round(ms / 36e5);
+  return { label: `${h} hour${h === 1 ? '' : 's'}`, last: h === 1 ? 'the last hour' : `the last ${h} hours` };
+}
+
+/* Kubernetes maintains a role or binding that carries rbac.authorization.kubernetes.io/autoupdate=true: the API server
+   restores it on restart, so edits to it are reverted. When it maintains both the binding and its role, nothing the operator
+   does lasts, and the binding's unused permissions are not removal candidates. A binding of the operator's own to such a role
+   still is one: it can be removed, or pointed at a narrower role. */
+export const roleManaged = b => !!(b.managed && b.managed.role);
+export const managedBinding = b => !!(b.managed && b.managed.role && b.managed.binding);
+export const MANAGED_TIP = 'Managed by Kubernetes: the API server restores roles annotated rbac.authorization.kubernetes.io/autoupdate=true on restart, so edits to them are reverted.';
+
+/* The class of a permission's mark: used, unused (a removal candidate), managed (unused, but Kubernetes restores it),
+   excepted (unused, kept on purpose by an exception) or unobs. */
+export const verdictClass = (verdict, managed = false) => verdict === 'Used' ? 'used' : verdict === 'Unused' ? (managed ? 'managed' : 'unused')
+  : verdict === 'Excepted' ? 'excepted' : 'unobs';
+
+/* unused counts only the unused permissions the operator can remove; managed and excepted count the rest. */
 export function countPerms(subject) {
-  const c = { used: 0, unused: 0, unobs: 0, total: 0 };
+  const c = { used: 0, unused: 0, managed: 0, excepted: 0, unobs: 0, total: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) for (const p of r.permissions || []) {
     c.total++;
-    if (p.verdict === 'Used') c.used++; else if (p.verdict === 'Unused') c.unused++; else c.unobs++;
+    c[verdictClass(p.verdict, managedBinding(b))]++;
   }
   return c;
 }
 
 // A rule that other subjects still use through the same role stays in the role, whatever this subject did with it.
-export const staysInRole = rule => /stays in the role/.test(rule.note || '');
+export const staysInRole = rule => !!rule.staysInRole;
 
 function countActions(subject) {
   const a = { remove: 0, narrow: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) {
     const action = r.suggestion && r.suggestion.action;
-    if (staysInRole(r)) continue;
+    if (staysInRole(r) || roleManaged(b)) continue;
     if (action === 'RemoveRule') a.remove++; else if (action === 'NarrowRule') a.narrow++;
   }
   return a;
+}
+
+/* Removal candidates, most to remove first: identities with a binding nobody used, which can be deleted whole, then by
+   the never-used permissions they can remove. */
+export function rankCandidates(nodes) {
+  const whole = n => n.removals.some(r => r.whole);
+  return nodes.filter(n => n.stats.unused > 0)
+    .sort((a, b) => whole(b) - whole(a) || b.stats.unused - a.stats.unused || a.name.localeCompare(b.name));
+}
+/* "delete 2 bindings · 27 never used" */
+export function candidateText(n, unusedLabel = 'never used') {
+  const whole = n.removals.filter(r => r.whole).length, leave = n.removals.length - whole;
+  return [whole && `delete ${whole === 1 ? 'a binding' : whole + ' bindings'}`, leave && `leave ${leave === 1 ? 'a binding' : leave + ' bindings'}`,
+    `${n.stats.unused} ${unusedLabel}`].filter(Boolean).join(' · ');
+}
+
+/* What search finds a node by: its own names (name, namespace, ServiceAccount), then the roles, bindings and resources
+   its identity holds. */
+function searchIndex(n) {
+  const roles = new Set(), bindings = new Set(), resources = new Set();
+  for (const b of bindingsOf(n.subject)) {
+    roles.add(b.role.name);
+    bindings.add(b.binding.name);
+    for (const r of b.rules || []) for (const p of r.permissions || []) if (p.resource !== '*') resources.add(p.nonResourceURL || p.resource);
+  }
+  const lower = set => [...set].map(v => [v, v.toLowerCase()]);
+  return { name: n.name.toLowerCase(), own: [n.ns === CLUSTER ? '' : n.ns, n.sa || ''].join('\n').toLowerCase(),
+    roles: lower(roles), bindings: lower(bindings), resources: lower(resources) };
+}
+
+/* Nodes matching query, best first: by name (a prefix first), namespace or ServiceAccount, then by a role, binding or
+   resource they hold, which via names. */
+export function search(nodes, query) {
+  const term = query.trim().toLowerCase();
+  if (!term) return [];
+  const hits = [];
+  for (const node of nodes) {
+    const f = node.find, held = (list, what) => { const m = list.find(([, v]) => v.includes(term)); return m && `${what} ${m[0]}`; };
+    let rank = f.name.startsWith(term) ? 0 : f.name.includes(term) ? 1 : f.own.includes(term) ? 2 : -1, via = '';
+    if (rank < 0) {
+      via = held(f.roles, 'role') || held(f.bindings, 'binding') || held(f.resources, 'holds');
+      if (!via) continue;
+      rank = via.startsWith('role') ? 3 : via.startsWith('binding') ? 4 : 5;
+    }
+    hits.push({ node, via, rank });
+  }
+  return hits.sort((a, b) => a.rank - b.rank || (b.node.type === 'workload') - (a.node.type === 'workload') || a.node.name.localeCompare(b.node.name));
+}
+
+/* "21 Dec", or with the year when it is not this one. */
+export function dateText(iso) {
+  const d = new Date(iso), opts = { day: 'numeric', month: 'short' };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+  return d.toLocaleDateString('en-GB', opts);
+}
+/* "until 21 Dec"; "with no end date" for an exception that never lapses. */
+export const untilText = e => e.until ? 'until ' + dateText(e.until) : 'with no end date';
+/* "Excepted until 21 Dec by ruslan: monthly backup" */
+export const exceptedTip = e => e ? `Excepted ${untilText(e)}${e.createdBy ? ' by ' + e.createdBy : ''}${e.reason ? ': ' + e.reason : ''}` : 'Excepted';
+
+/* What an exception covers, in words: "get secrets, rule 1", "rule 2", "everything this binding grants" or
+   "all findings". */
+export function scopeText(scope) {
+  if (scope.kind === 'subject') return 'all findings';
+  if (scope.kind === 'binding') return 'everything this binding grants';
+  if (scope.kind === 'rule') return `rule ${scope.ruleIndex}`;
+  const what = scope.nonResourceURL || scope.resource + (scope.apiGroup ? '.' + scope.apiGroup : '');
+  return `${scope.verb} ${what}, rule ${scope.ruleIndex}`;
 }
 
 /* Nothing to draw until the collector has stored events and the report has subjects. */
@@ -41,15 +149,34 @@ export function isEmpty(view) {
   return !(w.eventsSeen || w.eventsCounted);
 }
 
-export function buildModel(view) {
+/* idle is the threshold the view was fetched with. It applies only when the server moved the window for it: a threshold
+   as long as the window or longer covers the whole of it, and the labels say how long that was instead. */
+export function buildModel(view, idle) {
   const report = view.report;
   const subjects = report.subjects || [];
   const subjectBy = new Map(subjects.map(s => [subjectKey(s.subject), s]));
+  // subject -> binding -> { whole, note }: a binding nothing of which the subject used. Whole: no subject used it,
+  // so it can be deleted; otherwise only the subject leaves it.
+  const removable = new Map();
+  for (const r of report.removableBindings || []) {
+    for (const s of r.subjects || []) {
+      const k = subjectKey(s);
+      if (!removable.has(k)) removable.set(k, new Map());
+      removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding, note: r.note || '' });
+    }
+  }
   const nodes = [], byId = new Map(), running = new Set();
   const add = (node, ...ids) => {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
     node.stats = countPerms(node.subject);
     node.actions = countActions(node.subject);
+    // the bindings to delete or leave, those Kubernetes maintains along with their role aside: it restores them
+    const mine = removable.get(node.skey);
+    node.removals = bindingsOf(node.subject).flatMap(b => {
+      const r = mine && mine.get(bindingKey(b.binding));
+      return r && !managedBinding(b) ? [{ ...r, binding: b }] : [];
+    });
+    node.find = searchIndex(node);
     byId.set(node.id, node);
     nodes.push(node);
   };
@@ -59,7 +186,7 @@ export function buildModel(view) {
     running.add(skey);
     add({
       type: 'workload', kind: w.kind, name: w.name, ns: w.namespace, sa: w.serviceAccount, pods: w.pods || [],
-      subject: subjectBy.get(skey) || null, skey, system: false,
+      subject: subjectBy.get(skey) || null, skey, system: w.namespace === SYSTEM_NS,
     }, `${w.namespace}/${w.name}`, `${w.namespace}/${w.kind.toLowerCase()}:${w.name}`);
   }
   for (const s of subjects) {
@@ -69,7 +196,7 @@ export function buildModel(view) {
     const isSA = kind === 'ServiceAccount';
     add({
       type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [],
-      subject: s, skey, system: !!s.system,
+      subject: s, skey, system: !!s.system || (isSA ? namespace === SYSTEM_NS : name.startsWith(SYSTEM_PREFIX)),
     }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
   }
 
@@ -80,15 +207,15 @@ export function buildModel(view) {
     if (!shares.has(k)) shares.set(k, new Set());
     shares.get(k).add(n.id);
   }
-  // subject -> bindings that can be deleted whole
-  const removable = new Map();
-  for (const r of report.removableBindings || []) {
-    if (!r.wholeBinding) continue;
-    for (const s of r.subjects || []) {
-      const k = subjectKey(s);
-      if (!removable.has(k)) removable.set(k, new Map());
-      removable.get(k).set(bindingKey(r.binding), r.note || '');
-    }
-  }
-  return { report, nodes, byId, shares, removable, systemIdentities: nodes.filter(n => n.system).length };
+  const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000, ...lengthText(p.seconds * 1000) }));
+  const idlePresets = seconds(view.idlePresets), preset = idlePresets.find(p => p.name === idle) || null;
+  const applied = !!(preset && report.window && report.window.observedFrom), observed = span(observedWindow(report.window));
+  const within = applied ? ` in ${preset.last}` : preset ? ` in the ${observed} observed` : '';
+  return {
+    report, nodes, byId, shares, systemCount: nodes.filter(n => n.system).length,
+    idlePresets, exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
+    exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
+    // preset: the threshold asked for; idle: its name when it applies
+    preset, idle: applied ? idle : '', observed, within, unusedLabel: preset ? 'not used' + within : 'never used',
+  };
 }

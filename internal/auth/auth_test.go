@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 var ok = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("app")) })
@@ -104,5 +105,47 @@ func TestProxyTrustsHeaderOnlyFromTrustedSources(t *testing.T) {
 	r.Header.Set("X-Forwarded-Email", "alice@example.com")
 	if got := serve(h, r).Code; got != http.StatusUnauthorized {
 		t.Errorf("default header with a custom one configured: %d, want 401", got)
+	}
+}
+
+// Each mode passes on who signed in, which writes record.
+func TestModesNameTheUser(t *testing.T) {
+	who := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := User(r)
+		w.Write([]byte(u))
+	})
+	check := func(mode string, h http.Handler, r *http.Request, want string) {
+		t.Helper()
+		if w := serve(h, r); w.Code != http.StatusOK || w.Body.String() != want {
+			t.Errorf("%s: %d %q, want %q", mode, w.Code, w.Body, want)
+		}
+	}
+	r := httptest.NewRequest("POST", "/api/v1/exceptions", nil)
+	r.Host = "localhost:8080"
+	check("none", None{}.Handler(who), r, "local")
+
+	b := newCountingBasic(t, "alice:"+bcryptHash(t, "pw"))
+	check("basic", b.Handler(who), basicRequest("alice", "pw"), "alice")
+
+	p, _ := NewProxy("X-Forwarded-Email", []string{"127.0.0.0/8"})
+	r = httptest.NewRequest("POST", "/", nil)
+	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Set("X-Forwarded-Email", " bob@example.com\x07 ")
+	check("proxy, trimmed and without control characters", p.Handler(who), r, "bob@example.com")
+
+	f := newOIDC(t, nil)
+	h := f.o.Handler(who)
+	for want, s := range map[string]session{
+		"carol@example.com": {Subject: "u-3", Email: "carol@example.com"},
+		"u-4":               {Subject: "u-4"},
+	} {
+		s.Expires = f.now.Add(time.Hour).Unix()
+		v, err := f.o.sealer.seal(sessionCookie, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/api/v1/view", nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: v})
+		check("oidc", h, r, want)
 	}
 }

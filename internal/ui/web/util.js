@@ -12,23 +12,24 @@ export const UI = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Rob
 export const MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 
 const ruler = document.createElement('canvas').getContext('2d');
+// measured once per font and text: hovering draws the same labels again and again
+const widths = new Map();
+let rulerFont = '';
 export function textWidth(text, font) {
-  ruler.font = font;
-  return ruler.measureText(text).width;
+  const key = font + '\n' + text;
+  let w = widths.get(key);
+  if (w === undefined) {
+    if (widths.size > 20000) widths.clear();
+    if (rulerFont !== font) ruler.font = rulerFont = font;
+    widths.set(key, w = ruler.measureText(text).width);
+  }
+  return w;
 }
 export function fit(text, font, max) {
   if (textWidth(text, font) <= max) return text;
   let s = text;
   while (s.length > 1 && textWidth(s + '…', font) > max) s = s.slice(0, -1);
   return s + '…';
-}
-
-export function span(window) {
-  const mins = Math.round((new Date(window.end) - new Date(window.start)) / 60000);
-  if (!(mins > 0)) return 'no time';
-  if (mins < 60) return `${mins}m`;
-  if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
-  return `${Math.round(mins / 1440)} days`;
 }
 
 /* Kubernetes community icons: one sprite, icons/k8s.svg, put into the page before the first render
@@ -52,8 +53,9 @@ export async function loadIcons() {
   document.body.prepend(document.importNode(sprite, true));
 }
 
-/* Verdict marks: filled for used, hollow for never used, dashed for unobservable. */
-export const VERDICT_CLASS = { Used: 'used', Unused: 'unused' };
-export const verdictClass = v => VERDICT_CLASS[v] || 'unobs';
-export const markSvg = (cls, cx, cy, r = 3.2) => `<circle class="mark ${cls}" cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/>`;
+/* Verdict marks: filled for used, hollow for never used (amber, or grey when Kubernetes manages it), dashed for unobservable,
+   a small clock for excepted. */
+export const markSvg = (cls, cx, cy, r = 3.2) => cls === 'excepted'
+  ? `<g class="mark excepted"><circle cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/><path d="M${f1(cx)},${f1(cy - r * .6)}V${f1(cy)}L${f1(cx + r * .45)},${f1(cy + r * .3)}"/></g>`
+  : `<circle class="mark ${cls}" cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/>`;
 export const markHtml = cls => `<svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true">${markSvg(cls, 0, 0, 3.6)}</svg>`;

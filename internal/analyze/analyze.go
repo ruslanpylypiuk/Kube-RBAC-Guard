@@ -17,6 +17,10 @@ const autoupdateAnnotation = "rbac.authorization.kubernetes.io/autoupdate"
 type Options struct {
 	// IncludeSystem reports control-plane subjects that are excluded by default.
 	IncludeSystem bool
+	// Exceptions are the exceptions in force; the caller drops lapsed ones,
+	// so Analyze needs no clock. A permission one covers reads Excepted
+	// where it would read Unused.
+	Exceptions []rbac.Exception
 }
 
 type Result struct {
@@ -26,6 +30,12 @@ type Result struct {
 	Removals []Removal
 	// Excluded counts binding subjects hidden by the default exclusion list.
 	Excluded int
+	// Managed holds the roles and bindings the API server reconciles
+	// (rbac.authorization.kubernetes.io/autoupdate=true). It restores them on
+	// restart, so edits to them do not last.
+	Managed map[rbac.ObjectRef]bool
+	// Exceptions are Options.Exceptions, whether or not they covered anything.
+	Exceptions []rbac.Exception
 }
 
 type Removal struct {
@@ -60,13 +70,15 @@ type tupleUse struct {
 }
 
 type grantState struct {
-	grant   rbac.Grant
-	tuples  []tuple
-	uses    []tupleUse
-	matched []int // usage indices
-	count   int64
-	verdict rbac.Verdict
-	reason  string
+	grant  rbac.Grant
+	tuples []tuple
+	uses   []tupleUse
+	// excepted holds, per tuple, the exception that keeps it, or nil.
+	excepted []*rbac.Exception
+	matched  []int // usage indices
+	count    int64
+	verdict  rbac.Verdict
+	reason   string
 }
 
 func expand(rule rbacv1.PolicyRule, nameReason string) []tuple {
@@ -147,6 +159,13 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 	}
 
+	exceptions := map[exceptionKey][]*rbac.Exception{}
+	for i := range opts.Exceptions {
+		e := &opts.Exceptions[i]
+		k := exceptionKey{e.Subject, e.Binding, e.Role}
+		exceptions[k] = append(exceptions[k], e)
+	}
+
 	byUser := map[string][]int{}
 	byGroup := map[string][]int{}
 	groupsOf := map[string][]string{}
@@ -195,6 +214,8 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 				}
 			}
 		}
+		// a subject's exceptions are stored under its key with no binding or role
+		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
 		st.verdict, st.reason = classify(st)
 		states[gi] = st
 	}
@@ -202,7 +223,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	coveredBy := markRedundant(states, applying)
 	suggestions, notes := suggest(states, aggregated, bootstrap)
 
-	res := Result{Window: w}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions}
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {
@@ -216,7 +237,8 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			Permissions:   permissions(st),
 			Reason:        st.reason,
 			CoveredBy:     coveredBy[gi],
-			Note:          notes[gi],
+			Note:          notes[gi].text,
+			StaysInRole:   notes[gi].staysInRole,
 			Suggestion:    suggestions[gi],
 			System:        system,
 		}
@@ -226,12 +248,46 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	return res
 }
 
+type exceptionKey struct {
+	subject       rbac.Subject
+	binding, role rbac.ObjectRef
+}
+
+// except finds, for each tuple that is neither used nor unobservable, the
+// exception that keeps it. Of several, the one that lasts longest wins, so
+// the permission shows when it next becomes a removal candidate.
+func except(st *grantState, candidates []*rbac.Exception) []*rbac.Exception {
+	out := make([]*rbac.Exception, len(st.tuples))
+	for ti, t := range st.tuples {
+		if st.uses[ti].count > 0 || len(t.reasons) > 0 {
+			continue
+		}
+		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
+		for _, e := range candidates {
+			if e.Covers(st.grant, p) && (out[ti] == nil || lasts(e, out[ti])) {
+				out[ti] = e
+			}
+		}
+	}
+	return out
+}
+
+func lasts(a, b *rbac.Exception) bool {
+	return !b.Until.IsZero() && (a.Until.IsZero() || a.Until.After(b.Until))
+}
+
+// classify gives a grant the verdict of its most significant permission:
+// any used makes it Used, then any unobservable Unobservable, then any
+// excepted Excepted, which keeps the rule like a partly used one.
 func classify(st *grantState) (rbac.Verdict, string) {
 	var reasons []string
-	used := false
+	used, excepted := false, false
 	for ti, t := range st.tuples {
 		if st.uses[ti].count > 0 {
 			used = true
+		}
+		if st.excepted[ti] != nil {
+			excepted = true
 		}
 		for _, r := range t.reasons {
 			if !slices.Contains(reasons, r) {
@@ -244,6 +300,8 @@ func classify(st *grantState) (rbac.Verdict, string) {
 		return rbac.Used, ""
 	case len(reasons) > 0:
 		return rbac.Unobservable, strings.Join(reasons, "; ")
+	case excepted:
+		return rbac.Excepted, ""
 	}
 	return rbac.Unused, ""
 }
@@ -295,11 +353,18 @@ func compareGrantRefs(a, b rbac.GrantRef) int {
 	return cmp.Or(rbac.CompareRefs(a.Binding, b.Binding), rbac.CompareRefs(a.Role, b.Role), cmp.Compare(a.RuleIndex, b.RuleIndex))
 }
 
+// ruleNote explains a grant's rule; staysInRole marks an unused rule that
+// other bindings of its role still use or except.
+type ruleNote struct {
+	text        string
+	staysInRole bool
+}
+
 // suggest computes role edits per rule location. Grants whose rules are the
 // same physical rule (directly, or through aggregation) share one location,
 // and an edit is derived from the usage of every grant at that location, so
 // it cannot break another binding of the same role.
-func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]string) {
+func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]ruleNote) {
 	parent := map[rbac.RuleRef]rbac.RuleRef{}
 	var find func(r rbac.RuleRef) rbac.RuleRef
 	find = func(r rbac.RuleRef) rbac.RuleRef {
@@ -334,11 +399,11 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 	}
 
 	suggestions := map[int]*rbac.Suggestion{}
-	notes := map[int]string{}
+	notes := map[int]ruleNote{}
 	for _, gis := range members {
 		var targets []rbac.RuleRef
 		var parents []string
-		allUnused, anyOtherUse := true, false
+		allUnused, anyOtherUse, anyExcepted := true, false, false
 		for _, gi := range gis {
 			st := states[gi]
 			for _, r := range append([]rbac.RuleRef{st.grant.RuleRef()}, st.grant.AggregatedFrom...) {
@@ -355,6 +420,9 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 			}
 			if st.verdict == rbac.Used || st.verdict == rbac.Redundant {
 				anyOtherUse = true
+			}
+			if st.verdict == rbac.Excepted {
+				anyExcepted = true
 			}
 		}
 		slices.SortFunc(targets, rbac.CompareRuleRefs)
@@ -389,24 +457,27 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 				suggestions[gi] = sug
 			}
 			var parts []string
+			stays := states[gi].verdict == rbac.Unused && (anyOtherUse || anyExcepted)
 			switch {
 			case states[gi].verdict == rbac.Unused && anyOtherUse:
 				parts = append(parts, "this rule is used through other bindings of the same role, so it stays in the role; remove this subject from the binding instead")
+			case states[gi].verdict == rbac.Unused && anyExcepted:
+				parts = append(parts, "this rule is excepted through another binding of the same role, so it stays in the role; remove this subject from the binding instead")
 			case states[gi].verdict == rbac.Redundant:
 				parts = append(parts, "every request this grant allowed was also allowed by the grants in coveredBy; it can go only while those stay")
 			}
 			if sug == nil && note != "" {
 				parts = append(parts, note)
 			}
-			notes[gi] = strings.Join(parts, ". ")
+			notes[gi] = ruleNote{text: strings.Join(parts, ". "), staysInRole: stays}
 		}
 	}
 	return suggestions, notes
 }
 
-// narrow keeps every tuple that is unobservable verbatim, replaces each used,
-// observable tuple by the request shapes actually seen (dropping its
-// wildcards) and drops unused observable tuples.
+// narrow keeps every tuple that is unobservable or excepted (for any grant
+// at the location) verbatim, replaces each used, observable tuple by the
+// request shapes actually seen (dropping its wildcards) and drops the rest.
 func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, bool) {
 	first := states[gis[0]]
 	original := map[concrete]bool{}
@@ -414,7 +485,7 @@ func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, bool) {
 	for ti, t := range first.tuples {
 		literal := concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
 		original[literal] = true
-		if len(t.reasons) > 0 {
+		if len(t.reasons) > 0 || slices.ContainsFunc(gis, func(gi int) bool { return states[gi].excepted[ti] != nil }) {
 			keep[literal] = true
 			continue
 		}
@@ -514,6 +585,8 @@ func permissions(st *grantState) []rbac.Permission {
 			p.Verdict = rbac.Used
 		case len(t.reasons) > 0:
 			p.Verdict, p.Reason = rbac.Unobservable, strings.Join(t.reasons, "; ")
+		case st.excepted[ti] != nil:
+			p.Verdict, p.Exception = rbac.Excepted, st.excepted[ti].ID
 		default:
 			p.Verdict = rbac.Unused
 		}

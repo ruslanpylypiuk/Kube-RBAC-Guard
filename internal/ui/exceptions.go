@@ -1,0 +1,202 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
+)
+
+// maxExceptionBody caps a POST /api/v1/exceptions body.
+const maxExceptionBody = 8 << 10
+
+// durationList holds the durations POST /api/v1/exceptions accepts; 0 is never.
+var (
+	durationList       = []Length{{"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}, {"never", 0}}
+	exceptionDurations = lengths(durationList)
+)
+
+// Exceptions keeps the served cluster's exceptions in the collector's
+// database. Each call opens it: the file may not exist when serve starts,
+// and writes are rare.
+type Exceptions struct{ DB, Cluster string }
+
+func (x *Exceptions) list(ctx context.Context, now time.Time) ([]rbac.Exception, error) {
+	st, err := store.OpenReadOnly(x.DB)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	all, err := st.Exceptions(ctx, x.Cluster)
+	return rbac.ActiveExceptions(all, now), err
+}
+
+func (x *Exceptions) put(ctx context.Context, e rbac.Exception) error {
+	w, err := store.OpenExceptionWriter(x.DB)
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	return w.Put(ctx, e)
+}
+
+func (x *Exceptions) remove(ctx context.Context, id string) (bool, error) {
+	w, err := store.OpenExceptionWriter(x.DB)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer w.Close()
+	return w.Delete(ctx, x.Cluster, id)
+}
+
+// exceptionRequest is the body of POST /api/v1/exceptions.
+type exceptionRequest struct {
+	rbac.Target
+	Duration string `json:"duration"`
+	Reason   string `json:"reason"`
+}
+
+func (s *Server) listExceptions(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Exceptions.list(r.Context(), s.Now())
+	if err != nil {
+		jsonError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if list == nil {
+		list = []rbac.Exception{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"exceptions": list})
+}
+
+// writer guards a write: refused in read-only mode, only for a signed-in
+// user, and only from a page of this site. The browser sets Origin on every
+// POST and DELETE, and no page on another site can set it to this one, so
+// a missing or foreign Origin is refused.
+func (s *Server) writer(next func(w http.ResponseWriter, r *http.Request, user string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.ReadOnly {
+			w.Header().Set("Allow", "GET")
+			jsonError(w, http.StatusMethodNotAllowed, "this UI is read-only (serve --read-only)")
+			return
+		}
+		user, ok := auth.User(r)
+		if !ok {
+			jsonError(w, http.StatusUnauthorized, "sign in to change exceptions")
+			return
+		}
+		if !sameOrigin(r) {
+			jsonError(w, http.StatusForbidden, "changes must come from this site's own page")
+			return
+		}
+		next(w, r, user)
+	}
+}
+
+func sameOrigin(r *http.Request) bool {
+	u, err := url.Parse(r.Header.Get("Origin"))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil &&
+		u.Path == "" && u.RawQuery == "" && u.Fragment == "" && strings.EqualFold(u.Host, r.Host)
+}
+
+func (s *Server) createException(w http.ResponseWriter, r *http.Request, user string) {
+	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
+		jsonError(w, http.StatusUnsupportedMediaType, "send the exception as application/json")
+		return
+	}
+	var req exceptionRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxExceptionBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
+			jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the body is over %d bytes", maxExceptionBody))
+			return
+		}
+		jsonError(w, http.StatusBadRequest, "body: "+err.Error())
+		return
+	}
+	if dec.More() {
+		jsonError(w, http.StatusBadRequest, "body: one JSON object expected")
+		return
+	}
+	d, ok := exceptionDurations[req.Duration]
+	if !ok {
+		jsonError(w, http.StatusBadRequest, "duration must be one of "+names(durationList))
+		return
+	}
+	if err := req.Target.Validate(); err != nil {
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.Reason = strings.TrimSpace(req.Reason)
+	if err := rbac.ValidReason(req.Reason); err != nil {
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	now := s.Now().UTC()
+	e := rbac.Exception{ID: rand.Text(), Cluster: s.Exceptions.Cluster, Target: req.Target, Reason: req.Reason, CreatedBy: user, CreatedAt: now}
+	if d > 0 {
+		e.Until = now.Add(d)
+	}
+	if err := s.Exceptions.put(r.Context(), e); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrNoExceptionsTable) {
+			code = http.StatusServiceUnavailable
+		}
+		s.Logf("exception: %v", err)
+		jsonError(w, code, "could not save the exception: "+err.Error())
+		return
+	}
+	s.invalidate()
+	s.Logf("exception %s added by %s: %s, for %s", e.ID, user, e.Target, req.Duration)
+	writeJSON(w, http.StatusCreated, e)
+}
+
+func (s *Server) deleteException(w http.ResponseWriter, r *http.Request, user string) {
+	id := r.PathValue("id")
+	if len(id) > 64 || strings.ContainsFunc(id, func(c rune) bool { return !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') }) {
+		jsonError(w, http.StatusNotFound, "no such exception")
+		return
+	}
+	found, err := s.Exceptions.remove(r.Context(), id)
+	if err != nil {
+		s.Logf("exception: %v", err)
+		jsonError(w, http.StatusInternalServerError, "could not remove the exception: "+err.Error())
+		return
+	}
+	if !found {
+		jsonError(w, http.StatusNotFound, "no such exception")
+		return
+	}
+	s.invalidate()
+	s.Logf("exception %s removed by %s", id, user)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	w.Write(buf.Bytes())
+}

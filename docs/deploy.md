@@ -120,7 +120,9 @@ k3s's network policy controller (kube-router) always admits traffic whose source
 
 ## Web UI
 
-`kuberbacguard serve` shows which permissions each subject used, read-only, as a page and as `GET /api/v1/view`. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It opens the collector's database read-only and never writes it; it has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
+`kuberbacguard serve` shows which permissions each subject used, as a page and as `GET /api/v1/view`. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It reads the collector's database read-only, and its one write is an [exception](#exceptions) into the same database; it never writes the cluster. It has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
+
+The page's "Unused if idle for" control, or `GET /api/v1/view?idle=3d|7d|30d`, counts a permission as used only if it was last used within that long before the end of the audit window, so a permission used last week but not since reads as unused with `3d`. The page opens on `7d`, so weekly jobs read as used. The verdicts, narrowed rules and removable bindings all follow the threshold; any other value answers 400. "Hide system identities" hides control-plane subjects, `system:` users and groups, and everything in `kube-system`, and the removal candidates follow it.
 
 | `ui.auth.mode` | Who gets in | Reached through |
 |---|---|---|
@@ -129,11 +131,26 @@ k3s's network policy controller (kube-router) always admits traffic whose source
 | `oidc` | users of your identity provider who are in the allow lists | an Ingress with TLS |
 | `proxy` | users an authenticating proxy, such as an oauth2-proxy sidecar, signed in | an Ingress to the proxy |
 
-Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `get, list, watch` on pods, ReplicaSets and Jobs, to resolve pods to their Deployment, DaemonSet, StatefulSet, Job or CronJob. It still has no write verb.
+Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `list` on pods, ReplicaSets and Jobs, to resolve pods to their Deployment, DaemonSet, StatefulSet, Job or CronJob. It never gets `get`, `watch` or a write verb: the code only lists.
 
-The UI runs as user 65532. To share the SQLite database with the collector, which runs as root in file mode, the pod runs both with primary group 65532 and `fsGroup: 65532`, and the collector creates the database with mode `0660`, so the UI can take its read locks in the `-shm` file.
+The UI runs as user 65532. To share the SQLite database with the collector, which runs as root in file mode, the pod runs both with primary group 65532 and `fsGroup: 65532`, and the collector creates the database with mode `0660`, so the UI can take its read locks in the `-shm` file and write exceptions. Keep the `data` volume writable for the `ui` container, as the chart mounts it, even with `ui.readOnly`.
 
-Every response carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-KRG-Auth` with the auth mode; `/api/*` and `/auth/*` also carry `Cache-Control: no-store`.
+Every response carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-KRG-Auth` with the auth mode and `X-KRG-Read-Only`; `/api/*` and `/auth/*` also carry `Cache-Control: no-store`.
+
+### Exceptions
+
+A permission used less often than the window, such as by a monthly backup, reads as never used. Click its amber cell in the panel and choose "1 week", "1 month" or "Never warn", with an optional reason: it reads Excepted, grey with a clock, instead of being proposed for removal, for everyone who opens the page and in `report`, until it lapses. A rule, a role or every finding of a workload ("Except all for this workload") can be excepted the same way, also from a never-used chip in the pinned chain. "Exceptions (N)" in the header lists the active ones with who created them, and the panel lists a subject's, both with Remove. A permission that was used, or cannot be observed, is never excepted. Roles Kubernetes manages offer no action.
+
+```
+GET    /api/v1/exceptions        the active ones
+POST   /api/v1/exceptions        {"subject": {...}, "binding": {...}, "role": {...},
+                                  "scope": {"kind": "permission", "ruleIndex": 1, "verb": "get", "apiGroup": "", "resource": "secrets"},
+                                  "duration": "7d" | "30d" | "never", "reason": "monthly backup"}
+                                 every finding of the subject: "scope": {"kind": "subject"}, no binding or role
+DELETE /api/v1/exceptions/{id}
+```
+
+Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
 
 ### Port-forward (auth none)
 
@@ -248,7 +265,7 @@ For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trus
 
 ### UI memory
 
-Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes.
+Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes. Each idle threshold the page asks for is one more view, built on its first request and cached until the same refresh, so at most four are held (16 KB gzipped each here); two thresholds asked for at the same moment are built at the same time, which can double the peak (inferred).
 
 ## Report
 
@@ -258,7 +275,7 @@ kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
   --db /data/kuberbacguard.db --cluster prod --format markdown > report.md
 ```
 
-The report reads the live RBAC snapshot with the chart's ServiceAccount, which has only `get, list, watch` on Roles, ClusterRoles, RoleBindings and ClusterRoleBindings.
+The report reads the live RBAC snapshot with the chart's ServiceAccount, which has only `list` on Roles, ClusterRoles, RoleBindings and ClusterRoleBindings.
 
 ## Metrics
 

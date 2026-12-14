@@ -89,6 +89,9 @@ pod out of the webhook Service. */}}
     - {{ printf "--health-listen=:%v" .Values.ui.healthPort | quote }}
     - {{ printf "--refresh=%s" .Values.ui.refresh | quote }}
     - {{ printf "--auth=%s" $a.mode | quote }}
+    {{- if .Values.ui.readOnly }}
+    - "--read-only"
+    {{- end }}
     {{- if eq $a.mode "basic" }}
     - "--htpasswd-file=/etc/kuberbacguard/ui/htpasswd"
     {{- else if eq $a.mode "oidc" }}

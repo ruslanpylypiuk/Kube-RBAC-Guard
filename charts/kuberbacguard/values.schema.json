@@ -36,6 +36,7 @@
       "type": "object",
       "properties": {
         "enabled": {"type": "boolean"},
+        "readOnly": {"type": "boolean"},
         "port": {"type": "integer", "minimum": 1, "maximum": 65535},
         "healthPort": {"type": "integer", "minimum": 1, "maximum": 65535},
         "listen": {"type": "string"},

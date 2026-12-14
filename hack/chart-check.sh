@@ -29,7 +29,7 @@ for name in file webhook-tls webhook-http; do
 	out=$(helm template kbg "$CHART" --namespace kuberbacguard $(values "$name"))
 	rules=$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$out")
 	check "$name ClusterRole is read-only RBAC" \
-		test "$rules" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["get","list","watch"]}]'
+		test "$rules" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]}]'
 	kinds=$(yq -N '.kind' <<<"$out" | sort | tr '\n' ' ')
 	case $name in
 	file) want="ClusterRole ClusterRoleBinding DaemonSet PersistentVolumeClaim Service ServiceAccount " ;;
@@ -81,7 +81,7 @@ check "every arg renders as a string" test "$(yq -o=json -I=0 '[.[] | type] | un
 check "cluster and extraArgs keep ': '" test "$(yq -o=json -I=0 '[.[] | select(. == "--cluster=eu: prod" or . == "--note=a: b")]' <<<"$args")" = '["--cluster=eu: prod","--note=a: b"]'
 
 # UI: off by default. With it the ClusterRole adds only reads of pods,
-# ReplicaSets and Jobs, and no rendering grants a verb beyond get, list, watch.
+# ReplicaSets and Jobs, and no rendering grants a verb beyond list.
 # yqs drops the blank lines yq leaves for a document's comments.
 yqs() { yq -N "$@" | sed '/^$/d'; }
 check "the UI is off by default" \
@@ -100,11 +100,11 @@ check "proxy mode refuses a setup no proxy can reach, allows an outside proxy" b
 	helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy --set 'ui.auth.proxy.trustedCIDRs[0]=10.0.5.7/32' | grep -q -- '--listen=:8080'"
 check "a refresh that is not a duration is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=often >/dev/null 2>&1"
 check "UI ClusterRole adds reads of pods, replicasets, jobs only" \
-	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["get","list","watch"]},{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["get","list","watch"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["get","list","watch"]}]'
-writes=$(for out in "$file" "$hook" "$ui_none" "$ui_basic" "$ui_oidc"; do
+	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]},{"apiGroups":[""],"resources":["pods"],"verbs":["list"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["list"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["list"]}]'
+others=$(for out in "$file" "$hook" "$ui_none" "$ui_basic" "$ui_oidc"; do
 	yq -N 'select(.kind == "ClusterRole" or .kind == "Role") | .rules[].verbs[]' <<<"$out"
-done | { grep -vxE 'get|list|watch' || true; } | sort -u | tr '\n' ' ')
-check "no rendering grants a write verb" test -z "$writes"
+done | { grep -vx list || true; } | sort -u | tr '\n' ' ')
+check "no rendering grants a verb other than list" test -z "$others"
 uic() { yqs "select(.kind == \"$1\") | .spec.template.spec.containers[] | select(.name == \"ui\") | $2" <<<"$3"; }
 check "UI with auth none listens on loopback, no ui Service" \
 	test "$(uic DaemonSet '.args[] | select(. == "--listen=*")' "$ui_none")/$(yq 'select(.kind == "Service") | .metadata.name' <<<"$ui_none" | tr '\n' ,)" = \
@@ -113,6 +113,10 @@ check "UI with basic listens on all addresses behind a ui Service" \
 	test "$(uic Deployment '.args[] | select(. == "--listen=*")' "$ui_basic")/$(yq 'select(.kind == "Service" and .metadata.name == "kbg-kuberbacguard-ui") | .spec.ports[0].targetPort' <<<"$ui_basic")" = "--listen=:8080/ui"
 check "UI reads its secret files read-only" \
 	test "$(uic Deployment '.volumeMounts[] | select(.name == "ui-auth") | .readOnly' "$ui_basic")/$(yq 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "ui-auth") | .secret.secretName' <<<"$ui_basic")" = true/kbg-ui
+check "UI writes exceptions by default, through a writable data mount" \
+	test "$(uic DaemonSet '.args[] | select(. == "--read-only")' "$ui_none")/$(uic DaemonSet '.volumeMounts[] | select(.name == "data") | .readOnly // false' "$ui_none")" = /false
+check "ui.readOnly refuses exception writes" \
+	test "$(uic DaemonSet '.args[] | select(. == "--read-only")' "$(helm template kbg "$CHART" --set mode=file --set ui.enabled=true --set ui.readOnly=true)")" = --read-only
 check "UI has a liveness probe and no readiness probe" \
 	test "$(uic DaemonSet '[has("livenessProbe"), has("readinessProbe")] | join(",")' "$ui_none")" = true,false
 check "UI runs as 65532, non-root, in both modes" \

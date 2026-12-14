@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -141,8 +142,8 @@ func (o *OIDC) Handler(app http.Handler) http.Handler {
 
 func (o *OIDC) guard(app http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := o.session(r); ok {
-			app.ServeHTTP(w, r)
+		if s, ok := o.session(r); ok {
+			app.ServeHTTP(w, withUser(r, cmp.Or(s.Email, s.Subject)))
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {

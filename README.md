@@ -42,7 +42,7 @@ Roles accumulate permissions. Nobody removes them, because nobody can prove whic
 ✅ **Safe by design -** Permissions the audit log cannot observe are reported as such, never marked for removal.</br>
 ✅ **Actionable -** Partly used rules get the narrower rule that still allows everything observed.</br>
 ✅ **Cheap to run -** One counter per subject and action, not one row per event. 2,500 events become a few hundred rows.</br>
-✅ **See it -** A read-only web UI maps every workload; hover one to see what its ServiceAccount can do and what it never used.</br>
+✅ **See it -** A web UI maps every workload; hover one to see what its ServiceAccount can do and what it never used, and except a rarely used permission for a week, a month or for good.</br>
 
 &nbsp;
 
@@ -77,7 +77,7 @@ kuberbacguard report --cluster prod --db rbac.db --format markdown
 &nbsp;
 
 ✅ Works on any cluster where you control the API server flags</br>
-✅ Needs only read access to the audit log and `get, list, watch` on RBAC objects</br>
+✅ Needs only read access to the audit log and `list` on RBAC objects</br>
 ✅ Survives restarts and log rotation without losing or double-counting requests</br>
 
 <details>
@@ -158,7 +158,7 @@ Every rule gets one verdict:
 kuberbacguard  collect  --audit-log /var/log/kubernetes/audit.log         # tail a log file
 kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # receive the audit webhook
 kuberbacguard  report   --format markdown                                  # or --format json
-kuberbacguard  serve    --listen 127.0.0.1:8080                            # read-only web UI and /api/v1/view
+kuberbacguard  serve    --listen 127.0.0.1:8080                            # web UI, /api/v1/view and exceptions
 ```
 
 &nbsp;
@@ -245,9 +245,9 @@ kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
 
 Webhook mode needs a serving certificate and a webhook kubeconfig on each API server. [Read the deployment guide](docs/deploy.md)
 
-<img src="docs/images/web-ui.png" alt="The web UI: a workload is pinned, its access chain shows each rule's verbs as used with request counts or never used, and the side panel shows the rule grid and the narrowed rule as YAML." width="100%">
+<img src="docs/images/web-ui.png" alt="The web UI: a workload is pinned, its access chain shows each rule's verbs as used with request counts or never used (highlighted yellow), and the side panel shows the rule grid and the narrowed rule as YAML." width="100%">
 
-`--set ui.enabled=true` adds a read-only web UI next to the collector, reached with `kubectl port-forward` by default, or through an Ingress with basic auth, OIDC (Dex, Keycloak, Google, Entra ID, Okta) or an authenticating proxy. [Set up the web UI](docs/deploy.md#web-ui)
+`--set ui.enabled=true` adds a web UI next to the collector, reached with `kubectl port-forward` by default, or through an Ingress with basic auth, OIDC (Dex, Keycloak, Google, Entra ID, Okta) or an authenticating proxy. [Set up the web UI](docs/deploy.md#web-ui)
 
 &nbsp;
 

@@ -1,25 +1,38 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
-import { $, esc, clamp, span, iconHtml, loadIcons } from './util.js';
-import { loadView } from './data.js';
-import { CLUSTER, buildModel, isEmpty } from './model.js';
-import { layout } from './layout.js';
+import { $, esc, clamp, plural, f1, iconHtml, markHtml, loadIcons } from './util.js';
+import { loadView, changeException } from './data.js';
+import {
+  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
+  subjectKey, scopeText, dateText, untilText,
+} from './model.js';
+import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy } from './panel.js';
+import { drawPanel, handleCopy, exceptTarget, exceptForm, exceptText, showAll, grantText } from './panel.js';
 
-const THEME_KEY = 'krg-theme';
+const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
+/* The idle threshold with none in the link. Weekly jobs, such as backups and reports, are the longest common regular
+   cadence: 3 days flags them as unused, and a month delays every finding by a month. 'all' in the link is the whole window. */
+const DEFAULT_IDLE = '7d';
+// shorter than this, the audit window misses permissions used daily or weekly
+const SHORT_WINDOW_MS = 7 * 24 * 3600e3;
 const POLL_MS = 60000, POLL_WAITING_MS = 10000;
 const svg = $('#svg'), mapEl = $('#map'), chainEl = $('#chain'), panel = $('#panel');
-const search = $('#q'), results = $('#results');
+const search = $('#q'), results = $('#results'), idleSel = $('#idle');
 
 /* UI state, mirrored in the URL hash so every screen can be linked and screenshotted. */
-const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '' };
+// cam: the camera the user moved to, { k: zoom relative to fit, cx, cy: the map point at the window's centre }
+const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', cam: null };
 let raw = null;   // the view as the server sent it
+let rawIdle = ''; // the idle preset it was fetched with
+let rawTag = '';  // its entity tag, sent with each poll
 let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
+let readOnly = false; // the server refuses exceptions, so the page offers none
 let pollTimer = 0, statusAction = null;
 
-const storedTheme = () => { try { return localStorage.getItem(THEME_KEY); } catch { return null; } };
+const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
+const storedTheme = () => stored(THEME_KEY);
 function readHash() {
   const o = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
   st.theme = [o.theme, storedTheme(), 'dark'].find(t => t === 'dark' || t === 'light');
@@ -28,13 +41,19 @@ function readHash() {
   st.pin = o.pin || null;
   st.ns = o.ns || null;
   st.query = o.q || '';
+  // checked against the server's presets once a view has them; before, a wrong one is answered 400 and dropped
+  st.idle = o.idle === 'all' ? '' : o.idle && (!M || M.idlePresets.some(p => p.name === o.idle)) ? o.idle : DEFAULT_IDLE;
+  const k = +o.zoom, at = (o.at || '').split(',').map(Number);
+  st.cam = k > 0 && at.length === 2 && at.every(Number.isFinite) ? { k, cx: at[0], cy: at[1] } : null;
   document.documentElement.dataset.theme = st.theme;
 }
 function writeHash() {
   const enc = v => encodeURIComponent(v).replace(/%2F/g, '/').replace(/%3A/g, ':');
   const parts = [];
   if (!st.hideSystem) parts.push('system=show');
+  if (st.idle !== DEFAULT_IDLE) parts.push('idle=' + (st.idle || 'all'));
   if (st.ns && L && L.crowded) parts.push('ns=' + enc(st.ns));
+  if (st.cam) parts.push(`zoom=${st.cam.k.toFixed(2)}`, `at=${Math.round(st.cam.cx)},${Math.round(st.cam.cy)}`);
   if (st.pin) parts.push('pin=' + enc(st.pin));
   if (st.theme !== 'dark') parts.push('theme=' + st.theme);
   history.replaceState(null, '', location.pathname + location.search + (parts.length ? '#' + parts.join('&') : ''));
@@ -44,6 +63,8 @@ function writeHash() {
 function showStatus(kind, title, text, action) {
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
+  $('#foot').hidden = true;
+  $('#notice').hidden = $('#loss').hidden = true;
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
   document.body.classList.remove('pinned');
   $('#crumb').hidden = true;
@@ -69,49 +90,114 @@ function render() {
       'No audit events have been stored yet. The map appears once the collector has processed its first requests; this page checks again every few seconds.');
     return;
   }
-  M = buildModel(view);
-  $('#sysLabel').textContent = `Hide system identities (${M.systemIdentities})`;
+  M = buildModel(view, rawIdle);
+  M.readOnly = readOnly;
   const wanted = M.byId.get(st.pin || st.hover);
   if (wanted) {
     if (wanted.system) st.hideSystem = false;
     st.ns = wanted.ns;
   }
+  drawIdle();
+  drawNotice();
+  drawCandidates();
+  drawExceptions();
+  // the label hides in a narrow window; the switch keeps its name
+  const sysText = `Hide system identities (${M.systemCount})`;
+  $('#sysLabel').textContent = sysText;
+  $('#sys').setAttribute('aria-label', sysText);
   $('#sys').checked = st.hideSystem;
   search.value = st.query;
   redraw();
 }
 
 function redraw() {
-  L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight });
+  const top = $('#notices').offsetHeight;
+  document.body.style.setProperty('--notices-h', top + 'px');
+  L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight, top });
   st.ns = L.ns;
   if (!L.visible.length) {
-    showStatus('filtered', 'Only system identities here', 'Every identity in this report belongs to the control plane, and no workload is running.',
-      { label: 'Show system identities', run: () => { st.hideSystem = false; $('#sys').checked = false; redraw(); } });
+    showStatus('filtered', 'Only system identities here', 'Every workload and identity in this report belongs to the control plane or to kube-system, which the switch hides.',
+      { label: 'Show system identities', run: () => showSystem() });
     return;
   }
   $('#status').hidden = true;
+  $('#foot').hidden = false;
   document.body.classList.remove('blank');
+  if (st.cam) restoreCamera(st.cam);
   drawMap(mapEl, L);
+  roveAfterDraw();
+  zoomReadout();
   $('#crumb').hidden = !L.single;
   focusKey = null; focusEl = null;
   applySearch();
   applyFocus();
 }
 
+/* "Hide system identities": on, no control-plane or kube-system identity is on the map, in the candidates or in search. */
+function showSystem() {
+  st.hideSystem = false;
+  $('#sys').checked = false;
+  drawCandidates();
+  redraw();
+}
+
+/* Offers every threshold. One as long as the window or longer covers the whole of it, and its option says so while the
+   list is open; closed, the picker shows the short name, so the header keeps its room. */
+function drawIdle() {
+  const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
+  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) st.idle = DEFAULT_IDLE;
+  idleSel.innerHTML = '<option value="all">Whole window</option>' + M.idlePresets.map(p => `<option value="${esc(p.name)}" data-short="${esc(p.label)}"`
+    + ` data-long="${esc(p.label + (ms > 0 && p.ms >= ms ? ` (longer than the ${M.observed} observed)` : ''))}">${esc(p.label)}</option>`).join('');
+  idleSel.value = st.idle || 'all';
+  idleHints(false);
+  $('#idleBox').classList.toggle('on', !!st.idle);
+  idleSel.title = M.preset && !M.idle ? `${M.preset.label} is longer than the ${M.observed} observed: the whole window counts` : '';
+}
+// long: the options as the list shows them while it opens; the picker keeps its closed width meanwhile
+function idleHints(long) {
+  idleSel.style.width = long ? idleSel.offsetWidth + 'px' : '';
+  for (const o of idleSel.options) if (o.dataset.short) o.textContent = long ? o.dataset.long : o.dataset.short;
+}
+idleSel.addEventListener('pointerdown', () => idleHints(true));
+idleSel.addEventListener('keydown', e => { if ([' ', 'Enter', 'ArrowDown', 'ArrowUp', 'F4'].includes(e.key)) idleHints(true); });
+idleSel.addEventListener('blur', () => idleHints(false));
+
+/* Activity the collector missed, which may show as never used: always in front, never dismissed.
+   Until the collector has seen a week, says that rarer use looks like no use: dismissed once per collection. */
+const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).start}`;
+function drawNotice() {
+  $('#lossText').innerHTML = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>Some activity is missing from the audit log.</b> '}${esc(line)}</p>`).join('');
+  $('#loss').hidden = !M.dataLoss.length;
+  const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
+  $('#noticeText').innerHTML = `<b>Observed for ${esc(span(w))}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
+    + 'Collect for at least 7 days before removing anything.';
+  $('#notice').hidden = !(ms > 0 && ms < SHORT_WINDOW_MS && stored(NOTICE_KEY) !== noticeKey());
+}
+$('#noticeClose').addEventListener('click', () => {
+  try { localStorage.setItem(NOTICE_KEY, noticeKey()); } catch { /* private mode: dismissed for this page */ }
+  $('#notice').hidden = true;
+  if (M) redraw();
+});
+
+/* focused is the node whose chain is shown, if any. */
 function drawLegend(focused) {
   const w = M.report.window || {};
+  const idle = M.idle ? ` · unused if idle for ${M.preset.label}` : M.preset ? ` · shorter than the ${M.preset.label} threshold` : '';
   const updated = raw.generatedAt ? ` · updated ${new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
-      + `<span><i class="chip unused">get</i>never used, removal candidate</span>`
+      + `<span><i class="chip unused">get</i>${M.unusedLabel}, removal candidate</span>`
+      + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: never used, kept on purpose</span>` : '')
+      + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
-    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions never used</span>`
+    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}, roles Kubernetes manages aside</span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
-      + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(w)} of audit log · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
+      + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(observedWindow(w))} of audit log${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
 }
 
 /* ---------- focus: hover peeks, click pins ---------- */
 let focusEl = null, focusKey = null;
+let chainAt = null, chainSide = '';   // where the focused node was when its chain was drawn, and the side the chain took
 function applyFocus() {
   const id = st.pin || st.hover;
   const p = id && L.pos.get(id);
@@ -123,59 +209,253 @@ function applyFocus() {
   if (focusEl) focusEl.classList.remove('is-focus');
   focusEl = p ? p.el : null;
   if (focusEl) focusEl.classList.add('is-focus');
-  const key = p ? `${id}|${pinned}|${L.W}x${L.H}|${L.s}` : '';
+  const key = p ? `${id}|${pinned}|${L.W}x${L.H}` : '';
   if (key !== focusKey) {
     focusKey = key;
-    clearMarks('shared');
-    clearMarks('under');
-    if (!pinned && L.shift) setCamera(mapEl, L, 0);
-    if (p) drawChain({ mapEl, chainEl }, p.n, L, pinned); else chainEl.innerHTML = '';
+    if (!pinned && (L.shift.x || L.shift.y)) { L.shift = { x: 0, y: 0 }; setCamera(mapEl, L); }
+    drawFocusChain(false);
     if (pinned) drawPanel(panel, p.n, M);
-    drawLegend(!!p);
+    drawLegend(p ? p.n : null);
   }
   writeHash();
 }
-function pin(id) {
+function drawFocusChain(quiet) {
+  const id = st.pin || st.hover, p = id && L.pos.get(id);
+  clearMarks('shared');
+  clearMarks('under');
+  // a chain moved with the camera snaps back without its transition; the reflow is only needed then
+  if (chainEl.style.transform) {
+    chainEl.classList.add('snap');
+    chainEl.style.transform = '';
+    chainEl.getBoundingClientRect();
+    chainEl.classList.remove('snap');
+  }
+  chainAt = null;
+  if (!p) { chainEl.innerHTML = ''; return; }
+  chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
+    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, offerExcept: !M.readOnly });
+  const sp = screenOf(L, p);
+  chainAt = { id, x: sp.x, y: sp.y };
+}
+/* focus: a pin moves keyboard focus to the panel's heading, and an unpin back to the node that was pinned. A node the
+   switch hides shows the system identities first. */
+function pin(id, focus = false) {
+  held = false;
+  const was = st.pin, node = id && M.byId.get(id);
+  if (node && node.system && st.hideSystem) {
+    st.hideSystem = false;
+    $('#sys').checked = false;
+    drawCandidates();
+  }
   // a node inside a collapsed namespace: open the namespace first
   if (id && !L.pos.has(id) && M.byId.has(id)) {
     st.ns = M.byId.get(id).ns;
     st.pin = id;
+    st.cam = null;
     redraw();
-    return;
+  } else {
+    st.pin = id && L.pos.has(id) ? id : null;
+    applyFocus();
   }
-  st.pin = id && L.pos.has(id) ? id : null;
-  applyFocus();
+  if (!focus) return;
+  if (st.pin) { const h = panel.querySelector('h2'); if (h) h.focus({ preventScroll: true }); }
+  else if (was && L.pos.has(was)) { const el = L.pos.get(was).el; rove(el); el.focus({ preventScroll: true }); }
+}
+
+/* ---------- keyboard on the map: one item in the tab order, the arrow keys move to the nearest item that way ---------- */
+let roveKey = '';
+const roveKeyOf = el => el.dataset.id ? 'n ' + el.dataset.id : 'b ' + el.dataset.ns;
+function rove(el) {
+  if (!el) return;
+  for (const it of mapEl.querySelectorAll('[tabindex="0"]')) if (it !== el) it.tabIndex = -1;
+  el.tabIndex = 0;
+  roveKey = roveKeyOf(el);
+}
+function roveAfterDraw() {
+  const items = [...mapEl.querySelectorAll('.node, .bubble')];
+  rove(items.find(el => el.dataset.id === st.pin) || items.find(el => roveKeyOf(el) === roveKey) || items[0]);
+}
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+function nextItem(from, key) {
+  const centre = el => { const r = (el.querySelector('.hit') || el).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  const a = centre(from), [dx, dy] = ARROWS[key];
+  let best = null, score = Infinity;
+  for (const el of mapEl.querySelectorAll('.node, .bubble')) {
+    if (el === from) continue;
+    const b = centre(el), along = (b.x - a.x) * dx + (b.y - a.y) * dy, across = Math.abs((b.x - a.x) * dy + (b.y - a.y) * dx);
+    // ahead of the item, and nearer the line of travel counts more than nearer along it
+    if (along > 1 && along + across * 2 < score) { score = along + across * 2; best = el; }
+  }
+  return best;
 }
 function clearMarks(cls) { for (const el of mapEl.querySelectorAll('.' + cls)) el.classList.remove(cls); }
-function openNamespace(ns) { st.ns = ns; st.pin = st.hover = null; redraw(); }
+function openNamespace(ns) { st.ns = ns; st.pin = st.hover = null; st.cam = null; held = false; redraw(); }
 
 let hoverIn = 0, hoverOut = 0;
 mapEl.addEventListener('pointerover', e => {
   const node = e.target.closest('.node');
-  if (!node || st.pin) return;
+  if (!node || st.pin || dragging()) return;
   clearTimeout(hoverOut); clearTimeout(hoverIn);
   hoverIn = setTimeout(() => { st.hover = node.dataset.id; applyFocus(); }, st.hover ? 45 : 70);
 });
 mapEl.addEventListener('pointerout', e => {
   const node = e.target.closest('.node');
-  if (!node || node.contains(e.relatedTarget) || st.pin) return;
+  if (!node || node.contains(e.relatedTarget) || st.pin || dragging()) return;
   clearTimeout(hoverIn);
   hoverOut = setTimeout(() => { st.hover = null; applyFocus(); }, 120);
 });
-mapEl.addEventListener('focusin', e => {
+// on the document, not the map: Chrome makes an SVG element with a focus listener a tab stop of its own
+document.addEventListener('focusin', e => {
+  if (!mapEl.contains(e.target)) return;
+  rove(e.target.closest('.node, .bubble'));
   const node = e.target.closest('.node');
   if (node && !st.pin) { st.hover = node.dataset.id; applyFocus(); }
 });
-mapEl.addEventListener('focusout', () => { if (!st.pin && st.hover) { st.hover = null; applyFocus(); } });
+document.addEventListener('focusout', e => { if (mapEl.contains(e.target) && !st.pin && st.hover) { st.hover = null; applyFocus(); } });
 svg.addEventListener('click', e => {
-  if (!L) return;
-  const node = e.target.closest('.node'), bubble = e.target.closest('.bubble');
-  if (node) {
+  if (!L || swallowClick) return;
+  const node = e.target.closest('.node'), bubble = e.target.closest('.bubble'), chip = e.target.closest('#chain .c[data-refs]');
+  if (chip) openExcept(chip);
+  else if (node) {
     const id = node.dataset.id;
-    if (st.pin === id) { st.hover = id; pin(null); } else pin(id);
+    if (st.pin === id) { st.hover = id; pin(null, true); } else pin(id, true);
   } else if (bubble) openNamespace(bubble.dataset.ns);
-  else if (!e.target.closest('.pill, .via-icon')) pin(null);
+  else if (!e.target.closest('.pill, .via-icon, .c')) pin(null);
 });
+
+/* ---------- camera: drag to pan, wheel or pinch to zoom, buttons and keys for both ---------- */
+const SLOP = 4, STEP = 1.4, MARGIN = 96;
+let held = false;          // the user moved the camera since the last pin, so a pinned chain no longer slides the map
+let swallowClick = false;  // the click that ends a drag is not a click on what it ends over
+let moved = false, settleTimer = 0;
+const pointers = new Map();
+const dragging = () => svg.classList.contains('dragging');
+const zoomRange = () => [L.fit.s * .5, Math.max(3, L.fit.s * 1.5)];
+
+// keeps some of the map on screen, so it cannot be lost off an edge
+function clampPan() {
+  L.tx = clamp(L.tx, MARGIN - L.size.w * L.s, L.W - MARGIN);
+  L.ty = clamp(L.ty, MARGIN - L.size.h * L.s, L.H - MARGIN);
+}
+function restoreCamera({ k, cx, cy }) {
+  L.s = clamp(L.fit.s * k, ...zoomRange());
+  L.tx = L.W / 2 - cx * L.s;
+  L.ty = L.H / 2 - cy * L.s;
+  clampPan();
+}
+// the slide that made room for a pinned chain becomes part of the camera the user now moves
+function takeCamera() {
+  L.tx += L.shift.x;
+  L.ty += L.shift.y;
+  L.shift = { x: 0, y: 0 };
+  held = true;
+}
+function panBy(dx, dy) {
+  L.tx += dx;
+  L.ty += dy;
+  clampPan();
+}
+function zoomAt(x, y, factor) {
+  const s = clamp(L.s * factor, ...zoomRange()), f = s / L.s;
+  L.tx = x - (x - L.tx) * f;
+  L.ty = y - (y - L.ty) * f;
+  L.s = s;
+  clampPan();
+}
+/* Moves the map to the camera, animated for buttons and keys, at once for gestures. The chain is moved with
+   its node while the camera moves and drawn again, at the new scale, once it settles. */
+function moveCamera(animate) {
+  svg.classList.toggle('moving', !animate);
+  setCamera(mapEl, L);
+  if (chainAt) {
+    const sp = screenOf(L, L.pos.get(chainAt.id));
+    chainEl.style.transform = `translate(${f1(sp.x - chainAt.x)}px, ${f1(sp.y - chainAt.y)}px)`;
+  }
+  zoomReadout();
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(settle, animate ? 480 : 160);
+}
+function settle() {
+  clearTimeout(settleTimer);
+  svg.classList.remove('moving');
+  if (!L) return;
+  st.cam = held ? { k: L.s / L.fit.s, cx: (L.W / 2 - L.tx) / L.s, cy: (L.H / 2 - L.ty) / L.s } : null;
+  if (chainAt) drawFocusChain(true);
+  writeHash();
+}
+function zoomBy(factor) {
+  if (!L || !L.fit) return;
+  const right = document.body.classList.contains('pinned') ? panel.getBoundingClientRect().left : L.W;
+  takeCamera();
+  zoomAt(right / 2, L.H / 2, factor);
+  moveCamera(true);
+}
+function fitCamera() {
+  if (!L || !L.fit) return;
+  Object.assign(L, L.fit);
+  L.shift = { x: 0, y: 0 };
+  held = false;
+  moveCamera(true);
+}
+function zoomReadout() {
+  if (!L || !L.fit) return;
+  const [lo, hi] = zoomRange();
+  $('#zoomLevel').textContent = Math.round(L.s / L.fit.s * 100) + '%';
+  $('#zoomOut').disabled = L.s <= lo + 1e-6;
+  $('#zoomIn').disabled = L.s >= hi - 1e-6;
+}
+
+svg.addEventListener('pointerdown', e => {
+  if (!L || !L.fit || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+  if (pointers.size === 1) moved = false;
+});
+addEventListener('pointermove', e => {
+  const last = pointers.get(e.pointerId);
+  if (!last || !L || !L.fit) return;
+  const now = { x: e.clientX, y: e.clientY, x0: last.x0, y0: last.y0 };
+  if (pointers.size === 1) {
+    if (!moved && Math.hypot(now.x - last.x0, now.y - last.y0) < SLOP) return;
+    if (!moved) { moved = true; takeCamera(); svg.classList.add('dragging'); }
+    panBy(now.x - last.x, now.y - last.y);
+  } else {
+    // two fingers: pan with their midpoint, zoom with their spread
+    const other = [...pointers].find(([id]) => id !== e.pointerId)[1];
+    const before = Math.hypot(last.x - other.x, last.y - other.y), after = Math.hypot(now.x - other.x, now.y - other.y);
+    if (!moved) { moved = true; takeCamera(); svg.classList.add('dragging'); }
+    panBy((now.x - last.x) / 2, (now.y - last.y) / 2);
+    if (before > 0) zoomAt((now.x + other.x) / 2, (now.y + other.y) / 2, after / before);
+  }
+  pointers.set(e.pointerId, now);
+  moveCamera(false);
+});
+function lift(e) {
+  if (!pointers.delete(e.pointerId) || pointers.size || !moved) return;
+  svg.classList.remove('dragging');
+  swallowClick = true;
+  setTimeout(() => { swallowClick = false; });
+  settle();
+  // hover was held still while dragging; catch up with what the pointer is over now
+  if (!st.pin && e.pointerType === 'mouse') {
+    const hit = document.elementFromPoint(e.clientX, e.clientY), node = hit && hit.closest('#map .node');
+    const id = node ? node.dataset.id : null;
+    if (id !== st.hover) { st.hover = id; applyFocus(); }
+  }
+}
+addEventListener('pointerup', lift);
+addEventListener('pointercancel', lift);
+svg.addEventListener('wheel', e => {
+  if (!L || !L.fit) return;
+  e.preventDefault();
+  // the scale d3-zoom uses: a mouse notch is about 20%, a trackpad pinch (ctrlKey) is ten times as sensitive
+  const delta = -e.deltaY * (e.deltaMode === 1 ? .05 : e.deltaMode ? 1 : .002) * (e.ctrlKey ? 10 : 1);
+  takeCamera();
+  zoomAt(e.clientX, e.clientY, 2 ** delta);
+  moveCamera(false);
+}, { passive: false });
+$('#zoomIn').addEventListener('click', () => zoomBy(STEP));
+$('#zoomOut').addEventListener('click', () => zoomBy(1 / STEP));
+$('#zoomFit').addEventListener('click', fitCamera);
 
 /* Hovering a role in the chain lights up everyone else who holds it. */
 chainEl.addEventListener('pointerover', e => {
@@ -193,14 +473,235 @@ chainEl.addEventListener('pointerout', e => {
 });
 
 panel.addEventListener('click', e => {
-  if (e.target.closest('.close')) return pin(null);
+  if (e.target.closest('.close')) return pin(null, true);
+  const more = e.target.closest('[data-grid-more]');
+  if (more) {
+    const rest = more.closest('.rule').querySelector('tbody.more');
+    rest.hidden = !rest.hidden;
+    more.setAttribute('aria-expanded', String(!rest.hidden));
+    more.textContent = rest.hidden ? showAll(more.dataset.gridMore) : 'Show fewer';
+    return;
+  }
+  const except = e.target.closest('button[data-except]'), remove = e.target.closest('button[data-remove]');
+  if (except) return openExcept(except);
+  if (remove) return removeException(remove);
   const button = e.target.closest('button.copy');
   if (button && M && M.byId.has(st.pin)) handleCopy(button, M.byId.get(st.pin));
 });
 
+/* ---------- exceptions: added from the pinned panel and chain, removed there and from the list in the header ---------- */
+const dlg = $('#except'), toasts = $('#toasts');
+let draft = null; // the open except dialog: { target, node, opener, origin }
+
+/* The selector that finds opener again after the panel and the chain are drawn anew. */
+function selectorOf(el) {
+  const keys = ['except', 'b', 'r', 'p', 'refs'].filter(k => el.dataset[k] != null);
+  return (el.closest('#chain') ? '#chain ' : '#panel ') + el.tagName.toLowerCase() + keys.map(k => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
+}
+const GAP = 8, EDGE = 12, NARROW = 640;
+/* Next to what opened it: under it, over it, or beside it, whichever has room first; centred in a narrow or short window. */
+function placeExcept() {
+  const a = draft.opener.isConnected ? draft.opener.getBoundingClientRect() : null;
+  const w = dlg.offsetWidth, h = dlg.offsetHeight, W = innerWidth, H = innerHeight;
+  const anchored = !!a && W >= NARROW && h + 2 * EDGE <= H;
+  dlg.classList.toggle('anchored', anchored);
+  dlg.classList.remove('above');
+  if (!anchored) { dlg.style.left = dlg.style.top = ''; return; }
+  const below = a.bottom + GAP + h <= H - EDGE, above = a.top - GAP - h >= EDGE;
+  let left = clamp(a.left + a.width / 2 - w / 2, EDGE, W - w - EDGE), top;
+  if (below || above) top = below ? a.bottom + GAP : a.top - GAP - h;
+  else {
+    left = a.left - GAP - w >= EDGE ? a.left - GAP - w : clamp(a.right + GAP, EDGE, W - w - EDGE);
+    top = clamp(a.top + a.height / 2 - h / 2, EDGE, H - h - EDGE);
+  }
+  dlg.classList.toggle('above', !below && above);
+  dlg.style.left = left + 'px';
+  dlg.style.top = top + 'px';
+}
+/* opener is an except button of the panel, or a never-used verb of the pinned chain. */
+function openExcept(opener) {
+  const node = M && M.byId.get(st.pin);
+  if (!node || !node.subject || M.readOnly) return;
+  if (draft) closeExcept(false);
+  const target = exceptTarget(opener, node);
+  dlg.innerHTML = exceptForm(target, node, M);
+  draft = { target, node, opener, origin: selectorOf(opener) };
+  opener.setAttribute('aria-expanded', 'true');
+  if (!opener.closest('#chain')) opener.scrollIntoView({ block: 'nearest' });
+  dlg.showModal();
+  placeExcept();
+  dlg.querySelector('input[name="reason"]').focus();
+}
+function closeExcept(refocus) {
+  if (dlg.open) dlg.close();
+  if (!draft) return;
+  const { opener } = draft;
+  draft = null;
+  opener.removeAttribute('aria-expanded');
+  if (refocus && opener.isConnected) opener.focus({ preventScroll: true });
+}
+const exceptBusy = () => !!dlg.querySelector('form.busy');
+/* The words that follow the choices: the target, the effect of the scope, the date it lapses, the button. */
+function syncExcept() {
+  const form = dlg.querySelector('form'), scope = form.elements.scope;
+  const all = draft.target.kind === 'subject' || (!!scope && scope.value === 'subject');
+  const t = exceptText(draft.target, draft.node, all, M.exceptionDurations.find(d => d.name === form.elements.duration.value));
+  dlg.querySelector('.target').textContent = t.what;
+  dlg.querySelector('.effect').textContent = t.effect;
+  dlg.querySelector('.until').textContent = t.until;
+  form.querySelector('.primary').textContent = t.action;
+  form.querySelector('.error').hidden = true;
+}
+dlg.addEventListener('change', () => { if (draft) syncExcept(); });
+dlg.addEventListener('click', e => { if (e.target.closest('[data-cancel]') && !exceptBusy()) closeExcept(true); });
+// a press that starts and ends on the backdrop closes it, a drag out of the reason does not
+let pressedOutside = false;
+dlg.addEventListener('pointerdown', e => { pressedOutside = e.target === dlg; });
+dlg.addEventListener('pointerup', e => { if (pressedOutside && e.target === dlg && !exceptBusy()) closeExcept(true); pressedOutside = false; });
+dlg.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    // the dialog's own: the page's Escape would unpin the panel
+    e.preventDefault();
+    e.stopPropagation();
+    if (!exceptBusy()) closeExcept(true);
+  } else if (e.key === 'Tab') {
+    // focus stays in the dialog: past the last control it goes back to the first
+    const items = [...dlg.querySelectorAll('button:not(:disabled), input:not(:disabled)')].filter(el => el.type !== 'radio' || el.checked);
+    const first = items[0], last = items.at(-1);
+    if (e.shiftKey ? document.activeElement === first : document.activeElement === last) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+  }
+});
+dlg.addEventListener('cancel', e => { e.preventDefault(); if (!exceptBusy()) closeExcept(true); });
+dlg.addEventListener('close', () => { if (draft) closeExcept(true); });
+addEventListener('resize', () => { if (draft) placeExcept(); });
+
+/* After a change the view is fetched again; focus goes to what the change left behind. */
+async function afterChange(...focus) {
+  await load(true);
+  const el = focus.map(sel => panel.querySelector(sel)).find(Boolean);
+  if (el) el.focus({ preventScroll: true });
+}
+function busy(el, on) {
+  el.classList.toggle('busy', on);
+  for (const b of el.querySelectorAll('button')) b.disabled = on;
+}
+dlg.addEventListener('submit', async e => {
+  e.preventDefault();
+  const form = e.target;
+  if (!draft || form.classList.contains('busy')) return;
+  const { target, node, origin } = draft, error = form.querySelector('.error'), primary = form.querySelector('.primary');
+  const all = target.kind === 'subject' || (!!form.elements.scope && form.elements.scope.value === 'subject');
+  const duration = form.elements.duration.value, reason = form.elements.reason.value.trim();
+  // a verb of the chain may stand for several permissions: one exception each
+  const bodies = all ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies;
+  const label = primary.textContent, created = [];
+  busy(form, true);
+  form.setAttribute('aria-busy', 'true');
+  primary.textContent = 'Saving…';
+  try {
+    for (const body of bodies) created.push(await changeException('POST', { body: { ...body, duration, reason } }));
+  } catch (err) {
+    const msg = err.message || String(err);
+    error.textContent = created.length ? `${msg} ${created.length} of ${bodies.length} were saved; saving again replaces them.` : msg;
+    error.hidden = false;
+    busy(form, false);
+    form.removeAttribute('aria-busy');
+    primary.textContent = label;
+    return;
+  }
+  closeExcept(false);
+  showToast(`Excepted ${all ? `all of ${node.name}` : target.short} ${untilText(created[0])}`, created.map(x => x.id), origin);
+  await afterChange(`[data-remove="${CSS.escape(created[0].id)}"]`, 'h2').catch(() => {});
+});
+
+/* ---------- the toast after a save: what was excepted, and Undo, which removes it again ---------- */
+const TOAST_MS = 8000;
+let toastTimer = 0;
+let undoable = null; // what Undo removes: { ids, origin }, origin finding the opener again
+function showToast(text, ids, origin) {
+  clearTimeout(toastTimer);
+  toasts.innerHTML = `<div class="toast">${markHtml('excepted')}<span class="msg">${esc(text)}</span>`
+    + (ids ? `<button class="undo" type="button">Undo</button>` : '')
+    + `<button class="btn icon" type="button" data-dismiss aria-label="Dismiss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button></div>`;
+  undoable = ids ? { ids, origin } : null;
+  armToast(ids ? TOAST_MS : 3000);
+}
+function armToast(ms) {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    const toast = toasts.firstElementChild;
+    // kept while the pointer or focus is on it, and while Undo is under way
+    if (toast && (toast.matches(':hover') || toast.contains(document.activeElement) || toast.classList.contains('busy'))) return armToast(1500);
+    hideToast();
+  }, ms);
+}
+function hideToast() {
+  clearTimeout(toastTimer);
+  const toast = toasts.firstElementChild;
+  if (!toast) return;
+  const had = toast.contains(document.activeElement);
+  toast.remove();
+  undoable = null;
+  if (had) { const h = panel.querySelector('h2'); if (h && document.body.classList.contains('pinned')) h.focus({ preventScroll: true }); }
+}
+toasts.addEventListener('click', async e => {
+  const toast = e.target.closest('.toast');
+  if (!toast) return;
+  if (e.target.closest('[data-dismiss]')) return hideToast();
+  if (!e.target.closest('.undo') || !undoable || toast.classList.contains('busy')) return;
+  const { ids, origin } = undoable;
+  busy(toast, true);
+  try {
+    for (const id of ids) {
+      // already removed elsewhere is as good as undone
+      try { await changeException('DELETE', { id }); } catch (err) { if (err.status !== 404) throw err; }
+    }
+    await load(true);
+    const back = document.querySelector(origin);
+    showToast('Exception removed', null);
+    if (back) back.focus({ preventScroll: true });
+  } catch (err) {
+    busy(toast, false);
+    toast.querySelector('.msg').textContent = `Could not undo: ${err.message || err}`;
+    armToast(TOAST_MS);
+  }
+});
+toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); hideToast(); } });
+
+async function removeException(button) {
+  const item = button.closest('li');
+  busy(item, true);
+  try {
+    await changeException('DELETE', { id: button.dataset.remove });
+    await afterChange('[data-remove]', '.close');
+  } catch (err) {
+    busy(item, false);
+    const error = item.querySelector('.error') || item.querySelector('div').appendChild(document.createElement('p'));
+    error.className = 'error';
+    error.setAttribute('role', 'alert');
+    error.textContent = err.message || String(err);
+  }
+}
+
 /* ---------- controls ---------- */
 $('#up').addEventListener('click', () => openNamespace(null));
-$('#sys').addEventListener('change', e => { st.hideSystem = e.target.checked; if (M) redraw(); });
+$('#sys').addEventListener('change', e => { st.hideSystem = e.target.checked; if (M) { drawCandidates(); redraw(); } });
+idleSel.addEventListener('change', async () => {
+  idleHints(false);
+  st.idle = idleSel.value === 'all' ? '' : idleSel.value;
+  writeHash();
+  $('#idleBox').classList.add('busy');
+  try {
+    await load();
+  } catch (err) {
+    st.idle = rawIdle;
+    idleSel.value = rawIdle || 'all';
+    writeHash();
+    idleSel.title = `Could not load that view: ${err.message || err}`;
+  } finally {
+    $('#idleBox').classList.remove('busy');
+  }
+});
 $('#theme').addEventListener('click', () => {
   st.theme = st.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = st.theme;
@@ -208,70 +709,214 @@ $('#theme').addEventListener('click', () => {
   writeHash();
 });
 
-/* Search dims everything that does not match while typing; Enter flies to the pick and pins it. */
-let hits = [], selected = 0;
+/* Search dims everything that does not match while typing; Enter flies to the pick and pins it. It finds identities by
+   name, namespace, and the roles, bindings and resources they hold. With nothing typed it lists the removal candidates,
+   most to remove first. Matches the switch hides are counted in a last row that shows them. */
+const MAX_RESULTS = 7;
+let options = [], selected = 0;
+const shownBySwitch = n => !(st.hideSystem && n.system);
 function applySearch() {
   if (!L) return;
-  const term = st.query.trim().toLowerCase();
-  const starts = n => n.name.toLowerCase().startsWith(term);
-  hits = term ? L.visible
-    .filter(n => n.name.toLowerCase().includes(term) || (n.ns !== CLUSTER && n.ns.toLowerCase().includes(term)))
-    .sort((a, b) => starts(b) - starts(a) || (b.type === 'workload') - (a.type === 'workload') || a.name.localeCompare(b.name)) : [];
+  const term = st.query.trim();
+  const found = searchNodes(M.nodes, term), shown = found.filter(h => shownBySwitch(h.node));
   svg.classList.toggle('searching', !!term);
-  const ids = new Set(hits.map(n => n.id)), namespaces = new Set(hits.map(n => n.ns));
+  const ids = new Set(shown.map(h => h.node.id)), namespaces = new Set(shown.map(h => h.node.ns));
   for (const [id, p] of L.pos) if (p.el) p.el.classList.toggle('match', ids.has(id));
   for (const bubble of mapEl.querySelectorAll('.bubble')) bubble.classList.toggle('match', namespaces.has(bubble.dataset.ns));
-  selected = clamp(selected, 0, Math.max(0, Math.min(hits.length, 7) - 1));
-  const open = !!term && document.activeElement === search;
+  const ranked = term ? [] : rankCandidates(M.nodes), listed = ranked.filter(shownBySwitch);
+  const hidden = term ? found.length - shown.length : ranked.length - listed.length;
+  options = term ? shown.slice(0, MAX_RESULTS) : listed.slice(0, MAX_RESULTS).map(node => ({ node, via: candidateText(node, M.unusedLabel) }));
+  if (hidden) options.push({ unhide: hidden, term: !!term });
+  selected = clamp(selected, 0, Math.max(0, options.length - 1));
+  const open = document.activeElement === search && (!!term || options.length > 0);
   results.hidden = !open;
   search.setAttribute('aria-expanded', String(open));
-  results.innerHTML = hits.length
-    ? hits.slice(0, 7).map((n, i) => `<li role="option" data-id="${esc(n.id)}" aria-selected="${i === selected}">${iconHtml(n.kind)}<span class="name">${esc(n.name)}</span>`
-      + `<span class="meta">${esc(n.kind)}${n.ns === CLUSTER ? '' : ' · ' + esc(n.ns)}</span></li>`).join('')
-    : `<li class="none">Nothing named “${esc(st.query.trim())}”. Try a workload, namespace or account.</li>`;
+  const where = n => n.ns === CLUSTER ? n.kind : n.ns;
+  const row = (o, i) => o.unhide
+    ? `<li role="option" id="r${i}" class="unhide" data-unhide aria-selected="${i === selected}">${o.term ? `${plural(o.unhide, 'hidden match', 'hidden matches')}: show system identities` : `${o.unhide} more in system identities`}</li>`
+    : `<li role="option" id="r${i}" data-id="${esc(o.node.id)}" aria-selected="${i === selected}">${iconHtml(o.node.kind)}<span class="name" title="${esc(o.node.name)}">${esc(o.node.name)}</span>`
+      + `<span class="meta">${esc(term ? where(o.node) + (o.via ? ' · ' + o.via : '') : o.via)}</span></li>`;
+  results.innerHTML = (term ? '' : '<li class="head" role="presentation">Most to remove</li>') + (options.length ? options.map(row).join('')
+    : `<li class="none">Nothing named “${esc(term)}”. Try a workload, namespace, account, role or resource.</li>`);
+  if (open && options.length) search.setAttribute('aria-activedescendant', 'r' + selected);
+  else search.removeAttribute('aria-activedescendant');
+}
+function choose(o) {
+  if (!o) return;
+  if (o.unhide) { showSystem(); return; }
+  flyTo(o.node.id);
 }
 function flyTo(id) {
   st.query = search.value = '';
   search.blur();
   applySearch();
-  pin(id);
+  pin(id, true);
 }
 search.addEventListener('input', () => { st.query = search.value; selected = 0; applySearch(); });
 search.addEventListener('focus', applySearch);
-search.addEventListener('blur', () => setTimeout(() => { results.hidden = true; }, 120));
+search.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== search) { results.hidden = true; search.setAttribute('aria-expanded', 'false'); } }, 120));
 search.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); selected += e.key === 'ArrowDown' ? 1 : -1; applySearch(); }
-  else if (e.key === 'Enter' && hits[selected]) flyTo(hits[selected].id);
+  else if (e.key === 'Enter') { e.preventDefault(); choose(options[selected]); }
   else if (e.key === 'Escape') { e.stopPropagation(); st.query = search.value = ''; search.blur(); applySearch(); }
 });
 results.addEventListener('pointerdown', e => {
-  const item = e.target.closest('li[data-id]');
-  if (item) { e.preventDefault(); flyTo(item.dataset.id); }
+  const item = e.target.closest('li[role="option"]');
+  if (item) { e.preventDefault(); choose(options[+item.id.slice(1)]); }
+});
+
+/* ---------- the header's lists: removal candidates and exceptions, each behind a button ---------- */
+const popovers = [];
+/* A list that opens under its button, one at a time, kept inside the window; the arrow keys move between its buttons. */
+function popover(btn, box) {
+  const p = {
+    btn, box,
+    show(open, focus = false) {
+      if (open) for (const other of popovers) if (other !== p) other.show(false);
+      box.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        const at = btn.parentElement.getBoundingClientRect().left;
+        box.style.left = clamp(btn.getBoundingClientRect().right - box.offsetWidth, 16, innerWidth - box.offsetWidth - 16) - at + 'px';
+      }
+      if (open && focus) { const first = box.querySelector('button:not(:disabled)'); if (first) first.focus(); }
+    },
+  };
+  btn.addEventListener('click', e => p.show(box.hidden, e.detail === 0));
+  box.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = [...box.querySelectorAll('button:not(:disabled)')], at = items.indexOf(document.activeElement);
+    items[clamp(at + (e.key === 'ArrowDown' ? 1 : -1), 0, items.length - 1)].focus();
+  });
+  popovers.push(p);
+  return p;
+}
+addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidden && !p.btn.parentElement.contains(e.target)) p.show(false); });
+
+/* The removal candidates, most to remove first, as the switch leaves them; a last row counts those it hides and shows
+   them. A pick flies to it and pins it. */
+const candsBtn = $('#candsBtn'), candList = $('#candList'), cands = popover(candsBtn, candList);
+function drawCandidates() {
+  const all = rankCandidates(M.nodes), ranked = all.filter(shownBySwitch), hidden = all.length - ranked.length;
+  const label = plural(ranked.length, 'removal candidate');
+  $('#candsN').textContent = ranked.length;
+  candsBtn.disabled = !all.length;
+  candsBtn.setAttribute('aria-label', label);
+  candsBtn.title = ranked.length ? `${label}: identities with permissions never used${M.within}` : `No removal candidates${M.within}`;
+  candList.querySelector('ol').innerHTML = ranked.map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
+    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('')
+    + (hidden ? `<li class="unhide"><button type="button" data-unhide>${hidden} more in system identities</button></li>` : '');
+  if (!all.length) cands.show(false);
+}
+candList.addEventListener('click', e => {
+  const item = e.target.closest('button[data-id]');
+  if (item) { cands.show(false); pin(item.dataset.id, true); }
+  else if (e.target.closest('[data-unhide]')) {
+    showSystem();
+    const first = candList.querySelector('button');
+    if (first) first.focus();
+  }
+});
+
+/* Every exception in force, newest first: whose, what it covers, why, who set it, when, and until when. A pick flies to
+   the identity and pins it; Remove takes the exception away. */
+const excBtn = $('#excBtn'), excList = $('#excList'), excs = popover(excBtn, excList);
+const nodeOfSubject = s => { const k = subjectKey(s); return M.nodes.find(n => n.skey === k) || null; };
+function drawExceptions() {
+  const list = [...M.exceptions.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  $('#excN').textContent = list.length;
+  excBtn.setAttribute('aria-label', plural(list.length, 'exception'));
+  excList.querySelector('ol').innerHTML = list.length ? list.map(e => {
+    const n = nodeOfSubject(e.subject), s = e.subject, identity = `${s.kind} ${s.namespace ? s.namespace + '/' : ''}${s.name}`;
+    const what = e.scope.kind === 'subject' ? 'All findings, in every binding'
+      : (e.scope.kind === 'binding' ? 'Everything never used in' : e.scope.kind === 'rule' ? `Rule ${e.scope.ruleIndex} of` : scopeText(e.scope).replace(/, rule (\d+)$/, ', rule $1 of'))
+        + ` ${e.role.kind} ${e.role.name}`;
+    const when = [e.reason && `“${e.reason}”`, `by ${e.createdBy || 'unknown'}`, `created ${dateText(e.createdAt)}`, e.until ? `expires ${dateText(e.until)}` : 'never expires'];
+    return `<li><button type="button" class="go"${n ? ` data-id="${esc(n.id)}"` : ' disabled'} title="${esc(grantText(e))}">${iconHtml(n ? n.kind : s.kind)}<span>`
+      + `<b>${esc(n ? n.name : s.name)} <i>${esc(identity)}</i></b><small>${esc(what)}</small><small class="when">${esc(when.filter(Boolean).join(' · '))}</small></span></button>`
+      + (M.readOnly ? '' : `<button class="mini" type="button" data-drop="${esc(e.id)}" aria-label="${esc(`Remove the exception for ${s.name}: ${what}`)}">Remove</button>`)
+      + `<p class="error" role="alert" hidden></p></li>`;
+  }).join('') : `<li class="none">No exceptions in force. Except a never-used permission from the panel of a pinned identity.</li>`;
+}
+excList.addEventListener('click', async e => {
+  const go = e.target.closest('button[data-id]'), drop = e.target.closest('button[data-drop]');
+  if (go) { excs.show(false); pin(go.dataset.id, true); return; }
+  if (!drop) return;
+  const item = drop.closest('li'), next = item.nextElementSibling || item.previousElementSibling;
+  const nextId = next && next.querySelector('[data-drop]') ? next.querySelector('[data-drop]').dataset.drop : '';
+  busy(item, true);
+  try {
+    await changeException('DELETE', { id: drop.dataset.drop });
+    await load(true);
+    (excList.querySelector(`[data-drop="${CSS.escape(nextId)}"]`) || excBtn).focus();
+  } catch (err) {
+    busy(item, false);
+    const error = item.querySelector('.error');
+    error.textContent = err.message || String(err);
+    error.hidden = false;
+  }
 });
 
 addEventListener('keydown', e => {
   const active = document.activeElement;
+  // the except dialog answers its own keys
+  if (dlg.open) return;
+  const open = popovers.find(p => !p.box.hidden);
+  if (e.key === 'Escape' && open) { open.show(false); open.btn.focus(); return; }
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
-  else if (e.key === 'Escape' && L) { if (st.pin) pin(null); else if (L.single) openNamespace(null); }
-  else if ((e.key === 'Enter' || e.key === ' ') && active && active.closest('#map')) { e.preventDefault(); active.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+  else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); }
+  else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
+    e.preventDefault();
+    const next = nextItem(active, e.key);
+    if (next) next.focus({ preventScroll: true });
+  }
+  else if ((e.key === 'Enter' || e.key === ' ') && active && (active.closest('#map') || active.matches('#chain [data-refs]'))) {
+    e.preventDefault();
+    active.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  }
+  else if (active !== search && !e.metaKey && !e.ctrlKey && !e.altKey && ['+', '=', '-', '_', '0'].includes(e.key)) {
+    e.preventDefault();
+    if (e.key === '0') fitCamera(); else zoomBy(e.key === '+' || e.key === '=' ? STEP : 1 / STEP);
+  }
 });
-addEventListener('resize', () => { if (M) redraw(); });
-addEventListener('hashchange', () => { readHash(); if (raw) render(); });
+let resizing = 0;
+addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => { if (M) redraw(); }); });
+addEventListener('hashchange', () => {
+  readHash();
+  if (raw && st.idle !== rawIdle) load().catch(() => {});
+  else if (raw) render();
+});
 
 /* ---------- loading ---------- */
-async function load() {
-  const next = await loadView();
+let loads = 0;
+/* force redraws even an unchanged view, after a change made here. */
+async function load(force = false) {
+  const idle = st.idle, seq = ++loads;
+  const next = await loadView(idle, !force && raw && idle === rawIdle ? rawTag : '');
+  // a later load, for another threshold, has the newer answer
+  if (seq !== loads) return;
   $('#signout').hidden = next.auth !== 'oidc';
-  if (raw && next.view.generatedAt === raw.generatedAt) return;
+  readOnly = next.readOnly;
+  if (!next.view) return;
   raw = next.view;
+  rawIdle = idle;
+  rawTag = next.etag;
   const scroll = panel.scrollTop;
   render();
   panel.scrollTop = scroll;
 }
 async function refresh() {
   try {
-    if (!raw || !document.hidden) await load();
+    // an open except dialog is not swept away by a newer view
+    if (!raw || (!document.hidden && !dlg.open)) await load();
   } catch (err) {
+    // a threshold from an old link that the server does not offer: the default, then the whole window
+    if (err.status === 400 && st.idle && !raw) {
+      st.idle = st.idle === DEFAULT_IDLE ? '' : DEFAULT_IDLE;
+      writeHash();
+      return refresh();
+    }
     if (err.signIn) {
       M = null;
       showStatus('failed', 'Signed out', 'Your session has ended. Sign in again to see the cluster.', { label: 'Sign in', run: () => location.reload() });

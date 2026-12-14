@@ -99,11 +99,12 @@ function bestShelf(blocks, gap, availW, availH, maxScale) {
   return best;
 }
 
-/* ns is the namespace opened from a bubble; it only applies while the map is crowded. */
-export function layout(nodes, { hideSystem, ns, W, H }) {
-  const area = { x: SIDE, y: TOP, w: W - SIDE * 2, h: H - TOP - BOTTOM };
+/* ns is the namespace opened from a bubble; it only applies while the map is crowded. top is the height of a notice under the header.
+   s, tx and ty are the camera, which starts at fit; shift slides the map aside for a pinned chain. */
+export function layout(nodes, { hideSystem, ns, W, H, top = 0 }) {
+  const area = { x: SIDE, y: TOP + top, w: W - SIDE * 2, h: H - TOP - top - BOTTOM };
   const visible = nodes.filter(n => !(hideSystem && n.system));
-  const L = { W, H, s: 1, tx: 0, ty: 0, shift: 0, crowded: false, single: null, ns: null, bubbles: null, blocks: [], pos: new Map(), visible };
+  const L = { W, H, top, s: 1, tx: 0, ty: 0, shift: { x: 0, y: 0 }, fit: null, size: null, crowded: false, single: null, ns: null, bubbles: null, blocks: [], pos: new Map(), visible };
   const regions = regionsOf(visible);
   if (!regions.length) return L;
 
@@ -127,6 +128,8 @@ export function layout(nodes, { hideSystem, ns, W, H }) {
   L.s = pick.s;
   L.tx = area.x + (area.w - pick.size.w * L.s) / 2;
   L.ty = area.y + (area.h - pick.size.h * L.s) / 2 + (L.single ? 14 : 0);
+  L.fit = { s: L.s, tx: L.tx, ty: L.ty };
+  L.size = pick.size;
   if (!L.bubbles) {
     L.blocks = pick.blocks;
     for (const b of L.blocks) for (const it of b.items) L.pos.set(it.n.id, { x: b.x + it.x, y: b.y + it.y, r: it.r, n: it.n, el: null });
@@ -134,4 +137,4 @@ export function layout(nodes, { hideSystem, ns, W, H }) {
   return L;
 }
 
-export const screenOf = (L, p) => ({ x: p.x * L.s + L.tx + L.shift, y: p.y * L.s + L.ty, r: p.r * L.s });
+export const screenOf = (L, p) => ({ x: p.x * L.s + L.tx + L.shift.x, y: p.y * L.s + L.ty + L.shift.y, r: p.r * L.s });

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,9 +41,9 @@ func (c *clock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func newServer(mode auth.Mode, load func(context.Context) (View, error)) (*Server, *clock) {
+func newServer(mode auth.Mode, fetch func(context.Context) (Inputs, error)) (*Server, *clock) {
 	c := &clock{t: t0}
-	return &Server{Auth: mode, Load: load, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, c
+	return &Server{Auth: mode, Fetch: fetch, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, c
 }
 
 func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorder {
@@ -54,15 +57,16 @@ func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorde
 	return w
 }
 
-func viewWith(eventsSeen int64) View {
-	v := View{Workloads: []kube.Workload{}, GeneratedAt: t0}
-	v.Report.Cluster = "kind"
-	v.Report.Window.EventsSeen = eventsSeen
-	return v
+// inputsWith are inputs of an hour's window without grants, collected with
+// object names recorded.
+func inputsWith(eventsSeen int64) Inputs {
+	return Inputs{Cluster: "kind", Workloads: []kube.Workload{}, At: t0,
+		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen,
+			NamedResources: []rbac.NamedResource{{Resource: "secrets"}}}}
 }
 
-func static(v View) func(context.Context) (View, error) {
-	return func(context.Context) (View, error) { return v, nil }
+func static(in Inputs) func(context.Context) (Inputs, error) {
+	return func(context.Context) (Inputs, error) { return in, nil }
 }
 
 func TestHeadersOnEveryResponse(t *testing.T) {
@@ -72,7 +76,7 @@ func TestHeadersOnEveryResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []auth.Mode{auth.None{}, basic} {
-		s, _ := newServer(mode, static(viewWith(1)))
+		s, _ := newServer(mode, static(inputsWith(1)))
 		h := s.Handler()
 		for _, path := range []string{"/", "/index.html", "/app.js", "/style.css", "/missing.js", "/api/v1/view", "/api/v1/other", "/auth/login"} {
 			w := get(h, path, "Authorization", "Basic "+basicCreds("alice", "pw"))
@@ -102,7 +106,7 @@ func basicCreds(user, pw string) string {
 }
 
 func TestStaticFiles(t *testing.T) {
-	s, _ := newServer(auth.None{}, static(viewWith(1)))
+	s, _ := newServer(auth.None{}, static(inputsWith(1)))
 	h := s.Handler()
 	for path, want := range map[string]string{
 		"/":              "text/html; charset=utf-8",
@@ -128,7 +132,7 @@ func TestStaticFiles(t *testing.T) {
 }
 
 func TestViewGzip(t *testing.T) {
-	s, _ := newServer(auth.None{}, static(viewWith(3)))
+	s, _ := newServer(auth.None{}, static(inputsWith(3)))
 	h := s.Handler()
 	decode := func(r io.Reader) View {
 		var v View
@@ -160,20 +164,96 @@ func TestViewGzip(t *testing.T) {
 	// The contract's field names.
 	var raw map[string]json.RawMessage
 	json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw)
-	if len(raw) != 3 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil {
-		t.Errorf("view fields %v", raw)
+	if len(raw) != 5 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
+		string(raw["idlePresets"]) != `[{"name":"3d","seconds":259200},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
+		string(raw["exceptionDurations"]) != `[{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000},{"name":"never","seconds":0}]` {
+		t.Errorf("view fields %s", get(h, "/api/v1/view").Body)
 	}
 }
 
-// Concurrent requests share one computation, and the result is reused until
-// the refresh interval passes.
+// A poll that already holds the view gets 304 and no body until the view
+// changes. Each encoding has its own tag.
+func TestViewNotModified(t *testing.T) {
+	var events atomic.Int64
+	events.Store(3)
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) { return inputsWith(events.Load()), nil })
+	h := s.Handler()
+	first := get(h, "/api/v1/view", "Accept-Encoding", "gzip")
+	tag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || !strings.HasPrefix(tag, `"`) {
+		t.Fatalf("first: %d, ETag %q", first.Code, tag)
+	}
+	for _, inm := range []string{tag, "W/" + tag, `"other", ` + tag, "*"} {
+		w := get(h, "/api/v1/view", "Accept-Encoding", "gzip", "If-None-Match", inm)
+		if w.Code != http.StatusNotModified || w.Body.Len() != 0 || w.Header().Get("ETag") != tag || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("If-None-Match %s: %d, %d bytes, %v", inm, w.Code, w.Body.Len(), w.Header())
+		}
+	}
+	plain := get(h, "/api/v1/view", "If-None-Match", tag)
+	if plain.Code != http.StatusOK || plain.Header().Get("ETag") == tag || plain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("without gzip, the gzip tag matched: %d %v", plain.Code, plain.Header())
+	}
+	if w := get(h, "/api/v1/view", "If-None-Match", plain.Header().Get("ETag")); w.Code != http.StatusNotModified {
+		t.Errorf("plain tag: %d", w.Code)
+	}
+
+	events.Store(4)
+	c.add(5 * time.Minute)
+	w := get(h, "/api/v1/view", "Accept-Encoding", "gzip", "If-None-Match", tag)
+	if w.Code != http.StatusOK || w.Header().Get("ETag") == tag || w.Body.Len() == 0 {
+		t.Fatalf("a changed view: %d %v", w.Code, w.Header())
+	}
+}
+
+// The front end is gzipped once, served gzipped to clients that accept it,
+// revalidated on every load and answered 304 while unchanged.
+func TestStaticFilesGzipAndRevalidate(t *testing.T) {
+	s, _ := newServer(auth.None{}, static(inputsWith(1)))
+	h := s.Handler()
+	want, err := web.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := get(h, "/app.js", "Accept-Encoding", "gzip")
+	hd := gz.Header()
+	if gz.Code != http.StatusOK || hd.Get("Content-Encoding") != "gzip" || hd.Get("Cache-Control") != "no-cache" ||
+		hd.Get("Vary") != "Accept-Encoding" || hd.Get("ETag") == "" || hd.Get("Content-Length") != strconv.Itoa(gz.Body.Len()) {
+		t.Fatalf("gzip: %d %v", gz.Code, hd)
+	}
+	if gz.Body.Len() >= len(want)/2 {
+		t.Errorf("app.js gzipped to %d of %d bytes", gz.Body.Len(), len(want))
+	}
+	zr, err := gzip.NewReader(gz.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(zr); !bytes.Equal(got, want) {
+		t.Fatal("gzipped app.js differs from the embedded file")
+	}
+	if w := get(h, "/app.js", "Accept-Encoding", "gzip", "If-None-Match", hd.Get("ETag")); w.Code != http.StatusNotModified || w.Body.Len() != 0 {
+		t.Errorf("revalidate: %d, %d bytes", w.Code, w.Body.Len())
+	}
+	plain := get(h, "/app.js")
+	if plain.Code != http.StatusOK || !bytes.Equal(plain.Body.Bytes(), want) || plain.Header().Get("ETag") == hd.Get("ETag") {
+		t.Fatalf("plain: %d %v", plain.Code, plain.Header())
+	}
+	if get(h, "/").Body.String() != get(h, "/index.html").Body.String() {
+		t.Error("/ is not index.html")
+	}
+	if w := get(h, "/icons/"); w.Code != http.StatusNotFound {
+		t.Errorf("a directory: %d", w.Code)
+	}
+}
+
+// Concurrent requests share one read, and it is reused until the refresh
+// interval passes.
 func TestViewIsComputedOncePerRefresh(t *testing.T) {
 	var calls atomic.Int32
 	release := make(chan struct{})
-	s, c := newServer(auth.None{}, func(context.Context) (View, error) {
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) {
 		calls.Add(1)
 		<-release
-		return viewWith(1), nil
+		return inputsWith(1), nil
 	})
 	h := s.Handler()
 	var wg sync.WaitGroup
@@ -206,21 +286,21 @@ func TestViewIsComputedOncePerRefresh(t *testing.T) {
 func TestViewSurvivesACanceledRequest(t *testing.T) {
 	release := make(chan struct{})
 	var sawCancel atomic.Bool
-	s, _ := newServer(auth.None{}, func(ctx context.Context) (View, error) {
+	s, _ := newServer(auth.None{}, func(ctx context.Context) (Inputs, error) {
 		<-release
 		sawCancel.Store(ctx.Err() != nil)
-		return viewWith(1), nil
+		return inputsWith(1), nil
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { _, err := s.view(ctx); done <- err }()
+	go func() { _, err := s.view(ctx, ""); done <- err }()
 	time.Sleep(20 * time.Millisecond)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled request: %v", err)
 	}
 	close(release)
-	if body, err := s.view(context.Background()); err != nil || body == nil {
+	if b, err := s.view(context.Background(), ""); err != nil || b.gz == nil {
 		t.Fatalf("view after a canceled request: %v", err)
 	}
 	if sawCancel.Load() {
@@ -234,12 +314,12 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 	var calls atomic.Int32
 	var fail atomic.Bool
 	events := atomic.Int64{}
-	s, c := newServer(auth.None{}, func(context.Context) (View, error) {
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) {
 		calls.Add(1)
 		if fail.Load() {
-			return View{}, errors.New("snapshot: forbidden")
+			return Inputs{}, errors.New("snapshot: forbidden")
 		}
-		return viewWith(events.Load()), nil
+		return inputsWith(events.Load()), nil
 	})
 	h := s.Handler()
 	eventsSeen := func() int64 {
@@ -270,7 +350,7 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 	}
 
 	// Without a good view the error is answered, and cached for retry.
-	s2, c2 := newServer(auth.None{}, func(context.Context) (View, error) { calls.Add(1); return View{}, errors.New("boom") })
+	s2, c2 := newServer(auth.None{}, func(context.Context) (Inputs, error) { calls.Add(1); return Inputs{}, errors.New("boom") })
 	h2 := s2.Handler()
 	w := get(h2, "/api/v1/view")
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "boom") || w.Header().Get("Content-Type") != "application/json" {
@@ -328,13 +408,21 @@ func loader(t *testing.T, db string) *Loader {
 	}
 }
 
+// load reads the inputs and derives one view, as the server does.
+func load(l *Loader, idle time.Duration) (View, error) {
+	in, err := l.Fetch(context.Background())
+	if err != nil {
+		return View{}, err
+	}
+	return in.View(idle), nil
+}
+
 func use(sub rbac.Subject, verb, resource, ns string) rbac.Usage {
 	return rbac.Usage{AccessKey: rbac.AccessKey{Cluster: "kind", Subject: sub, Verb: verb, Resource: resource, Namespace: ns},
 		Count: 2, FirstSeen: t0, LastSeen: t0}
 }
 
 func TestLoaderEmptyStates(t *testing.T) {
-	ctx := context.Background()
 	dir := t.TempDir()
 	check := func(name string, v View, err error) {
 		t.Helper()
@@ -347,14 +435,14 @@ func TestLoaderEmptyStates(t *testing.T) {
 		}
 	}
 	missing := filepath.Join(dir, "missing.db")
-	v, err := loader(t, missing).Load(ctx)
+	v, err := load(loader(t, missing), 0)
 	check("missing database", v, err)
 
 	bare := filepath.Join(dir, "bare.db")
 	if err := os.WriteFile(bare, nil, 0o660); err != nil {
 		t.Fatal(err)
 	}
-	v, err = loader(t, bare).Load(ctx)
+	v, err = load(loader(t, bare), 0)
 	check("database created but without its schema yet", v, err)
 
 	path := filepath.Join(dir, "kbg.db")
@@ -363,7 +451,7 @@ func TestLoaderEmptyStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Close()
-	v, err = loader(t, path).Load(ctx)
+	v, err = load(loader(t, path), 0)
 	check("database without events", v, err)
 }
 
@@ -383,7 +471,7 @@ func TestLoaderBuildsTheView(t *testing.T) {
 	defer st.Close()
 
 	l := loader(t, path)
-	v, err := l.Load(ctx)
+	v, err := load(l, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,12 +499,148 @@ func TestLoaderBuildsTheView(t *testing.T) {
 
 	// Without workloads the view still loads.
 	l.Workloads = func(context.Context) ([]kube.Workload, error) { return nil, errors.New("pods is forbidden") }
-	if v, err := l.Load(ctx); err != nil || v.Workloads == nil || len(v.Workloads) != 0 || len(v.Report.Subjects) != 2 {
+	if v, err := load(l, 0); err != nil || v.Workloads == nil || len(v.Workloads) != 0 || len(v.Report.Subjects) != 2 {
 		t.Fatalf("view without workloads: %v %+v", err, v.Workloads)
 	}
 	l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return rbac.Snapshot{}, errors.New("forbidden") }
-	if _, err := l.Load(ctx); err == nil {
+	if _, err := load(l, 0); err == nil {
 		t.Fatal("a failed snapshot gave a view")
+	}
+}
+
+// With an idle threshold a permission counts as used only if it was used
+// within the threshold before the window's end; verdicts, suggestions,
+// removable bindings and the confidence text all follow.
+func TestLoaderIdleThreshold(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	end := t0.Add(48 * time.Hour)
+	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
+	coredns := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "kube-system", Name: "coredns"}
+	at := func(u rbac.Usage, last time.Time) rbac.Usage { u.LastSeen = last; return u }
+	if err := st.Flush(ctx, []rbac.Usage{
+		at(use(excess, "get", "pods", "demo"), t0.Add(10*time.Hour)),
+		at(use(excess, "list", "pods", "demo"), end.Add(-time.Hour)),
+		at(use(coredns, "list", "services", ""), t0.Add(time.Hour)),
+	}, rbac.Window{Cluster: "kind", Start: t0, End: end, EventsSeen: 6, EventsCounted: 6}, rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	type outcome struct {
+		verbs     map[string]rbac.Verdict
+		narrowed  []string
+		removable []string
+		window    rbac.Window
+		caveat    string
+	}
+	with := func(idle time.Duration) outcome {
+		t.Helper()
+		v, err := load(loader(t, path), idle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := outcome{verbs: map[string]rbac.Verdict{}, window: v.Report.Window, caveat: v.Report.Confidence[0]}
+		for _, s := range v.Report.Subjects {
+			if s.Subject != excess {
+				continue
+			}
+			rule := s.Bindings[0].Rules[0]
+			for _, p := range rule.Permissions {
+				o.verbs[p.Verb] = p.Verdict
+			}
+			if sg := rule.Suggestion; sg != nil && sg.Action == rbac.NarrowRule {
+				for _, r := range sg.Rules {
+					o.narrowed = append(o.narrowed, r.Verbs...)
+				}
+			}
+		}
+		for _, rm := range v.Report.RemovableBindings {
+			o.removable = append(o.removable, rm.Binding.Name)
+		}
+		return o
+	}
+
+	whole := with(0)
+	if whole.verbs["get"] != rbac.Used || whole.verbs["list"] != rbac.Used || whole.verbs["delete"] != rbac.Unused {
+		t.Fatalf("whole window: %v", whole.verbs)
+	}
+	if strings.Join(whole.narrowed, ",") != "get,list" || len(whole.removable) != 0 {
+		t.Fatalf("whole window: narrowed to %v, removable %v", whole.narrowed, whole.removable)
+	}
+	if !whole.window.Start.Equal(t0) || !whole.window.ObservedFrom.IsZero() || strings.Contains(whole.caveat, "idle") {
+		t.Fatalf("whole window: %+v %q", whole.window, whole.caveat)
+	}
+
+	day := with(24 * time.Hour)
+	if day.verbs["get"] != rbac.Unused || day.verbs["list"] != rbac.Used || day.verbs["delete"] != rbac.Unused {
+		t.Fatalf("24h: %v", day.verbs)
+	}
+	if strings.Join(day.narrowed, ",") != "list" || strings.Join(day.removable, ",") != "dns" {
+		t.Fatalf("24h: narrowed to %v, removable %v", day.narrowed, day.removable)
+	}
+	if !day.window.Start.Equal(end.Add(-24*time.Hour)) || !day.window.End.Equal(end) || !day.window.ObservedFrom.Equal(t0) ||
+		!strings.Contains(day.caveat, "used in the last 24h before the window's end") {
+		t.Fatalf("24h: %+v %q", day.window, day.caveat)
+	}
+
+	// A threshold longer than the window changes nothing.
+	if month := with(30 * 24 * time.Hour); !month.window.Start.Equal(t0) || month.verbs["get"] != rbac.Used {
+		t.Fatalf("30d over a 48h window: %+v %v", month.window, month.verbs)
+	}
+}
+
+// Every idle preset is derived from one read of the inputs, each only when
+// first asked for, and they all go stale together at the refresh. Anything
+// else is refused.
+func TestPresetsShareOneRead(t *testing.T) {
+	var fetches atomic.Int32
+	in := inputsWith(1)
+	in.Window.Start = in.Window.End.Add(-10 * 24 * time.Hour)
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) { fetches.Add(1); return in, nil })
+	h := s.Handler()
+	start := func(target string) time.Duration {
+		t.Helper()
+		w := get(h, target)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", target, w.Code, w.Body)
+		}
+		var v View
+		json.Unmarshal(w.Body.Bytes(), &v)
+		return v.Report.Window.End.Sub(v.Report.Window.Start)
+	}
+
+	for _, bad := range []string{"1h", "24h", "1d", "3", "0", "-1h", "whole", "all"} {
+		w := get(h, "/api/v1/view?idle="+bad)
+		if w.Code != http.StatusBadRequest || w.Header().Get("Content-Type") != "application/json" ||
+			!strings.Contains(w.Body.String(), "3d, 7d, 30d") {
+			t.Errorf("idle=%s: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if n := fetches.Load(); n != 0 {
+		t.Fatalf("refused presets read the inputs %d times", n)
+	}
+
+	for q, want := range map[string]time.Duration{"": 10 * 24 * time.Hour, "?idle=": 10 * 24 * time.Hour, "?idle=3d": 3 * 24 * time.Hour,
+		"?idle=7d": 7 * 24 * time.Hour, "?idle=30d": 10 * 24 * time.Hour} {
+		if got := start("/api/v1/view" + q); got != want {
+			t.Errorf("%q: a window of %v, want %v", q, got, want)
+		}
+	}
+	if n := fetches.Load(); n != 1 {
+		t.Fatalf("%d reads for four presets", n)
+	}
+	c.add(4 * time.Minute)
+	start("/api/v1/view?idle=3d")
+	c.add(time.Minute)
+	start("/api/v1/view?idle=3d")
+	start("/api/v1/view?idle=7d")
+	if n := fetches.Load(); n != 2 {
+		t.Fatalf("%d reads after one refresh, want 2", n)
 	}
 }
 
@@ -424,5 +648,91 @@ func TestHealth(t *testing.T) {
 	w := get(Health(), "/healthz")
 	if w.Code != http.StatusOK {
 		t.Fatalf("healthz: %d", w.Code)
+	}
+}
+
+// The confidence lines that say activity is missing are listed apart, so
+// the page can put them in front.
+func TestViewListsDataLoss(t *testing.T) {
+	in := inputsWith(2)
+	if v := in.View(0); len(v.DataLoss) != 0 || len(v.Report.Confidence) != 3 {
+		t.Fatalf("a full window: data loss %q", v.DataLoss)
+	}
+	in.Window.Gaps = []string{"audit.log offset 10 to 20"}
+	in.Window.WebhookBatches.Throttled = 4
+	in.Window.NamedResources = nil
+	v := in.View(time.Hour)
+	if len(v.DataLoss) != 3 || !strings.HasPrefix(v.DataLoss[0], "Object names were not recorded") ||
+		!strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") || !strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
+		t.Fatalf("data loss %q", v.DataLoss)
+	}
+	if !slices.Equal(v.Report.Confidence[3:], v.DataLoss) {
+		t.Errorf("the confidence lines do not end with the data loss: %q", v.Report.Confidence)
+	}
+}
+
+// The page's removal advice and narrowed copies need, in the view, the
+// bindings a subject alone can leave, and for a rule an aggregated
+// ClusterRole copies, the child role to edit.
+func TestViewCarriesRemovalsAndEditTargets(t *testing.T) {
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: agg}
+  aggregationRule: {clusterRoleSelectors: [{matchLabels: {agg: "true"}}]}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: child, labels: {agg: "true"}}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: both, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: agg}
+  subjects: [{kind: ServiceAccount, name: user, namespace: demo}, {kind: ServiceAccount, name: idle, namespace: demo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "user"}
+	in := inputsWith(2)
+	in.Snapshot, in.Usage = snap, []rbac.Usage{use(user, "get", "pods", "demo")}
+	body, err := json.Marshal(in.View(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Report struct {
+			RemovableBindings []struct {
+				Binding      rbac.ObjectRef
+				WholeBinding bool
+				Subjects     []rbac.Subject
+			}
+			Subjects []struct {
+				Subject  rbac.Subject
+				Bindings []struct {
+					Rules []struct {
+						AggregatedFrom []rbac.RuleRef
+						Suggestion     struct{ Targets []rbac.RuleRef }
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatal(err)
+	}
+	rm := v.Report.RemovableBindings
+	if len(rm) != 1 || rm[0].Binding.Name != "both" || rm[0].WholeBinding || len(rm[0].Subjects) != 1 || rm[0].Subjects[0].Name != "idle" {
+		t.Errorf("removable bindings %+v, want idle to leave both", rm)
+	}
+	for _, s := range v.Report.Subjects {
+		r := s.Bindings[0].Rules[0]
+		if len(r.AggregatedFrom) != 1 || len(r.Suggestion.Targets) != 1 || r.Suggestion.Targets[0].Role.Name != "child" {
+			t.Errorf("%s: aggregatedFrom %+v, targets %+v, want the child", s.Subject, r.AggregatedFrom, r.Suggestion.Targets)
+		}
 	}
 }

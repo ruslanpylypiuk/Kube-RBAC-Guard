@@ -1,43 +1,65 @@
 /* The access chain of the focused node: identity, binding, role, then one row per group of resources with a chip per verb. */
-import { bindingsOf, roleKey, verbOrder } from './model.js';
+import { MANAGED_TIP, bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding, exceptedTip } from './model.js';
 import { screenOf } from './layout.js';
 import { setCamera } from './map.js';
-import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg, verdictClass } from './util.js';
+import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg } from './util.js';
 
 const F_PILL = `600 12px ${UI}`, F_CAP = `11px ${UI}`, F_SUM = `600 12px ${UI}`, F_MORE = `11.5px ${UI}`;
-const F_RES = `500 12.5px ${UI}`, F_GROUP = `12.5px ${UI}`, F_CHIP = `12.5px ${UI}`, F_COUNT = `11px ${UI}`;
+const F_RES = `500 12.5px ${UI}`, F_GROUP = `12.5px ${UI}`, F_CHIP = `12.5px ${UI}`, F_COUNT = `11px ${UI}`, F_BADGE = `500 10.5px ${UI}`;
+// column names over the rows, in small caps with .06em letter spacing (app.css), and the except tag on a chip
+const F_COL = `600 10px ${UI}`, F_KEY = `11px ${UI}`, F_EX = `600 11px ${UI}`;
 const ROW_H = 28, HEAD = 36, GROUP_GAP = 16, GROUP_MIN = 76;
+// room between the card's header line and the first row's top for the column names
+const COLS = 22, EX_H = 18;
 const PILL_ICON = 31, LINK = 30, VIA = 18, ROLE_GAP = 24, BRACKET = 26, CARD_PAD = 14, CHIP_GAP = 14;
 const MAX_ROLES = 4;
 // status dot and the gap after it
 const DOT = 11;
+// room between a never-used marker's edge and the dot on its left, the verb on its right
+const HL_PAD = 4.5;
 // widest verb grid before chips flow instead
 const MAX_ALIGNED = 340;
 // widths the chain may take, roomiest first; the first set that fits the window is used
 const LIMITS = [{ role: 240, resources: 236, chips: 5 }, { role: 200, resources: 208, chips: 5 }, { role: 170, resources: 180, chips: 4 }];
 const EDGE = 12;
 const NO_ROLES = 'No role bindings in this report';
-// --panel-w in app.css
-const PANEL_W = 468;
+const BADGE = 'managed', BADGE_W = () => tw(BADGE, F_BADGE) + 12;
+// the pinned panel's width: --panel-w in app.css, at most the window's
+let panelW = 0;
+const panelWidth = () => Math.min(panelW ||= parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--panel-w')) || 0, innerWidth);
 
-/* One row per set of resources that share an API group and the same verdict for every verb. */
+/* One row per set of resources that share an API group and the same verdict for every verb. A verb granted by several
+   rules reads used if any used it, else never used if any left it unexcepted. Each verb keeps refs, [rule, permission]
+   indexes into the binding of its never-used permissions, which are what excepting it covers. Kept per binding of the
+   current view. */
+const rowsCache = new WeakMap();
 function rowsFor(binding) {
+  let rows = rowsCache.get(binding);
+  if (!rows) rowsCache.set(binding, rows = groupRows(binding));
+  return rows;
+}
+function groupRows(binding) {
+  const managed = managedBinding(binding);
   const resources = new Map();
-  for (const rule of binding.rules || []) for (const p of rule.permissions || []) {
+  (binding.rules || []).forEach((rule, ri) => (rule.permissions || []).forEach((p, pi) => {
     const name = p.nonResourceURL || p.resource, group = p.nonResourceURL ? 'url' : (p.apiGroup || '');
     const key = group + '|' + name;
     if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
-    const verbs = resources.get(key).verbs, seen = verbs.get(p.verb);
-    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0 });
-    else { seen.count += p.count || 0; if (p.verdict === 'Used') seen.verdict = 'Used'; }
-  }
+    const verbs = resources.get(key).verbs, seen = verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
+    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs });
+    else {
+      seen.count += p.count || 0;
+      seen.refs = seen.refs.concat(refs);
+      if (p.verdict === 'Used' || (p.verdict === 'Unused' && seen.verdict === 'Excepted')) seen.verdict = p.verdict;
+    }
+  }));
   const rows = new Map();
   for (const res of resources.values()) {
     const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
     const signature = res.group + '|' + verbs.map(v => v.verb + ':' + v.verdict).join(',');
     const row = rows.get(signature);
-    if (!row) rows.set(signature, { group: res.group, names: [res.name], verbs: verbs.map(v => ({ ...v })) });
-    else { row.names.push(res.name); row.verbs.forEach((v, i) => v.count += verbs[i].count); }
+    if (!row) rows.set(signature, { group: res.group, names: [res.name], managed, verbs: verbs.map(v => ({ ...v })) });
+    else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); }); }
   }
   return [...rows.values()];
 }
@@ -56,17 +78,18 @@ function resourceLabel(row, max) {
     if (tw(text, F_RES) <= room) break;
   }
   if (k < 1) text = fit(row.names[0], F_RES, room - (row.names.length > 1 ? 26 : 0)) + (row.names.length > 1 ? ` +${row.names.length - 1}` : '');
-  return { group, groupW, text, w: groupW + tw(text, F_RES) };
+  const full = row.names.join(', ');
+  return { group, groupW, text, full: text === full ? '' : full, w: groupW + tw(text, F_RES) };
 }
 
 function chipsFor(row, max) {
   const shown = row.verbs.length > max ? row.verbs.slice(0, max - 1) : row.verbs;
   let x = 0;
   const chips = shown.map(v => {
-    const cls = verdictClass(v.verdict);
+    const cls = verdictClass(v.verdict, row.managed);
     const count = cls === 'used' && v.count ? fmt(v.count) : '';
     const verb = v.verb === '*' ? 'any verb' : v.verb;
-    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls };
+    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls, exception: v.exception, refs: v.refs };
     x += chip.w + CHIP_GAP;
     return chip;
   });
@@ -78,14 +101,14 @@ function chipsFor(row, max) {
   return { chips, w: x - CHIP_GAP };
 }
 
-/* Puts each verb in its own column across all rows of the chain, so get, list and watch line up.
-   Falls back to the flowing layout when the columns would be too wide. */
+/* Puts each verb in its own column across all rows of the chain, so get, list and watch line up, and returns the columns,
+   { verb, x, w } each. Falls back to the flowing layout, and returns null, when the columns would be too wide. */
 function alignVerbs(rows) {
   const widths = new Map();
   for (const row of rows) for (const c of row.chips) if (c.cls !== 'rest') widths.set(c.verb, Math.max(widths.get(c.verb) || 0, c.w));
-  const verbs = [...widths.keys()].sort((a, b) => verbOrder(a) - verbOrder(b));
+  const verbs = [...widths.keys()].sort((a, b) => verbOrder(a === 'any verb' ? '*' : a) - verbOrder(b === 'any verb' ? '*' : b));
   const total = verbs.reduce((sum, v) => sum + widths.get(v) + CHIP_GAP, 0);
-  if (total > MAX_ALIGNED) return;
+  if (total > MAX_ALIGNED) return null;
   const at = new Map();
   let x = 0;
   for (const v of verbs) { at.set(v, x); x += widths.get(v) + CHIP_GAP; }
@@ -97,13 +120,23 @@ function alignVerbs(rows) {
     }
     row.w = end - CHIP_GAP;
   }
+  return verbs.map(verb => ({ verb, x: at.get(verb), w: widths.get(verb) }));
+}
+
+/* The column names over the rows: one per verb when they line up, else "Verbs" and a key to the chips' marks. */
+const upper = s => s.toUpperCase();
+const capsW = text => tw(upper(text), F_COL) + text.length * .6;
+function legendFor(t) {
+  const parts = [['used', 'used'], ['unused', 'not used'], ...(t.excepted ? [['excepted', 'excepted']] : []), ...(t.managed ? [['managed', 'managed']] : [])];
+  const items = parts.map(([cls, text]) => ({ cls, text, w: 10 + tw(text, F_KEY) }));
+  return { items, w: items.reduce((sum, it) => sum + it.w + 12, -12) };
 }
 
 const moreRows = n => `+${plural(n, 'more row')} in the panel`;
 
 /* Sizes of everything in the chain, before it is placed beside the node. room is the height it may take;
    rows that do not fit are left to the panel. */
-function plan(node, room, limits) {
+function plan(node, room, limits, unusedLabel) {
   const bindings = bindingsOf(node.subject), shown = bindings.slice(0, MAX_ROLES);
   const all = shown.map(rowsFor);
   const maxLines = clamp(Math.floor((room - HEAD - 24 - (shown.length - 1) * GROUP_GAP) / ROW_H), shown.length, 12);
@@ -114,20 +147,25 @@ function plan(node, room, limits) {
     const extra = Math.min(all[i].length - take, Math.max(0, spare));
     take += extra; spare -= extra;
     if (all[i].length > take && take > 1) take -= 1;
-    const name = fit(b.role.name, F_PILL, limits.role);
+    const name = fit(b.role.name, F_PILL, limits.role), badge = roleManaged(b);
+    const title = [name === b.role.name ? '' : b.role.name, badge ? MANAGED_TIP : ''].filter(Boolean).join('. ');
     const scope = b.binding.kind === 'ClusterRoleBinding' ? 'cluster-wide' : `in ${b.binding.namespace || node.ns}`;
     return {
-      b, key: roleKey(b), name, pillW: PILL_ICON + tw(name, F_PILL) + 12, via: `${b.binding.kind} · ${scope}`,
-      rows: all[i].slice(0, take).map(row => ({ label: resourceLabel(row, limits.resources), ...chipsFor(row, limits.chips) })), more: all[i].length - take,
+      b, key: roleKey(b), name, badge, title, pillW: PILL_ICON + tw(name, F_PILL) + 12 + (badge ? BADGE_W() + 4 : 0), via: `${b.binding.kind} · ${scope}`,
+      rows: all[i].slice(0, take).map(row => ({
+        label: resourceLabel(row, limits.resources), what: (row.group && row.group !== 'url' ? row.group + '/' : '') + row.names.join(', '),
+        ...chipsFor(row, limits.chips),
+      })), more: all[i].length - take,
     };
   });
 
-  alignVerbs(roles.flatMap(r => r.rows));
+  const columns = alignVerbs(roles.flatMap(r => r.rows));
 
   const workload = node.type === 'workload';
+  const saName = workload ? node.sa : node.name;
   const sa = {
     kind: workload ? 'ServiceAccount' : node.kind,
-    name: fit(workload ? node.sa : node.name, F_PILL, 190),
+    name: fit(saName, F_PILL, 190), full: saName,
     cap: workload ? 'ServiceAccount' : node.kind === 'ServiceAccount' ? 'ServiceAccount · no running pod' : node.kind,
   };
   sa.w = PILL_ICON + tw(sa.name, F_PILL) + 12;
@@ -135,24 +173,33 @@ function plan(node, room, limits) {
   if (!roles.length) return { limits, sa, roles, more: 0, w: sa.colW + LINK + tw(NO_ROLES, F_MORE), h: 80 };
 
   const t = node.stats;
-  const sum = [['used', t.used, 'used'], ['unused', t.unused, 'never used'], ['unobs', t.unobs, 'unobservable']]
-    .filter(part => part[1] || part[0] !== 'unobs')
+  const sum = [['used', t.used, 'used'], ['unused', t.unused, unusedLabel], ['excepted', t.excepted, 'excepted'], ['managed', t.managed, 'managed by Kubernetes'], ['unobs', t.unobs, 'unobservable']]
+    .filter(part => part[1] || part[0] === 'used' || part[0] === 'unused')
     .map(([cls, n, label]) => ({ cls, n, label, w: 13 + tw(`${n} ${label}`, F_SUM) + 16 }));
   const more = bindings.length - shown.length;
   const sumW = sum.reduce((a, part) => a + part.w, 0) + (more ? tw(`+${plural(more, 'more role')}`, F_MORE) : -16);
 
   const roleW = Math.max(...roles.map(r => Math.max(r.pillW, tw(r.b.role.kind, F_CAP) + 4, tw(r.via, F_CAP) + 4)));
   const labelW = Math.max(0, ...roles.flatMap(r => r.rows.map(row => row.label.w)));
-  const chipsW = Math.max(sumW - labelW - 14, ...roles.flatMap(r => r.rows.map(row => row.w)), ...roles.map(r => r.more ? tw(moreRows(r.more), F_MORE) - labelW - 14 : 0));
+  const chipsW = Math.max(sumW - labelW - 14, ...roles.flatMap(r => r.rows.map(row => row.w)), ...roles.map(r => r.more ? tw(moreRows(r.more), F_MORE) - labelW - 14 : 0),
+    columns ? 0 : capsW('Verbs'));
   const cardW = BRACKET + labelW + 14 + chipsW + CARD_PAD;
-  let y = HEAD + 6;
   for (const r of roles) {
     r.lines = r.rows.length + (r.more ? 1 : 0);
     r.h = Math.max(GROUP_MIN, r.lines * ROW_H);
+    r.pad = (r.h - r.lines * ROW_H) / 2;
+  }
+  // the first group's rows sit centred on its role; the column names need room above them
+  let y = HEAD + 6 + Math.max(0, COLS - 6 - roles[0].pad);
+  for (const r of roles) {
     r.top = y; r.mid = y + r.h / 2;
     y += r.h + GROUP_GAP;
   }
-  return { limits, sa, roles, sum, more, roleW, labelW, chipsW, cardW, w: sa.colW + LINK + VIA + 8 + roleW + ROLE_GAP + cardW, h: y - GROUP_GAP + 6 };
+  const legend = columns ? null : legendFor(t);
+  return {
+    limits, sa, roles, sum, more, roleW, labelW, chipsW, cardW, columns, legend: legend && capsW('Verbs') + 16 + legend.w <= chipsW ? legend : null,
+    w: sa.colW + LINK + VIA + 8 + roleW + ROLE_GAP + cardW, h: y - GROUP_GAP + 6,
+  };
 }
 
 const curveH = (x1, y1, x2, y2) => { const d = (x2 - x1) / 2; return `M${f1(x1)},${f1(y1)}C${f1(x1 + d)},${f1(y1)} ${f1(x2 - d)},${f1(y2)} ${f1(x2)},${f1(y2)}`; };
@@ -160,35 +207,54 @@ const curveV = (x1, y1, x2, y2) => { const m = (y1 + y2) / 2; return `M${f1(x1)}
 const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
 
 /* The chain unfolds to the right of the node, to the left when the right has no room, above or below as a last resort.
-   A pinned chain shares the screen with the panel, so the map slides left to keep it in view. */
-export function drawChain({ mapEl, chainEl }, node, L, pinned) {
+   A pinned chain shares the screen with the panel, so unless slide is off the map slides to keep node and chain in view.
+   quiet draws it without the entrance animation; prefer keeps it on the left when it was there and still fits.
+   exceptions maps an exception's id to it, for the tooltips of excepted verbs. offerExcept makes a pinned chain's
+   never-used verbs lead to the panel, where they can be excepted. Returns the side it took. */
+export function drawChain({ mapEl, chainEl }, node, L, pinned,
+  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), offerExcept = false } = {}) {
+  chainEl.classList.toggle('quiet', quiet);
+  chainEl.classList.toggle('pinned', pinned);
   const p = L.pos.get(node.id);
-  const viewW = L.W - (pinned ? PANEL_W : 0), top = 70, bottom = L.H - 50;
+  const viewW = L.W - (pinned ? panelWidth() : 0), top = 70 + L.top, bottom = L.H - 50;
   let sp = screenOf(L, p);
   const reach = sp.r + 32;
   const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;
-  const plans = LIMITS.map(limits => plan(node, bottom - top, limits));
-  const roomiest = fits => plans.find(fits) || plans[plans.length - 1];
+  // planned only as far as needed: roomiest first, stopping at the first that fits
+  const plans = [], planAt = i => plans[i] || (plans[i] = plan(node, bottom - top, LIMITS[i], unusedLabel));
+  const firstPlan = fits => { for (let i = 0; i < LIMITS.length; i++) if (fits(planAt(i))) return planAt(i); };
+  const roomiest = fits => firstPlan(fits) || planAt(LIMITS.length - 1);
   let c;
-  if (pinned) {
-    const base = sp.x - L.shift, leftmost = Math.max(sp.r + 30, 66);
+  if (pinned && slide) {
+    const bx = sp.x - L.shift.x, by = sp.y - L.shift.y, leftmost = Math.max(sp.r + 30, 66);
     c = roomiest(c => leftmost + reach + c.w + EDGE <= viewW);
-    const want = Math.min(0, Math.max(viewW - reach - c.w - EDGE - base, leftmost - base));
-    if (want !== L.shift) { setCamera(mapEl, L, want); sp = screenOf(L, p); }
+    // with no room for the chain the node alone is kept clear of the panel
+    const right = c.w + EDGE * 2 <= viewW ? viewW - reach - c.w - EDGE : viewW - leftmost;
+    const shift = {
+      x: clamp(bx, leftmost, Math.max(leftmost, right)) - bx,
+      y: clamp(by, top + sp.r, Math.max(top + sp.r, bottom - sp.r - 24)) - by,
+    };
+    if (shift.x !== L.shift.x || shift.y !== L.shift.y) { L.shift = shift; setCamera(mapEl, L); sp = screenOf(L, p); }
   } else {
-    c = plans.find(c => fitsRight(c) || fitsLeft(c)) || roomiest(c => c.w <= viewW - EDGE * 2);
+    c = firstPlan(c => fitsRight(c) || fitsLeft(c)) || roomiest(c => c.w <= viewW - EDGE * 2);
+  }
+  // beside a pinned panel in a narrow window: no chain rather than one under the panel; the panel has it all
+  if (pinned && c.w > viewW - EDGE * 2) {
+    chainEl.innerHTML = '';
+    return 'none';
   }
   const workload = node.type === 'workload';
   const labelH = (p.r + 18) * L.s + (workload ? 22 : 8);
   const besideY = () => clamp(sp.y - c.h / 2 - (c.roles.length ? HEAD / 2 : 0), top, Math.max(top, bottom - c.h));
   let x0, y0, saY, mode;
-  if (fitsRight(c)) { mode = 'right'; x0 = sp.x + reach; saY = sp.y; y0 = besideY(); }
+  if (prefer === 'left' && fitsLeft(c)) { mode = 'left'; x0 = sp.x - reach - c.w; saY = sp.y; y0 = besideY(); }
+  else if (fitsRight(c)) { mode = 'right'; x0 = sp.x + reach; saY = sp.y; y0 = besideY(); }
   else if (fitsLeft(c)) { mode = 'left'; x0 = sp.x - reach - c.w; saY = sp.y; y0 = besideY(); }
   else {
     const roomAbove = sp.y - sp.r - 34 - top, roomBelow = bottom - (sp.y + labelH + 48);
     mode = c.h <= roomAbove || (c.h > roomBelow && roomAbove > roomBelow) ? 'above' : 'below';
     const room = mode === 'above' ? roomAbove : roomBelow;
-    if (c.h > room) c = plan(node, room, c.limits);
+    if (c.h > room) c = plan(node, room, c.limits, unusedLabel);
     x0 = clamp(sp.x - c.sa.w / 2, EDGE, Math.max(EDGE, viewW - c.w - EDGE));
     // the identity lines up with the role nearest the node, so the first link runs straight
     if (mode === 'above') {
@@ -215,8 +281,10 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
   const stage = inner => { const g = `<g class="stage ${delay()}${rtl ? ' rtl' : ''}">${inner}</g>`; step++; return g; };
   const link = d => { links += `<path class="link ${delay()}" pathLength="1" d="${d}"/>`; };
   const cap = (text, px, pw, y, attrs = '') => `<text class="cap" ${attrs} x="${f1(rtl ? px + pw - 4 : px + 4)}" y="${f1(y)}"${rtl ? ' text-anchor="end"' : ''}>${esc(text)}</text>`;
-  const pill = (cls, px, py, pw, kind, name, attrs = '') => `<g class="pill ${cls}" ${attrs}><rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
-    + iconSvg(kind, px + 16, py, 18) + `<text x="${f1(px + PILL_ICON)}" y="${f1(py + 4)}">${esc(name)}</text></g>`;
+  const pill = (cls, px, py, pw, kind, name, attrs = '', badge = false, title = '') => `<g class="pill ${cls}" ${attrs}>${title ? `<title>${esc(title)}</title>` : ''}<rect x="${f1(px)}" y="${f1(py - 14)}" width="${f1(pw)}" height="28" rx="14"/>`
+    + iconSvg(kind, px + 16, py, 18) + `<text x="${f1(px + PILL_ICON)}" y="${f1(py + 4)}">${esc(name)}</text>`
+    + (badge ? `<rect class="badge" x="${f1(px + pw - 8 - BADGE_W())}" y="${f1(py - 8.5)}" width="${f1(BADGE_W())}" height="17" rx="8.5"/>`
+      + `<text class="badge" x="${f1(px + pw - 8 - BADGE_W() / 2)}" y="${f1(py + 3.6)}" text-anchor="middle">${BADGE}</text>` : '') + `</g>`;
 
   if (workload) {
     const pods = node.kind === 'Pod' ? 'bare pod' : `${node.kind} · ${plural(node.pods.length, 'pod')}`;
@@ -229,14 +297,14 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
   else if (rtl) link(line(sp.x - sp.r - 8, sp.y, sx + c.sa.w, saY));
   else if (mode === 'above') link(curveV(sp.x, sp.y - sp.r - 8, sx + c.sa.w / 2, saY + 14));
   else link(curveV(sp.x, sp.y + labelH, sx + c.sa.w / 2, saY - 32));
-  out += stage(cap(c.sa.cap, sx, c.sa.w, saY - 21) + pill('', sx, saY, c.sa.w, c.sa.kind, c.sa.name));
+  out += stage(cap(c.sa.cap, sx, c.sa.w, saY - 21) + pill(c.sa.name === c.sa.full ? '' : 'trunc', sx, saY, c.sa.w, c.sa.kind, c.sa.name, '', false, c.sa.name === c.sa.full ? '' : c.sa.full));
 
   if (!c.roles.length) {
     const tx = x0 + (rtl ? 0 : c.sa.colW + LINK);
     link(rtl ? line(saOut, saY, tx + tw(NO_ROLES, F_MORE) + 8, saY) : line(saOut, saY, tx - 8, saY));
     out += stage(`<text class="more" x="${f1(tx)}" y="${f1(saY + 4)}">${NO_ROLES}</text>`);
     chainEl.innerHTML = links + out;
-    return;
+    return mode;
   }
 
   // the card behind the permission rows, with the totals as its header
@@ -247,8 +315,26 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
     hx += part.w;
   }
   if (c.more) head += `<text class="more" x="${f1(hx)}" y="${f1(y0 + 23)}">+${plural(c.more, 'more role')}</text>`;
+  // the column names, just over the first row
+  const colY = y0 + c.roles[0].top + c.roles[0].pad - 8, cx0 = x0 + col.chips;
+  let cols = `<text class="colh" x="${f1(x0 + col.row)}" y="${f1(colY)}">RESOURCE</text>`;
+  if (c.columns) {
+    c.columns.forEach((k, i) => {
+      const room = (i + 1 < c.columns.length ? c.columns[i + 1].x : c.chipsW + CARD_PAD - 4) - k.x - 6;
+      cols += `<text class="colh" x="${f1(cx0 + k.x)}" y="${f1(colY)}">${esc(fit(upper(k.verb), F_COL, room))}</text>`;
+    });
+  } else {
+    cols += `<text class="colh" x="${f1(cx0)}" y="${f1(colY)}">VERBS</text>`;
+    if (c.legend) {
+      let lx = cx0 + c.chipsW - c.legend.w;
+      for (const it of c.legend.items) {
+        cols += markSvg(it.cls, lx + 3, colY - 3.5, 2.6) + `<text class="key" x="${f1(lx + 10)}" y="${f1(colY)}">${esc(it.text)}</text>`;
+        lx += it.w + 12;
+      }
+    }
+  }
   out += stage(`<rect class="card" x="${f1(cardX)}" y="${f1(y0)}" width="${f1(c.cardW)}" height="${f1(c.h)}" rx="14"/>`
-    + `<path class="rule-line" d="${line(cardX, y0 + HEAD, cardX + c.cardW, y0 + HEAD)}"/>` + head);
+    + `<path class="rule-line" d="${line(cardX, y0 + HEAD, cardX + c.cardW, y0 + HEAD)}"/>` + head + `<g class="cols">${cols}</g>`);
 
   c.roles.forEach((r, ri) => {
     const py = y0 + r.mid, rx = x0 + col.role + (rtl ? c.roleW - r.pillW : 0);
@@ -261,7 +347,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
     link(line(roleOut, py, cardEdge, py));
     const b = r.b.binding;
     out += stage(`<g class="via-icon"><title>${esc(b.kind)} ${esc(b.name)}</title><circle cx="${f1(viaX)}" cy="${f1(py)}" r="12"/>${iconSvg(b.kind, viaX, py, VIA)}</g>`
-      + cap(r.b.role.kind, rx, r.pillW, py - 21) + pill('role', rx, py, r.pillW, r.b.role.kind, r.name, `data-role="${esc(r.key)}"`)
+      + cap(r.b.role.kind, rx, r.pillW, py - 21) + pill('role', rx, py, r.pillW, r.b.role.kind, r.name, `data-role="${esc(r.key)}"`, r.badge, r.title)
       + cap(r.via, rx, r.pillW, py + 31, `data-via="${esc(r.via)}"`));
 
     const first = y0 + r.top + (r.h - r.lines * ROW_H) / 2 + ROW_H / 2, last = first + (r.lines - 1) * ROW_H;
@@ -273,12 +359,21 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
     r.rows.forEach((row, j) => {
       const ry = first + j * ROW_H, lx = x0 + col.row, cx = x0 + col.chips;
       let s = (row.label.group ? `<text class="grp" x="${f1(lx)}" y="${f1(ry + 4)}">${esc(row.label.group)}</text>` : '')
-        + `<text class="res" x="${f1(lx + row.label.groupW)}" y="${f1(ry + 4)}">${esc(row.label.text)}</text>`;
+        + `<text class="res${row.label.full ? ' trunc' : ''}" x="${f1(lx + row.label.groupW)}" y="${f1(ry + 4)}">${row.label.full ? `<title>${esc(row.label.full)}</title>` : ''}${esc(row.label.text)}</text>`;
       for (const chip of row.chips) {
         const x = cx + chip.x;
         if (chip.cls === 'rest') { s += `<text class="c rest" x="${f1(x)}" y="${f1(ry + 4)}">${esc(chip.verb)}</text>`; continue; }
-        s += `<g class="c ${chip.cls}">${markSvg(chip.cls, x + 3, ry, 3)}`
-          + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text></g>`;
+        // never used: a marker highlight behind the dot and the verb, as wide on both sides. In a pinned chain it is a
+        // button: hovered or focused it shows an Except tag on its top edge, and either opens the except form.
+        const offer = chip.cls === 'unused' && pinned && offerExcept && chip.refs.length;
+        const attrs = offer ? ` data-b="${ri}" data-refs="${chip.refs.map(ref => ref.join('.')).join(' ')}" tabindex="0" role="button"`
+          + ` aria-label="${esc(`${chip.verb} ${row.what}: ${unusedLabel}. Except it`)}"` : '';
+        s += `<g class="c ${chip.cls}"${attrs}>${chip.cls === 'excepted' ? `<title>${esc(exceptedTip(exceptions.get(chip.exception)))}</title>` : ''}`
+          + (chip.cls === 'unused' || chip.cls === 'managed' ? `<rect class="hl" x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5)}" width="${f1(chip.w + HL_PAD * 2)}" height="18" rx="4"/>` : '')
+          + markSvg(chip.cls, x + 3, ry, 3)
+          + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text>`
+          + (offer ? `<g class="ex" aria-hidden="true"><rect x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5 - EX_H + 1)}" width="${f1(tw('Except', F_EX) + 14)}" height="${EX_H}" rx="4"/>`
+            + `<text x="${f1(x - HL_PAD + 7)}" y="${f1(ry - 8.5 - EX_H / 2 + 4.8)}">Except</text></g>` : '') + `</g>`;
       }
       out += stage(s);
     });
@@ -293,4 +388,5 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
     const s = screenOf(L, q);
     if (s.x + s.r > left && s.x - s.r < right && s.y + s.r > y0 - 8 && s.y - s.r < y0 + c.h + 8) q.el.classList.add('under');
   }
+  return mode;
 }

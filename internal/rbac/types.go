@@ -93,9 +93,12 @@ type Usage struct {
 
 // Window describes what the collector observed for one cluster.
 type Window struct {
-	Cluster       string    `json:"cluster"`
-	Start         time.Time `json:"start,omitzero"`
-	End           time.Time `json:"end,omitzero"`
+	Cluster string    `json:"cluster"`
+	Start   time.Time `json:"start,omitzero"`
+	End     time.Time `json:"end,omitzero"`
+	// ObservedFrom is set only when Start was moved later to count usage
+	// within an idle threshold before End; it keeps the collector's start.
+	ObservedFrom  time.Time `json:"observedFrom,omitzero"`
 	EventsSeen    int64     `json:"eventsSeen"`
 	EventsCounted int64     `json:"eventsCounted"`
 	EventsDenied  int64     `json:"eventsDenied"`
@@ -207,9 +210,12 @@ const (
 	Unused
 	Unobservable
 	Redundant
+	// Excepted is Unused kept on purpose by an active Exception: it is
+	// never proposed for removal, and narrowed rules keep it.
+	Excepted
 )
 
-var verdictNames = [...]string{"", "Used", "Unused", "Unobservable", "Redundant"}
+var verdictNames = [...]string{"", "Used", "Unused", "Unobservable", "Redundant", "Excepted"}
 
 func (v Verdict) String() string {
 	if int(v) < len(verdictNames) {
@@ -289,6 +295,8 @@ type Permission struct {
 	Verdict        Verdict `json:"verdict"`
 	Count          int64   `json:"count"`
 	Reason         string  `json:"reason,omitempty"`
+	// Exception is the ID of the exception that keeps an Excepted permission.
+	Exception string `json:"exception,omitempty"`
 }
 
 type Finding struct {
@@ -300,9 +308,13 @@ type Finding struct {
 	// Reason explains an Unobservable verdict.
 	Reason string `json:"reason,omitempty"`
 	// CoveredBy names the grants that also allowed every request of a Redundant grant.
-	CoveredBy  []GrantRef  `json:"coveredBy,omitempty"`
-	Note       string      `json:"note,omitempty"`
-	Suggestion *Suggestion `json:"suggestion,omitempty"`
+	CoveredBy []GrantRef `json:"coveredBy,omitempty"`
+	Note      string     `json:"note,omitempty"`
+	// StaysInRole is set on an Unused grant whose rule other bindings of the
+	// same role use or except: the rule stays, and this subject should leave
+	// the binding instead.
+	StaysInRole bool        `json:"staysInRole,omitempty"`
+	Suggestion  *Suggestion `json:"suggestion,omitempty"`
 	// System is true when the default exclusion list matched the subject.
 	// Such findings appear only with Options.IncludeSystem.
 	System bool `json:"system,omitempty"`

@@ -28,11 +28,12 @@ var authFlags = map[string][]string{
 
 func runServe(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	db := fs.String("db", "kuberbacguard.db", "SQLite database file written by collect; opened read-only, and it may not exist yet")
+	db := fs.String("db", "kuberbacguard.db", "SQLite database file written by collect; serve writes only its exceptions table, and it may not exist yet")
 	cluster := fs.String("cluster", "default", "cluster name used by collect")
 	listen := fs.String("listen", "127.0.0.1:8080", "address for the UI and /api/v1/view")
 	healthListen := fs.String("health-listen", ":8081", "address for /healthz; empty disables it")
 	refresh := fs.Duration("refresh", 5*time.Minute, "how often the view is rebuilt from the store and the API")
+	readOnly := fs.Bool("read-only", false, "refuse to add or remove exceptions, and offer no such action in the page")
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig (default: standard loading rules, then in-cluster)")
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file instead of the API; the view then has no workloads")
@@ -122,7 +123,8 @@ func runServe(ctx context.Context, args []string) error {
 		l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
 	}
-	srv := &ui.Server{Auth: guard, Load: l.Load, Refresh: *refresh, Now: time.Now, Logf: log.Printf}
+	srv := &ui.Server{Auth: guard, Fetch: l.Fetch, Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster}, ReadOnly: *readOnly,
+		Refresh: *refresh, Now: time.Now, Logf: log.Printf}
 
 	if *healthListen != "" {
 		addr, stop, err := start(*healthListen, ui.Health())
@@ -137,7 +139,11 @@ func runServe(ctx context.Context, args []string) error {
 		return fmt.Errorf("serve: %w", err)
 	}
 	defer stop()
-	log.Printf("serving the UI on %s (auth %s) from %s for cluster %q", addr, guard.Name(), *db, *cluster)
+	writes := "exceptions writable"
+	if *readOnly {
+		writes = "read-only"
+	}
+	log.Printf("serving the UI on %s (auth %s, %s) from %s for cluster %q", addr, guard.Name(), writes, *db, *cluster)
 	<-ctx.Done()
 	return nil
 }

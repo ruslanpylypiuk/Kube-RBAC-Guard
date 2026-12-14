@@ -25,6 +25,9 @@ type Report struct {
 	RemovableBindings []analyze.Removal `json:"removableBindings"`
 	Subjects          []SubjectReport   `json:"subjects"`
 	ExcludedSubjects  int               `json:"excludedSubjects"`
+	// Exceptions are the exceptions in force; an Excepted permission names
+	// one of them by ID.
+	Exceptions []rbac.Exception `json:"exceptions,omitempty"`
 }
 
 // Summary counts grants (one rule through one binding for one subject) by verdict.
@@ -34,6 +37,7 @@ type Summary struct {
 	Unused       int `json:"unused"`
 	Unobservable int `json:"unobservable"`
 	Redundant    int `json:"redundant"`
+	Excepted     int `json:"excepted,omitempty"`
 }
 
 type SubjectReport struct {
@@ -48,7 +52,17 @@ type SubjectReport struct {
 type BindingReport struct {
 	Binding rbac.ObjectRef `json:"binding"`
 	Role    rbac.ObjectRef `json:"role"`
-	Rules   []RuleReport   `json:"rules"`
+	// Managed is set when Kubernetes maintains the binding or its role.
+	Managed Managed      `json:"managed,omitzero"`
+	Rules   []RuleReport `json:"rules"`
+}
+
+// Managed says which of a binding and its role carry
+// rbac.authorization.kubernetes.io/autoupdate=true. The API server restores
+// those on restart, so removing or narrowing them does not last.
+type Managed struct {
+	Binding bool `json:"binding,omitempty"`
+	Role    bool `json:"role,omitempty"`
 }
 
 type RuleReport struct {
@@ -62,7 +76,10 @@ type RuleReport struct {
 	Reason         string            `json:"reason,omitempty"`
 	CoveredBy      []rbac.GrantRef   `json:"coveredBy,omitempty"`
 	Note           string            `json:"note,omitempty"`
-	Suggestion     *rbac.Suggestion  `json:"suggestion,omitempty"`
+	// StaysInRole: other bindings of the role use or except this unused rule,
+	// so it stays in the role; remove the subject from the binding instead.
+	StaysInRole bool             `json:"staysInRole,omitempty"`
+	Suggestion  *rbac.Suggestion `json:"suggestion,omitempty"`
 }
 
 // Build arranges findings per subject, per binding, per role, per rule.
@@ -74,6 +91,10 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Confidence:        confidence(res.Window),
 		RemovableBindings: res.Removals,
 		ExcludedSubjects:  res.Excluded,
+		Exceptions:        res.Exceptions,
+	}
+	if n := len(r.Exceptions); n > 0 {
+		r.Confidence = append(r.Confidence, fmt.Sprintf("%d exception(s) keep never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.", n))
 	}
 	if r.RemovableBindings == nil {
 		r.RemovableBindings = []analyze.Removal{}
@@ -87,13 +108,14 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		}
 		sr := &r.Subjects[len(r.Subjects)-1]
 		if n := len(sr.Bindings); n == 0 || sr.Bindings[n-1].Binding != g.Binding || sr.Bindings[n-1].Role != g.Role {
-			sr.Bindings = append(sr.Bindings, BindingReport{Binding: g.Binding, Role: g.Role})
+			sr.Bindings = append(sr.Bindings, BindingReport{Binding: g.Binding, Role: g.Role,
+				Managed: Managed{Binding: res.Managed[g.Binding], Role: res.Managed[g.Role]}})
 		}
 		br := &sr.Bindings[len(sr.Bindings)-1]
 		br.Rules = append(br.Rules, RuleReport{
 			RuleIndex: g.RuleIndex, Rule: g.Rule, AggregatedFrom: g.AggregatedFrom, Verdict: f.Verdict,
 			MatchedCount: f.MatchedCount, ObservedVerbs: f.ObservedVerbs, Permissions: f.Permissions, Reason: f.Reason,
-			CoveredBy: f.CoveredBy, Note: f.Note, Suggestion: f.Suggestion,
+			CoveredBy: f.CoveredBy, Note: f.Note, StaysInRole: f.StaysInRole, Suggestion: f.Suggestion,
 		})
 		r.Summary.Grants++
 		switch f.Verdict {
@@ -105,6 +127,8 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 			r.Summary.Unobservable++
 		case rbac.Redundant:
 			r.Summary.Redundant++
+		case rbac.Excepted:
+			r.Summary.Excepted++
 		}
 	}
 	if r.Subjects == nil {
@@ -114,12 +138,25 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 }
 
 func confidence(w rbac.Window) []string {
+	first := fmt.Sprintf("Usage was observed from %s to %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
+		stamp(w.Start), stamp(w.End), w.End.Sub(w.Start).Round(time.Minute))
+	if !w.ObservedFrom.IsZero() {
+		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s to %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
+			short(w.End.Sub(w.Start)), stamp(w.Start), stamp(w.End), stamp(w.ObservedFrom))
+	}
 	out := []string{
-		fmt.Sprintf("Usage was observed from %s to %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
-			stamp(w.Start), stamp(w.End), w.End.Sub(w.Start).Round(time.Minute)),
+		first,
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
 		"Unobservable grants can be exercised without an audit event credited to the subject. They are never proposed for removal.",
 	}
+	return append(out, DataLoss(w)...)
+}
+
+// DataLoss lists what the collector missed in the window, one line per
+// cause; activity it missed may show as Unused. The confidence lines end
+// with them.
+func DataLoss(w rbac.Window) []string {
+	var out []string
 	if len(w.NamedResources) == 0 {
 		out = append(out, "Object names were not recorded, so every grant with resourceNames is Unobservable.")
 	}
@@ -137,6 +174,19 @@ func confidence(w rbac.Window) []string {
 		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))
 	}
 	return out
+}
+
+// short renders a duration as 7d, 24h or 1h30m.
+func short(d time.Duration) string {
+	const day = 24 * time.Hour
+	if d > day && d%day == 0 {
+		return fmt.Sprintf("%dd", d/day)
+	}
+	s := strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+	if h, ok := strings.CutSuffix(s, "h0m"); ok {
+		return h + "h"
+	}
+	return s
 }
 
 func stamp(t time.Time) string {
@@ -210,6 +260,22 @@ func formatSuggestion(s *rbac.Suggestion) string {
 	return ""
 }
 
+// ExceptedText says until when an exception keeps its permissions, who set
+// it and why: "Excepted until 2026-12-21 by alice (monthly backup)".
+func ExceptedText(e rbac.Exception) string {
+	s := "Excepted indefinitely"
+	if !e.Until.IsZero() {
+		s = "Excepted until " + e.Until.UTC().Format(time.DateOnly)
+	}
+	if e.CreatedBy != "" {
+		s += " by " + e.CreatedBy
+	}
+	if e.Reason != "" {
+		s += " (" + e.Reason + ")"
+	}
+	return s
+}
+
 func cell(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "|", `\|`), "\n", " ") }
 
 func WriteMarkdown(w io.Writer, r Report) error {
@@ -223,11 +289,17 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	for _, c := range r.Confidence {
 		fmt.Fprintf(&b, "- %s\n", c)
 	}
-	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant. %d control-plane subjects hidden.\n\n",
-		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, r.ExcludedSubjects)
+	excepted := ""
+	if r.Summary.Excepted > 0 {
+		excepted = fmt.Sprintf(", %d excepted", r.Summary.Excepted)
+	}
+	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant%s. %d control-plane subjects hidden.\n\n",
+		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, excepted, r.ExcludedSubjects)
 
 	b.WriteString("## Removable bindings\n\n")
-	if len(r.RemovableBindings) == 0 {
+	if len(r.RemovableBindings) == 0 && len(r.Exceptions) > 0 {
+		b.WriteString("None: every binding was used, is unobservable or is excepted.\n\n")
+	} else if len(r.RemovableBindings) == 0 {
 		b.WriteString("None: every binding was used or is unobservable.\n\n")
 	} else {
 		b.WriteString("Every grant below was unused in the window.\n\n| Binding | Role | Action |\n|---|---|---|\n")
@@ -248,6 +320,21 @@ func WriteMarkdown(w io.Writer, r Report) error {
 		b.WriteString("\n")
 	}
 
+	exceptions := map[string]rbac.Exception{}
+	if len(r.Exceptions) > 0 {
+		b.WriteString("## Exceptions\n\n| Subject | Binding → Role | Scope | Excepted | By | Created |\n|---|---|---|---|---|---|\n")
+		for _, e := range r.Exceptions {
+			exceptions[e.ID] = e
+			grant := "every binding"
+			if !e.Scope.IsSubject() {
+				grant = e.Binding.String() + " → " + e.Role.String()
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", cell(e.Subject.String()), cell(grant),
+				cell(e.Scope.String()), cell(ExceptedText(e)), cell(e.CreatedBy), e.CreatedAt.UTC().Format(time.DateOnly))
+		}
+		b.WriteString("\n")
+	}
+
 	b.WriteString("## Grants by subject\n\n")
 	for _, s := range r.Subjects {
 		fmt.Fprintf(&b, "### %s\n\n", s.Subject)
@@ -259,13 +346,24 @@ func WriteMarkdown(w io.Writer, r Report) error {
 				fmt.Fprintf(&b, "| %d | `%s` | %s | %d | %s | %s |\n", rr.RuleIndex, cell(FormatRule(rr.Rule)), rr.Verdict,
 					rr.MatchedCount, cell(strings.Join(rr.ObservedVerbs, ", ")), cell(formatSuggestion(rr.Suggestion)))
 				var unused []string
+				var kept []string // exception IDs, in order of first use
+				keptBy := map[string][]string{}
 				for _, p := range rr.Permissions {
-					if p.Verdict == rbac.Unused {
+					switch p.Verdict {
+					case rbac.Unused:
 						unused = append(unused, formatPermission(p))
+					case rbac.Excepted:
+						if _, seen := keptBy[p.Exception]; !seen {
+							kept = append(kept, p.Exception)
+						}
+						keptBy[p.Exception] = append(keptBy[p.Exception], formatPermission(p))
 					}
 				}
-				if rr.Verdict == rbac.Used && len(unused) > 0 {
+				if (rr.Verdict == rbac.Used || rr.Verdict == rbac.Excepted) && len(unused) > 0 {
 					details = append(details, fmt.Sprintf("Rule %d unused permissions: %s.", rr.RuleIndex, strings.Join(unused, ", ")))
+				}
+				for _, id := range kept {
+					details = append(details, fmt.Sprintf("Rule %d, %s: %s.", rr.RuleIndex, strings.Join(keptBy[id], ", "), ExceptedText(exceptions[id])))
 				}
 				if rr.Reason != "" {
 					details = append(details, fmt.Sprintf("Rule %d is unobservable: %s.", rr.RuleIndex, rr.Reason))

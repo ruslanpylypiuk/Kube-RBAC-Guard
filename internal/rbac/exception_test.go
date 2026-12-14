@@ -1,0 +1,144 @@
+package rbac
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestScopeJSONAcceptsOnlyItsKindsFields(t *testing.T) {
+	for _, ok := range []string{
+		`{"kind":"binding"}`,
+		`{"kind":"subject"}`,
+		`{"kind":"rule","ruleIndex":2}`,
+		`{"kind":"permission","ruleIndex":0,"verb":"get","apiGroup":"","resource":"secrets"}`,
+		`{"kind":"permission","ruleIndex":1,"verb":"get","nonResourceURL":"/healthz"}`,
+	} {
+		var s Scope
+		if err := json.Unmarshal([]byte(ok), &s); err != nil {
+			t.Errorf("%s: %v", ok, err)
+			continue
+		}
+		if out, err := json.Marshal(s); err != nil || string(out) != ok {
+			t.Errorf("%s round-trips as %s (%v)", ok, out, err)
+		}
+	}
+	for _, bad := range []string{
+		`{}`,
+		`{"kind":"role"}`,
+		`{"kind":"binding","ruleIndex":0}`,
+		`{"kind":"binding","verb":"get"}`,
+		`{"kind":"subject","ruleIndex":0}`,
+		`{"kind":"subject","resource":"pods"}`,
+		`{"kind":"rule"}`,
+		`{"kind":"rule","ruleIndex":-1}`,
+		`{"kind":"rule","ruleIndex":0,"verb":"get"}`,
+		`{"kind":"permission","verb":"get","apiGroup":"","resource":"pods"}`,
+		`{"kind":"permission","ruleIndex":0,"apiGroup":"","resource":"pods"}`,
+		`{"kind":"permission","ruleIndex":0,"verb":"get","resource":"pods"}`,
+		`{"kind":"permission","ruleIndex":0,"verb":"get","apiGroup":"","nonResourceURL":"/x"}`,
+		`{"kind":"permission","ruleIndex":0,"verb":"get","apiGroup":"","resource":"pods","nonResourceURL":"/x"}`,
+		`{"kind":"rule","ruleIndex":0,"extra":1}`,
+	} {
+		var s Scope
+		if err := json.Unmarshal([]byte(bad), &s); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+	if _, err := json.Marshal(Scope{}); err == nil {
+		t.Error("the zero scope marshals")
+	}
+}
+
+func TestTargetValidate(t *testing.T) {
+	sa := Subject{Kind: KindServiceAccount, Namespace: "demo", Name: "excess"}
+	rb := ObjectRef{Kind: KindRoleBinding, Namespace: "demo", Name: "excess"}
+	role := ObjectRef{Kind: KindRole, Namespace: "demo", Name: "excess"}
+	good := Target{Subject: sa, Binding: rb, Role: role, Scope: BindingScope()}
+	if err := good.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string]func(*Target){
+		"no scope":                 func(t *Target) { t.Scope = Scope{} },
+		"SA without namespace":     func(t *Target) { t.Subject.Namespace = "" },
+		"user with namespace":      func(t *Target) { t.Subject.Kind = KindUser },
+		"unknown subject kind":     func(t *Target) { t.Subject.Kind = "Pod" },
+		"cluster binding with ns":  func(t *Target) { t.Binding.Kind = KindClusterRoleBinding },
+		"role from another ns":     func(t *Target) { t.Role.Namespace = "other" },
+		"role via cluster binding": func(t *Target) { t.Binding = ObjectRef{Kind: KindClusterRoleBinding, Name: "x"} },
+		"cluster role with ns":     func(t *Target) { t.Role.Kind = KindClusterRole },
+		"unknown binding kind":     func(t *Target) { t.Binding.Kind = "Binding" },
+	} {
+		target := good
+		edit(&target)
+		if err := target.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A subject scope covers every binding, so it names none.
+	all := Target{Subject: sa, Scope: SubjectScope()}
+	if err := all.Validate(); err != nil {
+		t.Errorf("subject scope: %v", err)
+	}
+	for name, bad := range map[string]Target{
+		"subject scope with a binding": {Subject: sa, Binding: rb, Scope: SubjectScope()},
+		"subject scope with a role":    {Subject: sa, Role: role, Scope: SubjectScope()},
+		"binding scope without one":    {Subject: sa, Scope: BindingScope()},
+		"subject scope, no subject":    {Subject: Subject{Kind: KindServiceAccount, Namespace: "demo"}, Scope: SubjectScope()},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if out, _ := json.Marshal(all); string(out) != `{"subject":{"kind":"ServiceAccount","name":"excess","namespace":"demo"},"scope":{"kind":"subject"}}` {
+		t.Errorf("subject target marshals as %s", out)
+	}
+}
+
+func TestScopeCovers(t *testing.T) {
+	g := Grant{Subject: Subject{Kind: KindUser, Name: "u"}, Binding: ObjectRef{Kind: KindClusterRoleBinding, Name: "b"},
+		Role: ObjectRef{Kind: KindClusterRole, Name: "r"}, RuleIndex: 1}
+	secrets := Permission{Verb: "get", Resource: "secrets"}
+	pods := Permission{Verb: "get", Resource: "pods"}
+	rule1, _ := RuleScope(1)
+	rule0, _ := RuleScope(0)
+	getSecrets, _ := PermissionScope(1, "get", "", "secrets", "")
+	target := func(s Scope) Target { return Target{Subject: g.Subject, Binding: g.Binding, Role: g.Role, Scope: s} }
+	for _, c := range []struct {
+		target Target
+		p      Permission
+		want   bool
+	}{
+		{target(BindingScope()), pods, true},
+		{target(rule1), pods, true},
+		{target(rule0), pods, false},
+		{target(getSecrets), secrets, true},
+		{target(getSecrets), pods, false},
+		{target(Scope{}), pods, false},
+		{func() Target { x := target(BindingScope()); x.Binding.Name = "other"; return x }(), pods, false},
+		{func() Target { x := target(BindingScope()); x.Subject.Name = "other"; return x }(), pods, false},
+		{Target{Subject: g.Subject, Scope: SubjectScope()}, pods, true},
+		{Target{Subject: Subject{Kind: KindUser, Name: "other"}, Scope: SubjectScope()}, pods, false},
+	} {
+		if got := c.target.Covers(g, c.p); got != c.want {
+			t.Errorf("%s covers %v: %v, want %v", c.target.Scope, c.p, got, c.want)
+		}
+	}
+}
+
+func TestExceptionActive(t *testing.T) {
+	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	never := Exception{ID: "a"}
+	week := Exception{ID: "b", Until: now.Add(7 * 24 * time.Hour)}
+	if got := ActiveExceptions([]Exception{never, week}, now.Add(6*24*time.Hour)); len(got) != 2 {
+		t.Errorf("day 6: %d active", len(got))
+	}
+	if got := ActiveExceptions([]Exception{never, week}, now.Add(7*24*time.Hour)); len(got) != 1 || got[0].ID != "a" {
+		t.Errorf("day 7: %+v", got)
+	}
+	if ValidReason(strings.Repeat("é", MaxReasonLen)) != nil || ValidReason(strings.Repeat("a", MaxReasonLen+1)) == nil ||
+		ValidReason("two\nlines") == nil {
+		t.Error("reason limits")
+	}
+}

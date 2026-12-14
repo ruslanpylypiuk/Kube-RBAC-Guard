@@ -1,0 +1,370 @@
+package ui
+
+import (
+	"bytes"
+	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
+)
+
+// The map's rings, the panel's meter and its "Uses X of Y" come from the
+// counts web/model.js makes of a view. An unused permission in a binding that
+// Kubernetes maintains along with its role is counted as managed, not as a
+// removal candidate, and a role Kubernetes manages offers no rule edits. A
+// binding of the operator's own to such a role still counts as unused: it can
+// be removed.
+func TestModelCountsManagedPermissionsApart(t *testing.T) {
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: system:discovery, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{nonResourceURLs: [/api, /version], verbs: [get]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: system:discovery, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:discovery}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: ci}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: edit, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list, delete]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: ci-edit, namespace: ci}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: edit}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: ci}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: reader, namespace: ci}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: reader, namespace: ci}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: ci}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "ci", Name: "ci"}
+	api := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: "kind", Subject: ci, Verb: "get", NonResourceURL: "/api"}, Count: 3, FirstSeen: t0, LastSeen: t0}
+	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 5, EventsCounted: 5}
+	usage := []rbac.Usage{api, use(ci, "list", "pods", "ci")}
+	nodes := modelNodes(t, analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}))
+	if len(nodes) != 1 || nodes[0].ID != "ci/ci" {
+		t.Fatalf("nodes %+v", nodes)
+	}
+	// system:discovery: get /api used, get /version managed.
+	// edit, bound by ci-edit, which is the operator's: list used, get and delete unused.
+	// reader: list used, get unused.
+	n := nodes[0]
+	if n.Stats.Used != 3 || n.Stats.Unused != 3 || n.Stats.Managed != 1 || n.Stats.Unobs != 0 || n.Stats.Total != 7 {
+		t.Errorf("stats %+v, want 3 used, 3 unused, 1 managed of 7", n.Stats)
+	}
+	// Only reader's rule can be narrowed; edit is restored by the API server.
+	if n.Actions.Remove != 0 || n.Actions.Narrow != 1 {
+		t.Errorf("actions %+v, want one rule to narrow", n.Actions)
+	}
+
+	// An excepted permission leaves the removal candidates, so the ring and
+	// the counts, and is counted on its own.
+	getPods, _ := rbac.PermissionScope(0, "get", "", "pods", "")
+	reader := rbac.Exception{ID: "x", Cluster: "kind", Target: rbac.Target{Subject: ci,
+		Binding: rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: "ci", Name: "reader"},
+		Role:    rbac.ObjectRef{Kind: rbac.KindRole, Namespace: "ci", Name: "reader"}, Scope: getPods}}
+	excepted := modelNodes(t, analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true, Exceptions: []rbac.Exception{reader}}))[0]
+	if s := excepted.Stats; s.Used != 3 || s.Unused != 2 || s.Excepted != 1 || s.Managed != 1 || s.Total != 7 {
+		t.Errorf("stats with an exception %+v, want 3 used, 2 unused, 1 excepted, 1 managed of 7", s)
+	}
+	// reader's rule now keeps get: nothing to narrow there.
+	if a := excepted.Actions; a.Remove != 0 || a.Narrow != 0 {
+		t.Errorf("actions with an exception %+v, want none", a)
+	}
+}
+
+type modelNode struct {
+	ID      string
+	Stats   struct{ Used, Unused, Managed, Excepted, Unobs, Total int }
+	Actions struct{ Remove, Narrow int }
+}
+
+// modelNodes runs web/model.js with node on the view of res and returns its
+// nodes' counts.
+func modelNodes(t *testing.T, res analyze.Result) []modelNode {
+	t.Helper()
+	view := View{Report: report.Build(res, t0), GeneratedAt: t0,
+		Workloads: []kube.Workload{{Namespace: "ci", Kind: "Deployment", Name: "ci", ServiceAccount: "ci", Pods: []string{"ci-1"}}}}
+	var nodes []modelNode
+	runModel(t, view, `const m = M.buildModel(view, '');
+out(m.nodes.map(n => ({ id: n.id, stats: n.stats, actions: n.actions })));`, &nodes)
+	return nodes
+}
+
+// runModel runs js with node, with web/model.js imported as M and view as
+// the parsed JSON of view. js calls out once with its result, which is
+// decoded into result.
+func runModel(t *testing.T, view any, js string, result any) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	body, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := filepath.Abs("web/model.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := json.Marshal("file://" + filepath.ToSlash(model))
+	script := `import * as M from ` + string(src) + `;
+let input = '';
+for await (const chunk of process.stdin) input += chunk;
+const view = JSON.parse(input);
+const out = v => console.log(JSON.stringify(v));
+` + js
+	cmd := exec.Command(node, "--input-type=module", "-e", script)
+	cmd.Stdin = bytes.NewReader(body)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, stderr.String())
+	}
+	if err := json.Unmarshal(out, result); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+// A rule another binding of the same role still uses stays in the role: the
+// page offers no rule edit for it, and knows so from the server's flag, not
+// from the wording of the note.
+func TestModelKeepsSharedRules(t *testing.T) {
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: pod-reader}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: a, namespace: a}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: pod-reader}
+  subjects: [{kind: ServiceAccount, name: a, namespace: a}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: b, namespace: b}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: pod-reader}
+  subjects: [{kind: ServiceAccount, name: b, namespace: b}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "a", Name: "a"}
+	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1}
+	view := View{Report: report.Build(analyze.Analyze(snap, []rbac.Usage{use(a, "get", "pods", "a")}, w, analyze.Options{IncludeSystem: true}), t0)}
+	for i := range view.Report.Subjects {
+		for j := range view.Report.Subjects[i].Bindings {
+			for k := range view.Report.Subjects[i].Bindings[j].Rules {
+				view.Report.Subjects[i].Bindings[j].Rules[k].Note = ""
+			}
+		}
+	}
+	var actions map[string]struct{ Remove, Narrow int }
+	runModel(t, view, `out(Object.fromEntries(M.buildModel(view, '').nodes.map(n => [n.id, n.actions])));`, &actions)
+	// a narrows its rule to get; b's unused rule stays for a.
+	if actions["a/a"].Narrow != 1 || actions["b/b"].Narrow != 0 || actions["b/b"].Remove != 0 {
+		t.Errorf("actions %+v, want a rule to narrow for a/a only", actions)
+	}
+}
+
+// candidatesView is a cluster with each kind of removal candidate:
+//
+//	kube-system/ctrl  Kubernetes' own binding and role, never used: nothing to remove
+//	kube-system/helm  its own binding to the managed cluster-admin, never used: delete the binding
+//	demo/app          uses get pods of its role app: narrow it to get
+//	demo/old          its binding old never used: delete it; also in shared, which app uses: leave it
+//	ci/runner         a workload in ci with no bindings
+func candidatesView(t *testing.T) View {
+	t.Helper()
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: system:controller:ctrl, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{apiGroups: [""], resources: [nodes], verbs: [get, list, watch]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: system:controller:ctrl, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:controller:ctrl}
+  subjects: [{kind: ServiceAccount, name: ctrl, namespace: kube-system}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: cluster-admin, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{apiGroups: [""], resources: [secrets], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: helm-admin}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+  subjects: [{kind: ServiceAccount, name: helm, namespace: kube-system}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: app, namespace: demo}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list, watch, patch, delete]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: app, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}
+  subjects: [{kind: ServiceAccount, name: app, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: old, namespace: demo}
+  rules: [{apiGroups: [""], resources: [configmaps], verbs: [get, list, watch]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: old, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: old}
+  subjects: [{kind: ServiceAccount, name: old, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: events, namespace: demo}
+  rules: [{apiGroups: [""], resources: [events], verbs: [create]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: shared, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: events}
+  subjects: [{kind: ServiceAccount, name: app, namespace: demo}, {kind: ServiceAccount, name: old, namespace: demo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app"}
+	usage := []rbac.Usage{use(app, "get", "pods", "demo"), use(app, "create", "events", "demo")}
+	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 3, EventsCounted: 3}
+	return View{Report: report.Build(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0,
+		Workloads: []kube.Workload{
+			{Namespace: "demo", Kind: "Deployment", Name: "app", ServiceAccount: "app", Pods: []string{"app-1"}},
+			{Namespace: "ci", Kind: "Deployment", Name: "runner", ServiceAccount: "runner", Pods: []string{"runner-1"}},
+		}}
+}
+
+// "Hide system identities" hides every system identity, kube-system's
+// workloads and accounts included, even one holding a removal candidate.
+func TestModelHidesAllSystemIdentities(t *testing.T) {
+	var got struct {
+		SystemCount int
+		Hidden      []string
+	}
+	// and the groups Kubernetes names for itself, but not a group of the operator's
+	runModel(t, candidatesView(t), `for (const name of ['system:authenticated', 'admins']) view.report.subjects.push({ subject: { kind: 'Group', name }, bindings: [] });
+const m = M.buildModel(view, '');
+out({ systemCount: m.systemCount, hidden: m.nodes.filter(n => n.system).map(n => n.id) });`, &got)
+	if want := "kube-system/ctrl,kube-system/helm,group/system:authenticated"; got.SystemCount != 3 || strings.Join(got.Hidden, ",") != want {
+		t.Errorf("hidden %d %v, want %s", got.SystemCount, got.Hidden, want)
+	}
+}
+
+// The labels say what an idle threshold did: "not used in the last week"
+// when it moved the window, and when the window is shorter, how long was
+// observed instead of a threshold that did not apply.
+func TestModelIdleLabels(t *testing.T) {
+	view := candidatesView(t)
+	view.IdlePresets = idleList
+	var got map[string]struct {
+		Idle, UnusedLabel, Within string
+	}
+	// the hour-long window: a week covers all of it; then as if the server had moved it
+	runModel(t, view, `const r = {};
+for (const idle of ['', '3d', '7d']) r['short ' + idle] = M.buildModel(view, idle);
+view.report.window.observedFrom = view.report.window.start;
+r['moved 7d'] = M.buildModel(view, '7d');
+r['moved 30d'] = M.buildModel(view, '30d');
+out(Object.fromEntries(Object.entries(r).map(([k, m]) => [k, { idle: m.idle, unusedLabel: m.unusedLabel, within: m.within }])));`, &got)
+	want := map[string][3]string{
+		"short ":    {"", "never used", ""},
+		"short 3d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
+		"short 7d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
+		"moved 7d":  {"7d", "not used in the last week", " in the last week"},
+		"moved 30d": {"30d", "not used in the last month", " in the last month"},
+	}
+	for k, w := range want {
+		if g := got[k]; g.Idle != w[0] || g.UnusedLabel != w[1] || g.Within != w[2] {
+			t.Errorf("%s: %+v, want %q", k, g, w)
+		}
+	}
+	var labels []string
+	runModel(t, view, `out(M.buildModel(view, '').idlePresets.map(p => p.label + ' / ' + p.last));`, &labels)
+	if want := []string{"3 days / the last 3 days", "1 week / the last week", "1 month / the last month"}; !slices.Equal(labels, want) {
+		t.Errorf("preset labels %q, want %q", labels, want)
+	}
+}
+
+// Each identity knows the bindings it can be taken out of, and which of them
+// no subject used, so they can be deleted whole.
+func TestModelRemovals(t *testing.T) {
+	var got map[string][]string
+	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
+out(Object.fromEntries(m.nodes.map(n => [n.id, n.removals.map(r => (r.whole ? 'delete ' : 'leave ') + r.binding.binding.name)])));`, &got)
+	want := map[string]string{"kube-system/ctrl": "", "kube-system/helm": "delete helm-admin", "demo/app": "", "demo/old": "delete old,leave shared", "ci/runner": ""}
+	for id, w := range want {
+		if g := strings.Join(got[id], ","); g != w {
+			t.Errorf("%s: removals %q, want %q", id, g, w)
+		}
+	}
+}
+
+// The candidates list and the empty search put an identity with a binding
+// to delete first, then the most never-used permissions; one with nothing
+// to remove is not a candidate.
+func TestModelRanksCandidates(t *testing.T) {
+	var got []string
+	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
+out(M.rankCandidates(m.nodes).map(n => n.id + ': ' + M.candidateText(n)));`, &got)
+	want := []string{
+		"demo/old: delete a binding · leave a binding · 4 never used",
+		"kube-system/helm: delete a binding · 2 never used",
+		"demo/app: 4 never used",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ranked\n%q\nwant\n%q", got, want)
+	}
+}
+
+// Search finds identities by their own names first, then by the roles,
+// bindings and resources they hold, and says through which.
+func TestModelSearch(t *testing.T) {
+	var got map[string][]string
+	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
+out(Object.fromEntries(['app', 'cluster-admin', 'secrets', 'shared', 'demo', 'nothing', ' '].map(q => [q, M.search(m.nodes, q).map(h => h.node.id + (h.via ? ' via ' + h.via : ''))])));`, &got)
+	want := map[string][]string{
+		"app":           {"demo/app"},
+		"cluster-admin": {"kube-system/helm via role cluster-admin"},
+		"secrets":       {"kube-system/helm via holds secrets"},
+		"shared":        {"demo/app via binding shared", "demo/old via binding shared"},
+		"demo":          {"demo/app", "demo/old"},
+		"nothing":       {},
+		" ":             {},
+	}
+	for q, w := range want {
+		if !slices.Equal(got[q], w) {
+			t.Errorf("%q found %q, want %q", q, got[q], w)
+		}
+	}
+}
