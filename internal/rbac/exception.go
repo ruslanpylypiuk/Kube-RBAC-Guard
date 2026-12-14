@@ -44,17 +44,27 @@ func ActiveExceptions(all []Exception, now time.Time) []Exception {
 }
 
 // Target is the grant location an exception covers: one subject's grants
-// through one binding of one role, narrowed by Scope.
+// through one binding of one role, narrowed by Scope; or, with SubjectScope,
+// every grant of the subject, and then Binding and Role are empty.
 type Target struct {
 	Subject Subject   `json:"subject"`
-	Binding ObjectRef `json:"binding"`
-	Role    ObjectRef `json:"role"`
+	Binding ObjectRef `json:"binding,omitzero"`
+	Role    ObjectRef `json:"role,omitzero"`
 	Scope   Scope     `json:"scope"`
+}
+
+// String describes the target for a log line.
+func (t Target) String() string {
+	if t.Scope.kind == scopeSubject {
+		return t.Subject.String() + ", " + t.Scope.String()
+	}
+	return fmt.Sprintf("%s, %s to %s, %s", t.Subject, t.Binding, t.Role, t.Scope)
 }
 
 // Validate refuses a target no grant could have: a subject, binding or role
 // of an unknown kind, a namespace where none belongs or none where one does,
-// or a Role bound from outside its namespace.
+// or a Role bound from outside its namespace. A subject scope names no
+// binding or role.
 func (t Target) Validate() error {
 	s := t.Subject
 	switch {
@@ -68,6 +78,12 @@ func (t Target) Validate() error {
 		return fmt.Errorf("subject.kind %q is not User, Group or ServiceAccount", s.Kind)
 	}
 	b, r := t.Binding, t.Role
+	if t.Scope.kind == scopeSubject {
+		if b != (ObjectRef{}) || r != (ObjectRef{}) {
+			return errors.New("a subject scope names no binding or role")
+		}
+		return nil
+	}
 	switch {
 	case b.Name == "" || r.Name == "":
 		return errors.New("binding.name and role.name must be set")
@@ -92,7 +108,10 @@ func (t Target) Validate() error {
 
 // Covers reports whether the target reaches permission p of grant g.
 func (t Target) Covers(g Grant, p Permission) bool {
-	return t.Subject == g.Subject && t.Binding == g.Binding && t.Role == g.Role && t.Scope.covers(g.RuleIndex, p)
+	if t.Subject != g.Subject {
+		return false
+	}
+	return t.Scope.kind == scopeSubject || t.Binding == g.Binding && t.Role == g.Role && t.Scope.covers(g.RuleIndex, p)
 }
 
 // ValidReason refuses a reason longer than MaxReasonLen characters or with
@@ -114,14 +133,17 @@ const (
 	scopeBinding
 	scopeRule
 	scopePermission
+	scopeSubject
 )
 
-var scopeNames = [...]string{"", "binding", "rule", "permission"}
+var scopeNames = [...]string{"", "binding", "rule", "permission", "subject"}
 
 // Scope narrows a Target to everything granted through the binding, one rule
-// of the role, or one permission of a rule. Its fields are unexported, so a
-// Scope comes only from BindingScope, RuleScope, PermissionScope or valid
-// JSON; the zero Scope covers nothing and refuses to marshal.
+// of the role, or one permission of a rule; or widens it to every grant of
+// the subject, whatever binds it, now or later. Its fields are unexported,
+// so a Scope comes only from BindingScope, RuleScope, PermissionScope,
+// SubjectScope or valid JSON; the zero Scope covers nothing and refuses to
+// marshal.
 type Scope struct {
 	kind      scopeKind
 	ruleIndex int
@@ -131,6 +153,13 @@ type Scope struct {
 type permKey struct{ verb, apiGroup, resource, url string }
 
 func BindingScope() Scope { return Scope{kind: scopeBinding} }
+
+// SubjectScope covers every permission of the subject that it never used,
+// through any binding. Its Target names no binding or role.
+func SubjectScope() Scope { return Scope{kind: scopeSubject} }
+
+// IsSubject reports whether the scope is SubjectScope.
+func (s Scope) IsSubject() bool { return s.kind == scopeSubject }
 
 func RuleScope(ruleIndex int) (Scope, error) {
 	if ruleIndex < 0 {
@@ -157,7 +186,7 @@ func PermissionScope(ruleIndex int, verb, apiGroup, resource, nonResourceURL str
 
 func (s Scope) covers(ruleIndex int, p Permission) bool {
 	switch s.kind {
-	case scopeBinding:
+	case scopeBinding, scopeSubject:
 		return true
 	case scopeRule:
 		return s.ruleIndex == ruleIndex
@@ -167,10 +196,12 @@ func (s Scope) covers(ruleIndex int, p Permission) bool {
 	return false
 }
 
-// String describes the scope for a report: "the whole binding", "rule 2" or
-// "get secrets in rule 2".
+// String describes the scope for a report: "the whole binding", "rule 2",
+// "get secrets in rule 2" or "all findings of the subject".
 func (s Scope) String() string {
 	switch s.kind {
+	case scopeSubject:
+		return "all findings of the subject"
 	case scopeBinding:
 		return "the whole binding"
 	case scopeRule:
@@ -204,7 +235,7 @@ func (s Scope) MarshalJSON() ([]byte, error) {
 		return nil, errors.New("invalid exception scope")
 	}
 	out := scopeJSON{Kind: scopeNames[s.kind]}
-	if s.kind != scopeBinding {
+	if s.kind != scopeBinding && s.kind != scopeSubject {
 		out.RuleIndex = &s.ruleIndex
 	}
 	if s.kind == scopePermission {
@@ -227,11 +258,14 @@ func (s *Scope) UnmarshalJSON(b []byte) error {
 	hasPerm := in.Verb != "" || in.APIGroup != nil || in.Resource != "" || in.NonResourceURL != ""
 	var err error
 	switch in.Kind {
-	case "binding":
+	case "binding", "subject":
 		if in.RuleIndex != nil || hasPerm {
-			return errors.New("a binding scope has no ruleIndex, verb or resource")
+			return fmt.Errorf("a %s scope has no ruleIndex, verb or resource", in.Kind)
 		}
 		*s = BindingScope()
+		if in.Kind == "subject" {
+			*s = SubjectScope()
+		}
 	case "rule":
 		if in.RuleIndex == nil || hasPerm {
 			return errors.New("a rule scope has a ruleIndex and no verb or resource")
@@ -250,7 +284,7 @@ func (s *Scope) UnmarshalJSON(b []byte) error {
 		}
 		*s, err = PermissionScope(*in.RuleIndex, in.Verb, group, in.Resource, in.NonResourceURL)
 	default:
-		return fmt.Errorf("scope.kind %q is not binding, rule or permission", in.Kind)
+		return fmt.Errorf("scope.kind %q is not subject, binding, rule or permission", in.Kind)
 	}
 	return err
 }

@@ -111,3 +111,83 @@ func TestReportHonoursExceptions(t *testing.T) {
 		t.Errorf("after the week: secrets %v", v)
 	}
 }
+
+// An exception for all findings of a subject keeps every never-used
+// permission of it, in every binding, and the Markdown lists it as such.
+func TestReportHonoursSubjectExceptions(t *testing.T) {
+	ctx := context.Background()
+	raw, err := os.ReadFile("../../internal/report/testdata/usage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Window rbac.Window  `json:"window"`
+		Usage  []rbac.Usage `json:"usage"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(t.TempDir(), "kbg.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Flush(ctx, in.Usage, in.Window, rbac.Cursor{Source: "file"}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	w, err := store.OpenExceptionWriter(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	if err := w.Put(ctx, rbac.Exception{ID: "all", Cluster: "fixture", Target: rbac.Target{
+		Subject: rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"},
+		Scope:   rbac.SubjectScope(),
+	}, CreatedBy: "bob", CreatedAt: created}); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	defer func() { now = time.Now }()
+	now = func() time.Time { return created.Add(time.Hour) }
+
+	var out bytes.Buffer
+	if err := runReport(ctx, []string{"--db", db, "--cluster", "fixture", "--snapshot-file", "../../internal/report/testdata/snapshot.yaml", "--format", "json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var r report.Report
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range r.Subjects {
+		if s.Subject.Name != "excess" {
+			continue
+		}
+		for _, b := range s.Bindings {
+			for _, rr := range b.Rules {
+				for _, p := range rr.Permissions {
+					if p.Verdict == rbac.Unused {
+						t.Errorf("%s rule %d: %s %s still unused", b.Binding, rr.RuleIndex, p.Verb, p.Resource)
+					}
+				}
+			}
+		}
+	}
+	for _, rm := range r.RemovableBindings {
+		for _, s := range rm.Subjects {
+			if s.Name == "excess" {
+				t.Errorf("demo/excess still to be taken out of %s", rm.Binding)
+			}
+		}
+	}
+	if r.Summary.Excepted == 0 {
+		t.Error("nothing excepted")
+	}
+	out.Reset()
+	if err := runReport(ctx, []string{"--db", db, "--cluster", "fixture", "--snapshot-file", "../../internal/report/testdata/snapshot.yaml"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := "| ServiceAccount:demo/excess | every binding | all findings of the subject | Excepted indefinitely by bob | bob | 2026-12-14 |"; !strings.Contains(out.String(), want) {
+		t.Errorf("markdown lacks %q", want)
+	}
+}

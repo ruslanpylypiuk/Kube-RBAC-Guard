@@ -81,6 +81,21 @@ func TestExceptionsRoundTrip(t *testing.T) {
 		t.Fatalf("after delete: %+v", got)
 	}
 
+	// A subject's exception names no binding or role; it reads back the
+	// same, and excepting the subject again replaces it.
+	all := exception("f", rbac.SubjectScope(), time.Time{})
+	all.Binding, all.Role = rbac.ObjectRef{}, rbac.ObjectRef{}
+	again := all
+	again.ID, again.Reason = "g", "rotated weekly"
+	for _, e := range []rbac.Exception{all, again} {
+		if err := w.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := ro.Exceptions(ctx, "kind"); len(got) != 2 || !reflect.DeepEqual(got[1], again) {
+		t.Fatalf("subject exception read back as %+v", got)
+	}
+
 	bad := exception("e", rbac.BindingScope(), time.Time{})
 	bad.Reason = "two\nlines"
 	if err := w.Put(ctx, bad); err == nil {

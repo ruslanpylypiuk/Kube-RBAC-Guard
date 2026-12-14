@@ -214,7 +214,8 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 				}
 			}
 		}
-		st.excepted = except(st, exceptions[exceptionKey{g.Subject, g.Binding, g.Role}])
+		// a subject's exceptions are stored under its key with no binding or role
+		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
 		st.verdict, st.reason = classify(st)
 		states[gi] = st
 	}

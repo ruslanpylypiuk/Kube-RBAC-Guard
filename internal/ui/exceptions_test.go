@@ -44,6 +44,7 @@ const (
 	deletePods = `{"subject":{"kind":"ServiceAccount","namespace":"demo","name":"excess"},
 		"binding":{"kind":"RoleBinding","namespace":"demo","name":"excess"},"role":{"kind":"Role","namespace":"demo","name":"excess"},
 		"scope":{"kind":"permission","ruleIndex":0,"verb":"delete","apiGroup":"","resource":"pods"},"duration":"7d","reason":" monthly backup "}`
+	allExcess  = `{"subject":{"kind":"ServiceAccount","namespace":"demo","name":"excess"},"scope":{"kind":"subject"},"duration":"30d"}`
 	dnsBinding = `{"subject":{"kind":"ServiceAccount","namespace":"kube-system","name":"coredns"},
 		"binding":{"kind":"ClusterRoleBinding","name":"dns"},"role":{"kind":"ClusterRole","name":"dns"},
 		"scope":{"kind":"binding"},"duration":"never"}`
@@ -175,6 +176,28 @@ func TestExceptionsThroughTheAPI(t *testing.T) {
 	}
 }
 
+// An exception for all findings of an identity keeps every never-used
+// permission of it, through every binding, and lists with no binding.
+func TestSubjectExceptionThroughTheAPI(t *testing.T) {
+	db := collected(t)
+	s, _, _ := exceptionServer(t, auth.None{}, db)
+	h := s.Handler()
+	w := send(h, "POST", "/api/v1/exceptions", allExcess)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), `"binding"`) || !strings.Contains(w.Body.String(), `"scope":{"kind":"subject"}`) {
+		t.Errorf("created %s", w.Body)
+	}
+	got := facts(t, h)
+	if got.excess["get"] != rbac.Used || got.excess["list"] != rbac.Excepted || got.excess["delete"] != rbac.Excepted || got.narrowed != "" {
+		t.Errorf("after: %v, narrowed %q", got.excess, got.narrowed)
+	}
+	if l := listed(t, h); len(l) != 1 || !l[0].Scope.IsSubject() || l[0].Binding != (rbac.ObjectRef{}) {
+		t.Errorf("listed %+v", l)
+	}
+}
+
 // Writes need a signed-in user, this site's Origin, JSON, a known duration
 // and a target a grant could have; read-only mode refuses them all.
 func TestExceptionWritesAreGuarded(t *testing.T) {
@@ -196,6 +219,8 @@ func TestExceptionWritesAreGuarded(t *testing.T) {
 		"scope of another kind": {strings.Replace(deletePods, `"kind":"permission"`, `"kind":"rule"`, 1), nil, http.StatusBadRequest},
 		"role outside its ns":   {strings.Replace(deletePods, `"namespace":"demo","name":"excess"}`+",\n\t\t\"scope\"", `"namespace":"x","name":"excess"}`+",\n\t\t\"scope\"", 1), nil, http.StatusBadRequest},
 		"unknown field":         {strings.Replace(deletePods, `"duration"`, `"admin":true,"duration"`, 1), nil, http.StatusBadRequest},
+		"subject with binding":  {strings.Replace(deletePods, `{"kind":"permission","ruleIndex":0,"verb":"delete","apiGroup":"","resource":"pods"}`, `{"kind":"subject"}`, 1), nil, http.StatusBadRequest},
+		"subject scope, no sa":  {strings.Replace(allExcess, `"name":"excess"`, `"name":""`, 1), nil, http.StatusBadRequest},
 		"long reason":           {strings.Replace(deletePods, ` monthly backup `, strings.Repeat("x", 201), 1), nil, http.StatusBadRequest},
 		"two objects":           {deletePods + deletePods, nil, http.StatusBadRequest},
 		"too big":               {strings.Replace(deletePods, ` monthly backup `, strings.Repeat(" ", 9000), 1), nil, http.StatusRequestEntityTooLarge},

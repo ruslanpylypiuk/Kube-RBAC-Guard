@@ -123,6 +123,49 @@ func TestExceptionsKeepNeverUsedPermissions(t *testing.T) {
 	}
 }
 
+// A subject scope keeps every never-used permission of the subject, in every
+// binding, and leaves used, unobservable and other subjects' permissions be;
+// none of its bindings is then removable.
+func TestSubjectExceptionKeepsAllItsFindings(t *testing.T) {
+	pods := rbacv1.PolicyRule{Verbs: []string{"get", "delete"}, APIGroups: []string{""}, Resources: []string{"pods"}}
+	secrets := rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"secrets"}}
+	psp := rbacv1.PolicyRule{Verbs: []string{"use"}, APIGroups: []string{"policy"}, Resources: []string{"podsecuritypolicies"}}
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("app", pods, psp), clusterRole("reader", secrets)},
+		RoleBindings: []rbacv1.RoleBinding{roleBinding("demo", "app", "app", saSubject("demo", "app"))},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{
+			crb("reader", "reader", saSubject("demo", "app"), saSubject("demo", "other")),
+		},
+	}
+	usage := []rbac.Usage{use(sa("demo", "app"), "get", "", "pods", "demo")}
+	all := rbac.Exception{ID: "all", Cluster: "c", Target: rbac.Target{Subject: sa("demo", "app"), Scope: rbac.SubjectScope()}}
+	if err := all.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	res := Analyze(s, usage, window(), Options{Exceptions: []rbac.Exception{all}})
+	byBinding := map[string][]map[string]rbac.Verdict{}
+	for _, f := range res.Findings {
+		byBinding[f.Grant.Subject.Name+"/"+f.Grant.Binding.Name] = append(byBinding[f.Grant.Subject.Name+"/"+f.Grant.Binding.Name], verdicts(f))
+	}
+	app, reader, other := byBinding["app/app"], byBinding["app/reader"], byBinding["other/reader"]
+	if len(app) != 2 || app[0]["get pods"] != rbac.Used || app[0]["delete pods"] != rbac.Excepted || app[1]["use podsecuritypolicies"] != rbac.Unobservable {
+		t.Errorf("app's binding: %v", app)
+	}
+	if len(reader) != 1 || reader[0]["get secrets"] != rbac.Excepted {
+		t.Errorf("app's grant through reader: %v", reader)
+	}
+	if len(other) != 1 || other[0]["get secrets"] != rbac.Unused {
+		t.Errorf("another subject of reader: %v", other)
+	}
+	for _, rm := range res.Removals {
+		for _, sub := range rm.Subjects {
+			if sub.Name == "app" {
+				t.Errorf("app is still to be taken out of %s", rm.Binding)
+			}
+		}
+	}
+}
+
 // A rule shared through one role by two subjects is one edit location: one
 // subject's exception keeps the permission in the role for both, and the
 // other subject is told to leave the binding instead.

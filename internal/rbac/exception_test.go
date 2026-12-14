@@ -10,6 +10,7 @@ import (
 func TestScopeJSONAcceptsOnlyItsKindsFields(t *testing.T) {
 	for _, ok := range []string{
 		`{"kind":"binding"}`,
+		`{"kind":"subject"}`,
 		`{"kind":"rule","ruleIndex":2}`,
 		`{"kind":"permission","ruleIndex":0,"verb":"get","apiGroup":"","resource":"secrets"}`,
 		`{"kind":"permission","ruleIndex":1,"verb":"get","nonResourceURL":"/healthz"}`,
@@ -28,6 +29,8 @@ func TestScopeJSONAcceptsOnlyItsKindsFields(t *testing.T) {
 		`{"kind":"role"}`,
 		`{"kind":"binding","ruleIndex":0}`,
 		`{"kind":"binding","verb":"get"}`,
+		`{"kind":"subject","ruleIndex":0}`,
+		`{"kind":"subject","resource":"pods"}`,
 		`{"kind":"rule"}`,
 		`{"kind":"rule","ruleIndex":-1}`,
 		`{"kind":"rule","ruleIndex":0,"verb":"get"}`,
@@ -73,6 +76,24 @@ func TestTargetValidate(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// A subject scope covers every binding, so it names none.
+	all := Target{Subject: sa, Scope: SubjectScope()}
+	if err := all.Validate(); err != nil {
+		t.Errorf("subject scope: %v", err)
+	}
+	for name, bad := range map[string]Target{
+		"subject scope with a binding": {Subject: sa, Binding: rb, Scope: SubjectScope()},
+		"subject scope with a role":    {Subject: sa, Role: role, Scope: SubjectScope()},
+		"binding scope without one":    {Subject: sa, Scope: BindingScope()},
+		"subject scope, no subject":    {Subject: Subject{Kind: KindServiceAccount, Namespace: "demo"}, Scope: SubjectScope()},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if out, _ := json.Marshal(all); string(out) != `{"subject":{"kind":"ServiceAccount","name":"excess","namespace":"demo"},"scope":{"kind":"subject"}}` {
+		t.Errorf("subject target marshals as %s", out)
+	}
 }
 
 func TestScopeCovers(t *testing.T) {
@@ -97,6 +118,8 @@ func TestScopeCovers(t *testing.T) {
 		{target(Scope{}), pods, false},
 		{func() Target { x := target(BindingScope()); x.Binding.Name = "other"; return x }(), pods, false},
 		{func() Target { x := target(BindingScope()); x.Subject.Name = "other"; return x }(), pods, false},
+		{Target{Subject: g.Subject, Scope: SubjectScope()}, pods, true},
+		{Target{Subject: Subject{Kind: KindUser, Name: "other"}, Scope: SubjectScope()}, pods, false},
 	} {
 		if got := c.target.Covers(g, c.p); got != c.want {
 			t.Errorf("%s covers %v: %v, want %v", c.target.Scope, c.p, got, c.want)

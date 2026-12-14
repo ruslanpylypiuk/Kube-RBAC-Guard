@@ -165,7 +165,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		return
 	}
 	s.invalidate()
-	s.Logf("exception %s added by %s: %s, %s to %s, %s, for %s", e.ID, user, e.Subject, e.Binding, e.Role, e.Scope, req.Duration)
+	s.Logf("exception %s added by %s: %s, for %s", e.ID, user, e.Target, req.Duration)
 	writeJSON(w, http.StatusCreated, e)
 }
 

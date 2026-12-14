@@ -325,7 +325,11 @@ func WriteMarkdown(w io.Writer, r Report) error {
 		b.WriteString("## Exceptions\n\n| Subject | Binding → Role | Scope | Excepted | By | Created |\n|---|---|---|---|---|---|\n")
 		for _, e := range r.Exceptions {
 			exceptions[e.ID] = e
-			fmt.Fprintf(&b, "| %s | %s → %s | %s | %s | %s | %s |\n", cell(e.Subject.String()), cell(e.Binding.String()), cell(e.Role.String()),
+			grant := "every binding"
+			if !e.Scope.IsSubject() {
+				grant = e.Binding.String() + " → " + e.Role.String()
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", cell(e.Subject.String()), cell(grant),
 				cell(e.Scope.String()), cell(ExceptedText(e)), cell(e.CreatedBy), e.CreatedAt.UTC().Format(time.DateOnly))
 		}
 		b.WriteString("\n")
