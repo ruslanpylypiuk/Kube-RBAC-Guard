@@ -277,7 +277,9 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned) {
       for (const chip of row.chips) {
         const x = cx + chip.x;
         if (chip.cls === 'rest') { s += `<text class="c rest" x="${f1(x)}" y="${f1(ry + 4)}">${esc(chip.verb)}</text>`; continue; }
+        // never used: a marker highlight behind the verb, the hollow dot stays outside it
         s += `<g class="c ${chip.cls}">${markSvg(chip.cls, x + 3, ry, 3)}`
+          + (chip.cls === 'unused' ? `<rect class="hl" x="${f1(x + DOT - 3.5)}" y="${f1(ry - 8)}" width="${f1(chip.w - DOT + 7)}" height="18" rx="4"/>` : '')
           + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text></g>`;
       }
       out += stage(s);

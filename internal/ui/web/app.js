@@ -103,7 +103,7 @@ function drawLegend(focused) {
   const updated = raw.generatedAt ? ` · updated ${new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
-      + `<span><i class="chip unused">get</i>never used, removal candidate</span>`
+      + `<span><i class="chip unused"><span>get</span></i>never used, removal candidate</span>`
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions never used</span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
