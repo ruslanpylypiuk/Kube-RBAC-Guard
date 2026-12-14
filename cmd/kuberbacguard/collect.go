@@ -10,6 +10,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/collect"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/metrics"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
@@ -44,6 +45,7 @@ func runCollect(ctx context.Context, args []string) error {
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
+	metricsListen := fs.String("metrics-listen", ":9090", "address for /metrics and /healthz; empty disables them")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -58,10 +60,12 @@ func runCollect(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	m := metrics.New()
 	cfg := collect.Config{
 		Cluster:         *cluster,
 		FlushInterval:   *flushEvery,
 		SnapshotRefresh: *refresh,
+		Observer:        m,
 		Logf:            log.Printf,
 	}
 	var (
@@ -101,7 +105,8 @@ func runCollect(ctx context.Context, args []string) error {
 		case !tlsFiles && !*insecureHTTP:
 			return fmt.Errorf("collect: webhook mode needs --tls-cert-file and --tls-key-file, or --insecure-http")
 		}
-		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, MaxBodyBytes: *maxBody, Logf: log.Printf}
+		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, MaxBodyBytes: *maxBody,
+			Answered: m.WebhookBatch, Logf: log.Printf}
 		cfg.SourceID = w.ID()
 		cfg.IdleGap = webhookIdleGap
 		src, what = w, "audit webhook on "+*listen
@@ -129,6 +134,14 @@ func runCollect(ctx context.Context, args []string) error {
 	}
 	c := collect.New(cfg, st)
 	wire(c)
+	if *metricsListen != "" {
+		addr, stop, err := metrics.Start(*metricsListen, m.Handler(c.Err))
+		if err != nil {
+			return fmt.Errorf("collect: metrics: %w", err)
+		}
+		defer stop()
+		log.Printf("serving /metrics and /healthz on %s", addr)
+	}
 	log.Printf("collecting %s into %s for cluster %q", what, *db, *cluster)
 	if err := c.Run(ctx, src); err != nil {
 		return err

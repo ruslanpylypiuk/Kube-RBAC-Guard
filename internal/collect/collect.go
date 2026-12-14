@@ -28,6 +28,21 @@ type Store interface {
 	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
 }
 
+// Observer is told what the collector does, for metrics. It is called with
+// the collector's lock held and must not block.
+type Observer interface {
+	// Event gets counted, denied, skipped or malformed for every event read.
+	Event(result string)
+	Flushed(took time.Duration, err error)
+	PendingKeys(n int)
+}
+
+type nopObserver struct{}
+
+func (nopObserver) Event(string)                 {}
+func (nopObserver) Flushed(time.Duration, error) {}
+func (nopObserver) PendingKeys(int)              {}
+
 type Config struct {
 	Cluster  string
 	SourceID string
@@ -41,8 +56,9 @@ type Config struct {
 	// IdleGap, when set, records a gap at start if the stored window ended
 	// longer ago than this. A push source sets it: whatever the sender gave
 	// up on while the collector was down is missing.
-	IdleGap time.Duration
-	Logf    func(format string, args ...any)
+	IdleGap  time.Duration
+	Observer Observer
+	Logf     func(format string, args ...any)
 }
 
 type Collector struct {
@@ -73,6 +89,9 @@ func New(cfg Config, store Store) *Collector {
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.Observer == nil {
+		cfg.Observer = nopObserver{}
 	}
 	return &Collector{cfg: cfg, store: store}
 }
@@ -184,6 +203,7 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	c.dirty = true
 	if ev == nil {
 		c.delta.EventsMalformed++
+		c.cfg.Observer.Event("malformed")
 		return nil
 	}
 	c.delta.EventsSeen++
@@ -201,8 +221,12 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	switch outcome {
 	case audit.Counted:
 		c.delta.EventsCounted++
+		c.cfg.Observer.Event("counted")
 	case audit.Denied:
 		c.delta.EventsDenied++
+		c.cfg.Observer.Event("denied")
+	default:
+		c.cfg.Observer.Event("skipped")
 	}
 	for _, a := range accesses {
 		u, ok := c.usage[a.Key]
@@ -219,6 +243,7 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 			}
 		}
 	}
+	c.cfg.Observer.PendingKeys(len(c.usage))
 	return nil
 }
 
@@ -249,7 +274,10 @@ func (c *Collector) Flush(ctx context.Context) error {
 	cursor.Pending = c.normalizer.Pending()
 	w := c.delta
 	w.NamedResources = slices.Clone(c.patterns)
-	if err := c.store.Flush(ctx, deltas, w, cursor); err != nil {
+	began := time.Now()
+	err := c.store.Flush(ctx, deltas, w, cursor)
+	c.cfg.Observer.Flushed(time.Since(began), err)
+	if err != nil {
 		if ctx.Err() == nil {
 			c.failed = err
 			c.cfg.Logf("flush failed, stopping: %v", err)
@@ -262,6 +290,7 @@ func (c *Collector) Flush(ctx context.Context) error {
 	c.usage = map[rbac.AccessKey]*rbac.Usage{}
 	c.resetDelta()
 	c.dirty = false
+	c.cfg.Observer.PendingKeys(0)
 	return nil
 }
 
