@@ -16,9 +16,10 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
-// webhookIdleGap is longer than the API server keeps retrying a batch (30s
-// batch wait plus about 90s of backoff), less a margin, so a restart that
-// may have lost deliveries is reported as a gap.
+// The API server gives up on a batch about two minutes after forming it (up
+// to 30s of batching, then about 80s of backoff). A webhook collector that
+// starts more than webhookIdleGap after its last stored event may have
+// missed batches, so it records a gap; the margin errs toward reporting one.
 const webhookIdleGap = time.Minute
 
 var (

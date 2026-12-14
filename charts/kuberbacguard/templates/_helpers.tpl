@@ -85,11 +85,7 @@ kuberbacguard.io/mode: {{ .Values.mode }}
     periodSeconds: 10
     failureThreshold: 3
   readinessProbe:
-    {{- if eq .Values.mode "webhook" }}
-    tcpSocket: {port: webhook}
-    {{- else }}
     httpGet: {path: /healthz, port: metrics}
-    {{- end }}
     periodSeconds: 5
   securityContext:
     allowPrivilegeEscalation: false

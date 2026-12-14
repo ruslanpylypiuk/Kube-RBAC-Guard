@@ -52,7 +52,10 @@ file:
 
 webhook:
   port: 8443
-  maxBodyBytes: 33554432
+  # Larger batches get 413. The API server sends at most 400 events a batch
+  # by default, about 1 MiB at Metadata level; 8 MiB stays well inside the
+  # memory limit below.
+  maxBodyBytes: 8388608
   tls:
     # A kubernetes.io/tls Secret with tls.crt and tls.key. Its certificate must
     # name the address the API server's webhook kubeconfig uses.
@@ -88,7 +91,8 @@ serviceAccount:
 podAnnotations: {}
 resources:
   requests:
-    cpu: 20m
-    memory: 64Mi
+    cpu: 10m
+    memory: 32Mi
   limits:
-    memory: 512Mi
+    cpu: 200m
+    memory: 128Mi

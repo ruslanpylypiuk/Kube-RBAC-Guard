@@ -177,10 +177,17 @@ Metrics          kuberbacguard_events_total{result=counted|denied|skipped|malfor
 
 Verification:
 
-- [ ] PR 6: tests send a recorded EventList, kill the store mid-flush (Flush returns an error) and assert the response is non-2xx and nothing was counted. A redelivered batch counts once. A body over the cap gets 413. A malformed body gets 400.
-- [ ] PR 7: test scrapes `/metrics` after a fixture run and asserts the counters equal the window's counts.
-- [ ] PR 8: `helm lint` and `helm template` for both modes pass. The rendered ClusterRole has only `get, list, watch` on the four RBAC resources.
-- [ ] PR 9, live on k3s. File mode: the DaemonSet pod tails `/var/log/kubernetes/audit.log` on the server node. Webhook mode: k3s is started with `--audit-webhook-config-file` pointing at the chart's NodePort on `127.0.0.1`. Both modes pass the same predicate as phase 1 (`make e2e-k3s`). Restarting the collector pod mid-run in file mode leaves the verdicts unchanged.
+- [x] PR 6: tests send a recorded EventList, kill the store mid-flush (Flush returns an error) and assert the response is non-2xx and nothing was counted. A redelivered batch counts once. A body over the cap gets 413. A malformed body gets 400. (`internal/collect/webhook_test.go`, `internal/source/webhook_test.go`; every 200 is also checked to follow its commit, and webhook counts equal the file source's on the same events.)
+- [x] PR 7: test scrapes `/metrics` after a fixture run and asserts the counters equal the window's counts. (`internal/metrics/metrics_test.go`, file and webhook runs, plus `/healthz` 503 after a failed flush.)
+- [x] PR 8: `helm lint` and `helm template` for both modes pass. The rendered ClusterRole has only `get, list, watch` on the four RBAC resources. (`make chart-check`.)
+- [x] PR 9, live on k3s. File mode: the DaemonSet pod tails `/var/log/kubernetes/audit.log` on the server node. Webhook mode: k3s is started with `--audit-webhook-config-file` pointing at the chart's NodePort on `127.0.0.1`. Both modes pass the same predicate as phase 1 (`make e2e-k3s`). Restarting the collector pod mid-run in file mode leaves the verdicts unchanged. (`make e2e-k3s-incluster`: the file-mode collector is stopped, the scenario's watch runs while none is up, and the restarted pod must count it from its cursor.)
+
+Built as planned, with these differences:
+
+- Redeliveries are dropped by a separate bounded set of `(auditID, stage)` in `source.Webhook`, not the normalizer's LRU. That LRU pairs a request's stages, so it would count a redelivered single-stage event again.
+- A failed flush stops the collector for good (it answers `500` to every waiting batch and exits), so a later flush can never commit a batch that was refused. Batches answered `500` therefore appear in `kuberbacguard_webhook_batches_total{code="500"}` only; the window records batches received and rejected.
+- Rejected batches (`400`, `413`) are not retried by the API server, so the report lists them under Confidence. A webhook collector that starts more than a minute after its last stored event records a gap, because the API server stops retrying after about two minutes.
+- File mode keeps the store on one ReadWriteOnce volume, so it supports a single API server. Several API servers use webhook mode.
 
 Out of scope for phase 2: high availability for webhook mode (needs `store.Postgres`, phase 5), and authentication of webhook callers beyond TLS and a NetworkPolicy example.
 
