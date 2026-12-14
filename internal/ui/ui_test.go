@@ -165,7 +165,7 @@ func TestViewGzip(t *testing.T) {
 	var raw map[string]json.RawMessage
 	json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw)
 	if len(raw) != 5 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
-		string(raw["idlePresets"]) != `[{"name":"1h","seconds":3600},{"name":"6h","seconds":21600},{"name":"24h","seconds":86400},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
+		string(raw["idlePresets"]) != `[{"name":"3d","seconds":259200},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
 		string(raw["exceptionDurations"]) != `[{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000},{"name":"never","seconds":0}]` {
 		t.Errorf("view fields %s", get(h, "/api/v1/view").Body)
 	}
@@ -614,10 +614,10 @@ func TestPresetsShareOneRead(t *testing.T) {
 		return v.Report.Window.End.Sub(v.Report.Window.Start)
 	}
 
-	for _, bad := range []string{"2h", "24", "1d", "0", "-1h", "whole"} {
+	for _, bad := range []string{"1h", "24h", "1d", "3", "0", "-1h", "whole", "all"} {
 		w := get(h, "/api/v1/view?idle="+bad)
 		if w.Code != http.StatusBadRequest || w.Header().Get("Content-Type") != "application/json" ||
-			!strings.Contains(w.Body.String(), "1h, 6h, 24h, 7d, 30d") {
+			!strings.Contains(w.Body.String(), "3d, 7d, 30d") {
 			t.Errorf("idle=%s: %d %s", bad, w.Code, w.Body)
 		}
 	}
@@ -625,20 +625,20 @@ func TestPresetsShareOneRead(t *testing.T) {
 		t.Fatalf("refused presets read the inputs %d times", n)
 	}
 
-	for q, want := range map[string]time.Duration{"": 10 * 24 * time.Hour, "?idle=": 10 * 24 * time.Hour, "?idle=1h": time.Hour,
-		"?idle=24h": 24 * time.Hour, "?idle=7d": 7 * 24 * time.Hour, "?idle=30d": 10 * 24 * time.Hour} {
+	for q, want := range map[string]time.Duration{"": 10 * 24 * time.Hour, "?idle=": 10 * 24 * time.Hour, "?idle=3d": 3 * 24 * time.Hour,
+		"?idle=7d": 7 * 24 * time.Hour, "?idle=30d": 10 * 24 * time.Hour} {
 		if got := start("/api/v1/view" + q); got != want {
 			t.Errorf("%q: a window of %v, want %v", q, got, want)
 		}
 	}
 	if n := fetches.Load(); n != 1 {
-		t.Fatalf("%d reads for five presets", n)
+		t.Fatalf("%d reads for four presets", n)
 	}
 	c.add(4 * time.Minute)
-	start("/api/v1/view?idle=6h")
+	start("/api/v1/view?idle=3d")
 	c.add(time.Minute)
-	start("/api/v1/view?idle=6h")
-	start("/api/v1/view?idle=24h")
+	start("/api/v1/view?idle=3d")
+	start("/api/v1/view?idle=7d")
 	if n := fetches.Load(); n != 2 {
 		t.Fatalf("%d reads after one refresh, want 2", n)
 	}

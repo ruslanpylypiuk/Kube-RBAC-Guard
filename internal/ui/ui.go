@@ -190,9 +190,11 @@ const (
 )
 
 // idleList holds the thresholds GET /api/v1/view?idle= accepts. The list is
-// fixed, so the cache holds at most one view per preset.
+// fixed, so the cache holds at most one view per preset. A week is the page's
+// default: weekly jobs are the longest common regular cadence, so 3 days
+// flags them and a month delays every finding by a month.
 var (
-	idleList    = []Length{{"1h", 3600}, {"6h", 6 * 3600}, {"24h", 24 * 3600}, {"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}}
+	idleList    = []Length{{"3d", 3 * 24 * 3600}, {"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}}
 	idlePresets = lengths(idleList)
 )
 

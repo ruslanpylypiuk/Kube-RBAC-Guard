@@ -301,11 +301,11 @@ func TestWriteInvalidatesCachedViews(t *testing.T) {
 		return 0
 	}
 	view := func(target string) rbac.Verdict { t.Helper(); return deleted(get(h, target).Body.Bytes()) }
-	if view("/api/v1/view") != rbac.Unused || view("/api/v1/view?idle=24h") != rbac.Unused {
+	if view("/api/v1/view") != rbac.Unused || view("/api/v1/view?idle=3d") != rbac.Unused {
 		t.Fatal("excepted before any write")
 	}
 	send(h, "POST", "/api/v1/exceptions", deletePods)
-	if view("/api/v1/view") != rbac.Excepted || view("/api/v1/view?idle=24h") != rbac.Excepted {
+	if view("/api/v1/view") != rbac.Excepted || view("/api/v1/view?idle=3d") != rbac.Excepted {
 		t.Fatal("a write left a cached view")
 	}
 	if n := reads.Load(); n != 1 {
