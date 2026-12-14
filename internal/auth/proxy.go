@@ -45,11 +45,12 @@ func (p *Proxy) Handler(app http.Handler) http.Handler {
 			http.Error(w, "forbidden: not from a trusted proxy", http.StatusForbidden)
 			return
 		}
-		if strings.TrimSpace(r.Header.Get(p.header)) == "" {
+		user := strings.TrimSpace(r.Header.Get(p.header))
+		if user == "" {
 			http.Error(w, "unauthorized: the proxy sent no "+p.header, http.StatusUnauthorized)
 			return
 		}
-		app.ServeHTTP(w, r)
+		app.ServeHTTP(w, withUser(r, user))
 	})
 }
 

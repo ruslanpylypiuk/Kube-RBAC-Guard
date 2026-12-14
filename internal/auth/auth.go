@@ -4,10 +4,12 @@
 package auth
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"strings"
+	"unicode"
 )
 
 // Mode guards an application. Its handler serves the mode's own /auth/*
@@ -15,6 +17,34 @@ import (
 type Mode interface {
 	Name() string
 	Handler(app http.Handler) http.Handler
+}
+
+type userKey struct{}
+
+// maxUserLen bounds the name a mode passes on, so a long proxy header
+// cannot fill the store.
+const maxUserLen = 256
+
+// withUser passes the authenticated user's name on to the application.
+func withUser(r *http.Request, user string) *http.Request {
+	user = strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return -1
+		}
+		return c
+	}, strings.TrimSpace(user))
+	if r := []rune(user); len(r) > maxUserLen {
+		user = string(r[:maxUserLen])
+	}
+	return r.WithContext(context.WithValue(r.Context(), userKey{}, user))
+}
+
+// User is the name the request was authenticated as: "local" with none,
+// the htpasswd user with basic, the email (else the subject) with oidc,
+// and the header's value with proxy. Writes record it.
+func User(r *http.Request) (string, bool) {
+	u, ok := r.Context().Value(userKey{}).(string)
+	return u, ok && u != ""
 }
 
 // None admits every request that reaches a loopback listener under a loopback
@@ -48,7 +78,7 @@ func (None) Handler(app http.Handler) http.Handler {
 			http.Error(w, "forbidden: the Host header must be localhost or a loopback address", http.StatusForbidden)
 			return
 		}
-		app.ServeHTTP(w, r)
+		app.ServeHTTP(w, withUser(r, "local"))
 	})
 }
 

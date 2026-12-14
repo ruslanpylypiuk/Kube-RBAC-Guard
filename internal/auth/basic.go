@@ -101,7 +101,7 @@ func (b *Basic) Handler(app http.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		app.ServeHTTP(w, r)
+		app.ServeHTTP(w, withUser(r, user))
 	})
 }
 
