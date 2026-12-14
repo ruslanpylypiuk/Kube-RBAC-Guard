@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 	"time"
 
@@ -61,7 +63,14 @@ CREATE TABLE IF NOT EXISTS cursors (
 
 type SQLite struct{ db *sql.DB }
 
+// Open opens the database for writing, creating the file, its schema and any
+// missing columns. A new file gets mode 0660, and SQLite gives the -wal and
+// -shm files the database's mode, so a reader running as another member of
+// the file's group can take its read locks in -shm.
 func Open(path string) (*SQLite, error) {
+	if err := create(path); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
@@ -74,6 +83,38 @@ func Open(path string) (*SQLite, error) {
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
+	return &SQLite{db: db}, nil
+}
+
+func create(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o660)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// The umask cannot be relied on to leave group write.
+	return f.Chmod(0o660)
+}
+
+// OpenReadOnly opens an existing database for reading only. It never creates
+// the file, its schema or columns, and the connection refuses every write.
+// A missing file is an error wrapping fs.ErrNotExist.
+func OpenReadOnly(path string) (*SQLite, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(10000)&_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return &SQLite{db: db}, nil
 }
@@ -290,13 +331,19 @@ func (s *SQLite) Cursor(ctx context.Context, cluster, source string) (rbac.Curso
 	return c, nil
 }
 
-// Usage returns every stored usage row of the cluster, ordered by key, and its window.
+// Usage returns every stored usage row of the cluster, ordered by key, and its
+// window, read in one transaction so they never come from different flushes.
 func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error) {
-	w, _, err := readWindow(ctx, s.db, cluster)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, rbac.Window{Cluster: cluster}, err
+	}
+	defer tx.Rollback()
+	w, _, err := readWindow(ctx, tx, cluster)
 	if err != nil {
 		return nil, w, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT subject_kind, subject_namespace, subject_name, verb, api_group, resource,
+	rows, err := tx.QueryContext(ctx, `SELECT subject_kind, subject_namespace, subject_name, verb, api_group, resource,
 		subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups FROM usage WHERE cluster = ?
 		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
 	if err != nil {
