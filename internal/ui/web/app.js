@@ -1,8 +1,8 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
-import { $, esc, clamp, span, iconHtml, loadIcons } from './util.js';
+import { $, esc, clamp, span, f1, iconHtml, loadIcons } from './util.js';
 import { loadView } from './data.js';
 import { CLUSTER, buildModel, isEmpty, observedWindow } from './model.js';
-import { layout } from './layout.js';
+import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
 import { drawPanel, handleCopy } from './panel.js';
@@ -15,7 +15,8 @@ const search = $('#q'), results = $('#results'), idleSel = $('#idle');
 const IDLE = [['1h', 1], ['6h', 6], ['24h', 24], ['7d', 168], ['30d', 720]].map(([name, hours]) => ({ name, ms: hours * 3600e3 }));
 
 /* UI state, mirrored in the URL hash so every screen can be linked and screenshotted. */
-const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '' };
+// cam: the camera the user moved to, { k: zoom relative to fit, cx, cy: the map point at the window's centre }
+const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', cam: null };
 let raw = null;   // the view as the server sent it
 let rawIdle = ''; // the idle preset it was fetched with
 let M = null;     // model built from it, null while there is nothing to draw
@@ -32,6 +33,8 @@ function readHash() {
   st.ns = o.ns || null;
   st.query = o.q || '';
   st.idle = IDLE.some(p => p.name === o.idle) ? o.idle : '';
+  const k = +o.zoom, at = (o.at || '').split(',').map(Number);
+  st.cam = k > 0 && at.length === 2 && at.every(Number.isFinite) ? { k, cx: at[0], cy: at[1] } : null;
   document.documentElement.dataset.theme = st.theme;
 }
 function writeHash() {
@@ -40,6 +43,7 @@ function writeHash() {
   if (!st.hideSystem) parts.push('system=show');
   if (st.idle) parts.push('idle=' + st.idle);
   if (st.ns && L && L.crowded) parts.push('ns=' + enc(st.ns));
+  if (st.cam) parts.push(`zoom=${st.cam.k.toFixed(2)}`, `at=${Math.round(st.cam.cx)},${Math.round(st.cam.cy)}`);
   if (st.pin) parts.push('pin=' + enc(st.pin));
   if (st.theme !== 'dark') parts.push('theme=' + st.theme);
   history.replaceState(null, '', location.pathname + location.search + (parts.length ? '#' + parts.join('&') : ''));
@@ -99,7 +103,9 @@ function redraw() {
   $('#status').hidden = true;
   $('#foot').hidden = false;
   document.body.classList.remove('blank');
+  if (st.cam) restoreCamera(st.cam);
   drawMap(mapEl, L);
+  zoomReadout();
   $('#crumb').hidden = !L.single;
   focusKey = null; focusEl = null;
   applySearch();
@@ -132,6 +138,7 @@ function drawLegend(focused) {
 
 /* ---------- focus: hover peeks, click pins ---------- */
 let focusEl = null, focusKey = null;
+let chainAt = null, chainSide = '';   // where the focused node was when its chain was drawn, and the side the chain took
 function applyFocus() {
   const id = st.pin || st.hover;
   const p = id && L.pos.get(id);
@@ -143,23 +150,38 @@ function applyFocus() {
   if (focusEl) focusEl.classList.remove('is-focus');
   focusEl = p ? p.el : null;
   if (focusEl) focusEl.classList.add('is-focus');
-  const key = p ? `${id}|${pinned}|${L.W}x${L.H}|${L.s}` : '';
+  const key = p ? `${id}|${pinned}|${L.W}x${L.H}` : '';
   if (key !== focusKey) {
     focusKey = key;
-    clearMarks('shared');
-    clearMarks('under');
-    if (!pinned && L.shift) setCamera(mapEl, L, 0);
-    if (p) drawChain({ mapEl, chainEl }, p.n, L, pinned, { unusedLabel: M.unusedLabel }); else chainEl.innerHTML = '';
+    if (!pinned && (L.shift.x || L.shift.y)) { L.shift = { x: 0, y: 0 }; setCamera(mapEl, L); }
+    drawFocusChain(false);
     if (pinned) drawPanel(panel, p.n, M);
     drawLegend(!!p);
   }
   writeHash();
 }
+function drawFocusChain(quiet) {
+  const id = st.pin || st.hover, p = id && L.pos.get(id);
+  clearMarks('shared');
+  clearMarks('under');
+  chainEl.classList.add('snap');
+  chainEl.style.transform = '';
+  chainEl.getBoundingClientRect();
+  chainEl.classList.remove('snap');
+  chainAt = null;
+  if (!p) { chainEl.innerHTML = ''; return; }
+  chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
+    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held });
+  const sp = screenOf(L, p);
+  chainAt = { id, x: sp.x, y: sp.y };
+}
 function pin(id) {
+  held = false;
   // a node inside a collapsed namespace: open the namespace first
   if (id && !L.pos.has(id) && M.byId.has(id)) {
     st.ns = M.byId.get(id).ns;
     st.pin = id;
+    st.cam = null;
     redraw();
     return;
   }
@@ -167,18 +189,18 @@ function pin(id) {
   applyFocus();
 }
 function clearMarks(cls) { for (const el of mapEl.querySelectorAll('.' + cls)) el.classList.remove(cls); }
-function openNamespace(ns) { st.ns = ns; st.pin = st.hover = null; redraw(); }
+function openNamespace(ns) { st.ns = ns; st.pin = st.hover = null; st.cam = null; held = false; redraw(); }
 
 let hoverIn = 0, hoverOut = 0;
 mapEl.addEventListener('pointerover', e => {
   const node = e.target.closest('.node');
-  if (!node || st.pin) return;
+  if (!node || st.pin || dragging()) return;
   clearTimeout(hoverOut); clearTimeout(hoverIn);
   hoverIn = setTimeout(() => { st.hover = node.dataset.id; applyFocus(); }, st.hover ? 45 : 70);
 });
 mapEl.addEventListener('pointerout', e => {
   const node = e.target.closest('.node');
-  if (!node || node.contains(e.relatedTarget) || st.pin) return;
+  if (!node || node.contains(e.relatedTarget) || st.pin || dragging()) return;
   clearTimeout(hoverIn);
   hoverOut = setTimeout(() => { st.hover = null; applyFocus(); }, 120);
 });
@@ -188,7 +210,7 @@ mapEl.addEventListener('focusin', e => {
 });
 mapEl.addEventListener('focusout', () => { if (!st.pin && st.hover) { st.hover = null; applyFocus(); } });
 svg.addEventListener('click', e => {
-  if (!L) return;
+  if (!L || swallowClick) return;
   const node = e.target.closest('.node'), bubble = e.target.closest('.bubble');
   if (node) {
     const id = node.dataset.id;
@@ -196,6 +218,140 @@ svg.addEventListener('click', e => {
   } else if (bubble) openNamespace(bubble.dataset.ns);
   else if (!e.target.closest('.pill, .via-icon')) pin(null);
 });
+
+/* ---------- camera: drag to pan, wheel or pinch to zoom, buttons and keys for both ---------- */
+const SLOP = 4, STEP = 1.4, MARGIN = 96;
+let held = false;          // the user moved the camera since the last pin, so a pinned chain no longer slides the map
+let swallowClick = false;  // the click that ends a drag is not a click on what it ends over
+let moved = false, settleTimer = 0;
+const pointers = new Map();
+const dragging = () => svg.classList.contains('dragging');
+const zoomRange = () => [L.fit.s * .5, Math.max(3, L.fit.s * 1.5)];
+
+// keeps some of the map on screen, so it cannot be lost off an edge
+function clampPan() {
+  L.tx = clamp(L.tx, MARGIN - L.size.w * L.s, L.W - MARGIN);
+  L.ty = clamp(L.ty, MARGIN - L.size.h * L.s, L.H - MARGIN);
+}
+function restoreCamera({ k, cx, cy }) {
+  L.s = clamp(L.fit.s * k, ...zoomRange());
+  L.tx = L.W / 2 - cx * L.s;
+  L.ty = L.H / 2 - cy * L.s;
+  clampPan();
+}
+// the slide that made room for a pinned chain becomes part of the camera the user now moves
+function takeCamera() {
+  L.tx += L.shift.x;
+  L.ty += L.shift.y;
+  L.shift = { x: 0, y: 0 };
+  held = true;
+}
+function panBy(dx, dy) {
+  L.tx += dx;
+  L.ty += dy;
+  clampPan();
+}
+function zoomAt(x, y, factor) {
+  const s = clamp(L.s * factor, ...zoomRange()), f = s / L.s;
+  L.tx = x - (x - L.tx) * f;
+  L.ty = y - (y - L.ty) * f;
+  L.s = s;
+  clampPan();
+}
+/* Moves the map to the camera, animated for buttons and keys, at once for gestures. The chain is moved with
+   its node while the camera moves and drawn again, at the new scale, once it settles. */
+function moveCamera(animate) {
+  svg.classList.toggle('moving', !animate);
+  setCamera(mapEl, L);
+  if (chainAt) {
+    const sp = screenOf(L, L.pos.get(chainAt.id));
+    chainEl.style.transform = `translate(${f1(sp.x - chainAt.x)}px, ${f1(sp.y - chainAt.y)}px)`;
+  }
+  zoomReadout();
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(settle, animate ? 480 : 160);
+}
+function settle() {
+  clearTimeout(settleTimer);
+  svg.classList.remove('moving');
+  if (!L) return;
+  st.cam = held ? { k: L.s / L.fit.s, cx: (L.W / 2 - L.tx) / L.s, cy: (L.H / 2 - L.ty) / L.s } : null;
+  if (chainAt) drawFocusChain(true);
+  writeHash();
+}
+function zoomBy(factor) {
+  if (!L || !L.fit) return;
+  const right = document.body.classList.contains('pinned') ? panel.getBoundingClientRect().left : L.W;
+  takeCamera();
+  zoomAt(right / 2, L.H / 2, factor);
+  moveCamera(true);
+}
+function fitCamera() {
+  if (!L || !L.fit) return;
+  Object.assign(L, L.fit);
+  L.shift = { x: 0, y: 0 };
+  held = false;
+  moveCamera(true);
+}
+function zoomReadout() {
+  if (!L || !L.fit) return;
+  const [lo, hi] = zoomRange();
+  $('#zoomLevel').textContent = Math.round(L.s / L.fit.s * 100) + '%';
+  $('#zoomOut').disabled = L.s <= lo + 1e-6;
+  $('#zoomIn').disabled = L.s >= hi - 1e-6;
+}
+
+svg.addEventListener('pointerdown', e => {
+  if (!L || !L.fit || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+  if (pointers.size === 1) moved = false;
+});
+addEventListener('pointermove', e => {
+  const last = pointers.get(e.pointerId);
+  if (!last || !L || !L.fit) return;
+  const now = { x: e.clientX, y: e.clientY, x0: last.x0, y0: last.y0 };
+  if (pointers.size === 1) {
+    if (!moved && Math.hypot(now.x - last.x0, now.y - last.y0) < SLOP) return;
+    if (!moved) { moved = true; takeCamera(); svg.classList.add('dragging'); }
+    panBy(now.x - last.x, now.y - last.y);
+  } else {
+    // two fingers: pan with their midpoint, zoom with their spread
+    const other = [...pointers].find(([id]) => id !== e.pointerId)[1];
+    const before = Math.hypot(last.x - other.x, last.y - other.y), after = Math.hypot(now.x - other.x, now.y - other.y);
+    if (!moved) { moved = true; takeCamera(); svg.classList.add('dragging'); }
+    panBy((now.x - last.x) / 2, (now.y - last.y) / 2);
+    if (before > 0) zoomAt((now.x + other.x) / 2, (now.y + other.y) / 2, after / before);
+  }
+  pointers.set(e.pointerId, now);
+  moveCamera(false);
+});
+function lift(e) {
+  if (!pointers.delete(e.pointerId) || pointers.size || !moved) return;
+  svg.classList.remove('dragging');
+  swallowClick = true;
+  setTimeout(() => { swallowClick = false; });
+  settle();
+  // hover was held still while dragging; catch up with what the pointer is over now
+  if (!st.pin && e.pointerType === 'mouse') {
+    const hit = document.elementFromPoint(e.clientX, e.clientY), node = hit && hit.closest('#map .node');
+    const id = node ? node.dataset.id : null;
+    if (id !== st.hover) { st.hover = id; applyFocus(); }
+  }
+}
+addEventListener('pointerup', lift);
+addEventListener('pointercancel', lift);
+svg.addEventListener('wheel', e => {
+  if (!L || !L.fit) return;
+  e.preventDefault();
+  // the scale d3-zoom uses: a mouse notch is about 20%, a trackpad pinch (ctrlKey) is ten times as sensitive
+  const delta = -e.deltaY * (e.deltaMode === 1 ? .05 : e.deltaMode ? 1 : .002) * (e.ctrlKey ? 10 : 1);
+  takeCamera();
+  zoomAt(e.clientX, e.clientY, 2 ** delta);
+  moveCamera(false);
+}, { passive: false });
+$('#zoomIn').addEventListener('click', () => zoomBy(STEP));
+$('#zoomOut').addEventListener('click', () => zoomBy(1 / STEP));
+$('#zoomFit').addEventListener('click', fitCamera);
 
 /* Hovering a role in the chain lights up everyone else who holds it. */
 chainEl.addEventListener('pointerover', e => {
@@ -289,6 +445,10 @@ addEventListener('keydown', e => {
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
   else if (e.key === 'Escape' && L) { if (st.pin) pin(null); else if (L.single) openNamespace(null); }
   else if ((e.key === 'Enter' || e.key === ' ') && active && active.closest('#map')) { e.preventDefault(); active.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+  else if (active !== search && !e.metaKey && !e.ctrlKey && !e.altKey && ['+', '=', '-', '_', '0'].includes(e.key)) {
+    e.preventDefault();
+    if (e.key === '0') fitCamera(); else zoomBy(e.key === '+' || e.key === '=' ? STEP : 1 / STEP);
+  }
 });
 addEventListener('resize', () => { if (M) redraw(); });
 addEventListener('hashchange', () => {

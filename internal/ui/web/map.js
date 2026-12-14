@@ -51,15 +51,14 @@ function regionMarkup(b) {
     + b.items.map(it => nodeMarkup(it, b.x, b.y)).join('') + `</g>`;
 }
 
-export function setCamera(mapEl, L, shift) {
-  L.shift = shift;
-  mapEl.style.transform = `translate(${f1(L.tx + shift)}px, ${f1(L.ty)}px) scale(${L.s.toFixed(4)})`;
+export function setCamera(mapEl, L) {
+  mapEl.style.transform = `translate(${f1(L.tx + L.shift.x)}px, ${f1(L.ty + L.shift.y)}px) scale(${L.s.toFixed(4)})`;
 }
 
 export function drawMap(mapEl, L) {
   mapEl.classList.add('snap');
   mapEl.innerHTML = L.bubbles ? L.bubbles.map(bubbleMarkup).join('') : L.blocks.map(regionMarkup).join('');
-  setCamera(mapEl, L, 0);
+  setCamera(mapEl, L);
   mapEl.getBoundingClientRect(); // flush, so a fresh layout does not animate in from the old camera
   mapEl.classList.remove('snap');
   for (const el of mapEl.querySelectorAll('.node')) L.pos.get(el.dataset.id).el = el;

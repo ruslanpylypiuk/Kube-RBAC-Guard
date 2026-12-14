@@ -160,8 +160,11 @@ const curveV = (x1, y1, x2, y2) => { const m = (y1 + y2) / 2; return `M${f1(x1)}
 const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
 
 /* The chain unfolds to the right of the node, to the left when the right has no room, above or below as a last resort.
-   A pinned chain shares the screen with the panel, so the map slides left to keep it in view. */
-export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = 'never used' } = {}) {
+   A pinned chain shares the screen with the panel, so unless slide is off the map slides to keep node and chain in view.
+   quiet draws it without the entrance animation; prefer keeps it on the left when it was there and still fits.
+   Returns the side it took. */
+export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = 'never used', quiet = false, prefer = '', slide = true } = {}) {
+  chainEl.classList.toggle('quiet', quiet);
   const p = L.pos.get(node.id);
   const viewW = L.W - (pinned ? PANEL_W : 0), top = 70, bottom = L.H - 50;
   let sp = screenOf(L, p);
@@ -170,11 +173,14 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
   const plans = LIMITS.map(limits => plan(node, bottom - top, limits, unusedLabel));
   const roomiest = fits => plans.find(fits) || plans[plans.length - 1];
   let c;
-  if (pinned) {
-    const base = sp.x - L.shift, leftmost = Math.max(sp.r + 30, 66);
+  if (pinned && slide) {
+    const bx = sp.x - L.shift.x, by = sp.y - L.shift.y, leftmost = Math.max(sp.r + 30, 66);
     c = roomiest(c => leftmost + reach + c.w + EDGE <= viewW);
-    const want = Math.min(0, Math.max(viewW - reach - c.w - EDGE - base, leftmost - base));
-    if (want !== L.shift) { setCamera(mapEl, L, want); sp = screenOf(L, p); }
+    const shift = {
+      x: clamp(bx, leftmost, Math.max(leftmost, viewW - reach - c.w - EDGE)) - bx,
+      y: clamp(by, top + sp.r, Math.max(top + sp.r, bottom - sp.r - 24)) - by,
+    };
+    if (shift.x !== L.shift.x || shift.y !== L.shift.y) { L.shift = shift; setCamera(mapEl, L); sp = screenOf(L, p); }
   } else {
     c = plans.find(c => fitsRight(c) || fitsLeft(c)) || roomiest(c => c.w <= viewW - EDGE * 2);
   }
@@ -182,7 +188,8 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
   const labelH = (p.r + 18) * L.s + (workload ? 22 : 8);
   const besideY = () => clamp(sp.y - c.h / 2 - (c.roles.length ? HEAD / 2 : 0), top, Math.max(top, bottom - c.h));
   let x0, y0, saY, mode;
-  if (fitsRight(c)) { mode = 'right'; x0 = sp.x + reach; saY = sp.y; y0 = besideY(); }
+  if (prefer === 'left' && fitsLeft(c)) { mode = 'left'; x0 = sp.x - reach - c.w; saY = sp.y; y0 = besideY(); }
+  else if (fitsRight(c)) { mode = 'right'; x0 = sp.x + reach; saY = sp.y; y0 = besideY(); }
   else if (fitsLeft(c)) { mode = 'left'; x0 = sp.x - reach - c.w; saY = sp.y; y0 = besideY(); }
   else {
     const roomAbove = sp.y - sp.r - 34 - top, roomBelow = bottom - (sp.y + labelH + 48);
@@ -236,7 +243,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
     link(rtl ? line(saOut, saY, tx + tw(NO_ROLES, F_MORE) + 8, saY) : line(saOut, saY, tx - 8, saY));
     out += stage(`<text class="more" x="${f1(tx)}" y="${f1(saY + 4)}">${NO_ROLES}</text>`);
     chainEl.innerHTML = links + out;
-    return;
+    return mode;
   }
 
   // the card behind the permission rows, with the totals as its header
@@ -295,4 +302,5 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned, { unusedLabel = '
     const s = screenOf(L, q);
     if (s.x + s.r > left && s.x - s.r < right && s.y + s.r > y0 - 8 && s.y - s.r < y0 + c.h + 8) q.el.classList.add('under');
   }
+  return mode;
 }
