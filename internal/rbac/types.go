@@ -210,9 +210,12 @@ const (
 	Unused
 	Unobservable
 	Redundant
+	// Excepted is Unused kept on purpose by an active Exception: it is
+	// never proposed for removal, and narrowed rules keep it.
+	Excepted
 )
 
-var verdictNames = [...]string{"", "Used", "Unused", "Unobservable", "Redundant"}
+var verdictNames = [...]string{"", "Used", "Unused", "Unobservable", "Redundant", "Excepted"}
 
 func (v Verdict) String() string {
 	if int(v) < len(verdictNames) {
@@ -292,6 +295,8 @@ type Permission struct {
 	Verdict        Verdict `json:"verdict"`
 	Count          int64   `json:"count"`
 	Reason         string  `json:"reason,omitempty"`
+	// Exception is the ID of the exception that keeps an Excepted permission.
+	Exception string `json:"exception,omitempty"`
 }
 
 type Finding struct {
