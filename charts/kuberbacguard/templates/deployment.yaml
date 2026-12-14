@@ -19,10 +19,12 @@ spec:
     metadata:
       labels:
         {{- include "kuberbacguard.labels" . | nindent 8 }}
-      {{- with .Values.podAnnotations }}
       annotations:
+        # kubectl exec and logs default to the collector, as NOTES assume.
+        kubectl.kubernetes.io/default-container: collect
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "kuberbacguard.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}

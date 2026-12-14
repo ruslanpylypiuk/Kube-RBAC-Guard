@@ -7,6 +7,9 @@
 # file: the DaemonSet tails /var/log/kubernetes/audit.log on the server node.
 #   The collector pod is stopped mid-run, the scenario's get and watch happen
 #   while it is down, and the restarted pod must pick them up from its cursor.
+#   The UI container runs next to it (auth none): through a port-forward its
+#   view must read demo/excess as the report does, and its peak memory is
+#   printed.
 # webhook: the API server posts to the chart's NodePort on 127.0.0.1 over TLS,
 #   with the kubeconfig and certificates written by hack/k3s/webhook-certs.sh.
 #   The chart's NetworkPolicy is on, admitting only the nodes' addresses to
@@ -26,8 +29,11 @@ NS=kuberbacguard
 RELEASE=kbg
 NAME=$RELEASE-kuberbacguard
 WORK=$(mktemp -d)
+UI_PORT=${UI_PORT:-18090}
 # shellcheck source=lib/demo.sh
 source "$ROOT/hack/lib/demo.sh"
+# shellcheck source=lib/ui.sh
+source "$ROOT/hack/lib/ui.sh"
 
 h() { helm --kube-context "$CTX" "$@"; }
 
@@ -36,7 +42,7 @@ cleanup() {
 	if [[ $status -eq 0 ]]; then
 		rm -rf "$WORK"
 	else
-		k -n "$NS" logs -l app.kubernetes.io/instance=$RELEASE --tail=50 --prefix >"$WORK/collector-tail.log" 2>&1 || true
+		k -n "$NS" logs -l app.kubernetes.io/instance=$RELEASE --all-containers --tail=50 --prefix >"$WORK/collector-tail.log" 2>&1 || true
 		echo "e2e: FAIL, artifacts and the collector's last log lines kept in $WORK" >&2
 	fi
 }
@@ -101,13 +107,42 @@ assert_report() { # mode, pod
 	return "$failures"
 }
 
+# container_memory prints a container's current and peak memory from its
+# cgroup on the k3d server node.
+container_memory() { # pod, container
+	local id
+	id=$(k -n "$NS" get pod "$1" -o jsonpath="{.status.containerStatuses[?(@.name==\"$2\")].containerID}")
+	id=${id#*://}
+	docker exec "k3d-$CLUSTER-server-0" sh -c \
+		'd=$(find /sys/fs/cgroup -type d -name "*$1*" | head -1); echo "$(( $(cat "$d/memory.current") / 1048576 )) MiB now, $(( $(cat "$d/memory.peak") / 1048576 )) MiB peak"' \
+		_ "$id" 2>/dev/null || echo unavailable
+}
+
+# check_ui fetches the view from the UI container through a port-forward.
+check_ui() { # pod
+	local pf failures=0
+	step "fetching /api/v1/view from the UI container through a port-forward"
+	k -n "$NS" port-forward "pod/$1" "$UI_PORT:8080" >"$WORK/port-forward.log" 2>&1 &
+	pf=$!
+	for _ in $(seq 1 50); do
+		curl -s -o /dev/null "http://localhost:$UI_PORT/" && break
+		sleep 0.2
+	done
+	ui_check "http://localhost:$UI_PORT" "$WORK/file/report.json" none || failures=$?
+	kill "$pf" 2>/dev/null || true
+	wait "$pf" 2>/dev/null || true
+	echo "  ui container memory: $(container_memory "$1" ui); restarts: $(k -n "$NS" get pod "$1" \
+		-o jsonpath='{.status.containerStatuses[?(@.name=="ui")].restartCount}')"
+	return "$failures"
+}
+
 metric() { # name with labels; prints its value from the collector's /metrics
 	k get --raw "/api/v1/namespaces/$NS/services/http:$NAME-metrics:9090/proxy/metrics" |
 		awk -v m="$1" '$1 == m {print $2}'
 }
 
 run_file() {
-	install file --set file.start=end --set file.pollInterval=200ms
+	install file --set file.start=end --set file.pollInterval=200ms --set ui.enabled=true
 	local pod
 	pod=$(collector_pod)
 	wait_log "$pod" "reading audit.log from offset"
@@ -141,7 +176,10 @@ run_file() {
 	step "acting: exec"
 	demo_exec
 
-	assert_report file "$pod"
+	local failures=0
+	assert_report file "$pod" || failures=$?
+	check_ui "$pod" || failures=$((failures + $?))
+	return "$failures"
 }
 
 run_webhook() {
@@ -218,7 +256,7 @@ for mode in $MODES; do
 	else
 		results+=("$mode: FAIL ($failures)")
 		total=$((total + 1))
-		k -n "$NS" logs -l app.kubernetes.io/instance=$RELEASE --tail=50 >"$WORK/$mode-collector.log" 2>&1 || true
+		k -n "$NS" logs -l app.kubernetes.io/instance=$RELEASE --all-containers --tail=50 >"$WORK/$mode-collector.log" 2>&1 || true
 		uninstall
 	fi
 done
