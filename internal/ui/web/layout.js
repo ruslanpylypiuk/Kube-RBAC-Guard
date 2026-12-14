@@ -103,7 +103,7 @@ function bestShelf(blocks, gap, availW, availH, maxScale) {
    s, tx and ty are the camera, which starts at fit; shift slides the map aside for a pinned chain. */
 export function layout(nodes, { hideSystem, ns, W, H, top = 0 }) {
   const area = { x: SIDE, y: TOP + top, w: W - SIDE * 2, h: H - TOP - top - BOTTOM };
-  const visible = nodes.filter(n => !(hideSystem && n.system));
+  const visible = nodes.filter(n => !(hideSystem && n.quiet));
   const L = { W, H, top, s: 1, tx: 0, ty: 0, shift: { x: 0, y: 0 }, fit: null, size: null, crowded: false, single: null, ns: null, bubbles: null, blocks: [], pos: new Map(), visible };
   const regions = regionsOf(visible);
   if (!regions.length) return L;

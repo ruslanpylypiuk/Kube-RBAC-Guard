@@ -191,3 +191,89 @@ items:
 		t.Errorf("actions %+v, want a rule to narrow for a/a only", actions)
 	}
 }
+
+// candidatesView is a cluster with each kind of removal candidate:
+//
+//	kube-system/ctrl  Kubernetes' own binding and role, never used: nothing to remove
+//	kube-system/helm  its own binding to the managed cluster-admin, never used: delete the binding
+//	demo/app          uses get pods of its role app: narrow it to get
+//	demo/old          its binding old never used: delete it; also in shared, which app uses: leave it
+//	ci/runner         a workload in ci with no bindings
+func candidatesView(t *testing.T) View {
+	t.Helper()
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: system:controller:ctrl, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{apiGroups: [""], resources: [nodes], verbs: [get, list, watch]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: system:controller:ctrl, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:controller:ctrl}
+  subjects: [{kind: ServiceAccount, name: ctrl, namespace: kube-system}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: cluster-admin, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{apiGroups: [""], resources: [secrets], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: helm-admin}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+  subjects: [{kind: ServiceAccount, name: helm, namespace: kube-system}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: app, namespace: demo}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get, list, delete]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: app, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}
+  subjects: [{kind: ServiceAccount, name: app, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: old, namespace: demo}
+  rules: [{apiGroups: [""], resources: [configmaps], verbs: [get]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: old, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: old}
+  subjects: [{kind: ServiceAccount, name: old, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: events, namespace: demo}
+  rules: [{apiGroups: [""], resources: [events], verbs: [create]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: shared, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: events}
+  subjects: [{kind: ServiceAccount, name: app, namespace: demo}, {kind: ServiceAccount, name: old, namespace: demo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app"}
+	usage := []rbac.Usage{use(app, "get", "pods", "demo"), use(app, "create", "events", "demo")}
+	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 3, EventsCounted: 3}
+	return View{Report: report.Build(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0,
+		Workloads: []kube.Workload{
+			{Namespace: "demo", Kind: "Deployment", Name: "app", ServiceAccount: "app", Pods: []string{"app-1"}},
+			{Namespace: "ci", Kind: "Deployment", Name: "runner", ServiceAccount: "runner", Pods: []string{"runner-1"}},
+		}}
+}
+
+// "Hide system identities" hides only those with nothing to remove: a
+// system identity holding a removal candidate always shows.
+func TestModelHidesOnlyQuietSystemIdentities(t *testing.T) {
+	var got struct {
+		Quiet  int
+		Hidden []string
+	}
+	runModel(t, candidatesView(t), `const m = M.buildModel(view, '');
+out({ quiet: m.quiet, hidden: m.nodes.filter(n => n.quiet).map(n => n.id) });`, &got)
+	if got.Quiet != 1 || strings.Join(got.Hidden, ",") != "kube-system/ctrl" {
+		t.Errorf("hidden %d %v, want only kube-system/ctrl", got.Quiet, got.Hidden)
+	}
+}

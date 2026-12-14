@@ -89,10 +89,10 @@ function render() {
   M.readOnly = readOnly;
   drawIdle();
   drawNotice();
-  $('#sysLabel').textContent = `Hide system identities (${M.systemIdentities})`;
+  $('#sysLabel').textContent = `Hide system identities (${M.quiet})`;
   const wanted = M.byId.get(st.pin || st.hover);
   if (wanted) {
-    if (wanted.system) st.hideSystem = false;
+    if (wanted.quiet) st.hideSystem = false;
     st.ns = wanted.ns;
   }
   $('#sys').checked = st.hideSystem;
@@ -105,7 +105,7 @@ function redraw() {
   L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight, top });
   st.ns = L.ns;
   if (!L.visible.length) {
-    showStatus('filtered', 'Only system identities here', 'Every workload and identity in this report belongs to the control plane or to kube-system.',
+    showStatus('filtered', 'Nothing to remove here', 'Every workload and identity in this report belongs to the control plane or to kube-system, and none holds a permission to remove.',
       { label: 'Show system identities', run: () => { st.hideSystem = false; $('#sys').checked = false; redraw(); } });
     return;
   }

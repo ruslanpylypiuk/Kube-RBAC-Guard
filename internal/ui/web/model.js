@@ -88,6 +88,9 @@ export function buildModel(view, idle) {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
     node.stats = countPerms(node.subject);
     node.actions = countActions(node.subject);
+    // what "Hide system identities" hides: a system identity with nothing to remove, every never-used permission
+    // of it managed by Kubernetes or excepted, or none at all
+    node.quiet = node.system && !node.stats.unused;
     byId.set(node.id, node);
     nodes.push(node);
   };
@@ -131,7 +134,7 @@ export function buildModel(view, idle) {
   idle = report.window && report.window.observedFrom ? idle : '';
   const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000 }));
   return {
-    report, nodes, byId, shares, removable, systemIdentities: nodes.filter(n => n.system).length,
+    report, nodes, byId, shares, removable, quiet: nodes.filter(n => n.quiet).length,
     idlePresets: seconds(view.idlePresets), exceptionDurations: seconds(view.exceptionDurations),
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
     idle, unusedLabel: idle ? `not used in ${idle}` : 'never used', within: idle ? ` in the last ${idle}` : '',
