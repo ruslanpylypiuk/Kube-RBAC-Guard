@@ -261,7 +261,7 @@ addEventListener('hashchange', () => { readHash(); if (raw) render(); });
 /* ---------- loading ---------- */
 async function load() {
   const next = await loadView();
-  $('#signout').hidden = next.auth === 'none';
+  $('#signout').hidden = next.auth !== 'oidc';
   if (raw && next.view.generatedAt === raw.generatedAt) return;
   raw = next.view;
   const scroll = panel.scrollTop;
