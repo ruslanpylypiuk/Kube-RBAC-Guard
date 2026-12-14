@@ -59,6 +59,24 @@ CREATE TABLE IF NOT EXISTS cursors (
 	position BLOB,
 	pending  TEXT NOT NULL,
 	PRIMARY KEY (cluster, source)
+);
+CREATE TABLE IF NOT EXISTS exceptions (
+	id                TEXT   NOT NULL PRIMARY KEY,
+	cluster           TEXT   NOT NULL,
+	subject_kind      TEXT   NOT NULL,
+	subject_namespace TEXT   NOT NULL,
+	subject_name      TEXT   NOT NULL,
+	binding_kind      TEXT   NOT NULL,
+	binding_namespace TEXT   NOT NULL,
+	binding_name      TEXT   NOT NULL,
+	role_kind         TEXT   NOT NULL,
+	role_namespace    TEXT   NOT NULL,
+	role_name         TEXT   NOT NULL,
+	scope             TEXT   NOT NULL,
+	until_at          BIGINT,
+	reason            TEXT   NOT NULL,
+	created_by        TEXT   NOT NULL,
+	created_at        BIGINT NOT NULL
 );`
 
 type SQLite struct{ db *sql.DB }
