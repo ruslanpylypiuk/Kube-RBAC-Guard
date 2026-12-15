@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/collect"
@@ -22,20 +24,37 @@ import (
 // missed batches, so it records a gap; the margin errs toward reporting one.
 const webhookIdleGap = time.Minute
 
+// eksMinInterval keeps one collector to 2 FilterLogEvents requests a second,
+// well under the smallest per-account quota (5 in some regions), which other
+// readers of the account share.
+const eksMinInterval = 500 * time.Millisecond
+
 var (
-	fileFlags    = []string{"audit-log", "follow", "start", "poll-interval"}
+	fileFlags    = []string{"audit-log", "start"}
+	pollFlags    = []string{"follow", "poll-interval"}
 	webhookFlags = []string{"listen", "tls-cert-file", "tls-key-file", "insecure-http", "max-body-bytes", "max-concurrent-batches"}
+	eksFlags     = []string{"eks-cluster", "region", "log-group", "since", "settle", "late", "margin", "quiet-gap", "class-quiet-gap", "reset-cursor"}
 )
 
 func runCollect(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
 	db := fs.String("db", "kuberbacguard.db", "SQLite database file")
 	cluster := fs.String("cluster", "default", "cluster name recorded with every access")
-	mode := fs.String("mode", "file", "event source: file (tail --audit-log) or webhook (receive the API server audit webhook on --listen)")
+	mode := fs.String("mode", "file", "event source: file (tail --audit-log), webhook (receive the API server audit webhook on --listen) or eks (read an EKS cluster's audit log from CloudWatch Logs)")
 	auditLog := fs.String("audit-log", "", "file mode: path of the API server audit log (--audit-log-path)")
-	follow := fs.Bool("follow", true, "file mode: keep reading as the log grows; false stops at the end of the log")
+	follow := fs.Bool("follow", true, "file and eks mode: keep reading; false reads what is there and stops (eks: records that reach the log late are read by the next run)")
 	start := fs.String("start", "beginning", "file mode: where to start without a saved cursor: beginning or end")
-	poll := fs.Duration("poll-interval", time.Second, "file mode: how often the log is checked for new lines")
+	poll := fs.Duration("poll-interval", 0, "file mode: how often the log is checked for new lines (default 1s); eks mode: how often CloudWatch Logs is searched (default 30s)")
+	eksCluster := fs.String("eks-cluster", "", "eks mode: EKS cluster name; also the default --cluster")
+	region := fs.String("region", "", "eks mode: AWS region of the cluster (default: AWS_REGION or the profile's region)")
+	logGroup := fs.String("log-group", "", "eks mode: log group of the control-plane logs (default /aws/eks/<eks-cluster>/cluster)")
+	since := fs.Duration("since", 7*24*time.Hour, "eks mode: history read at the first start")
+	settle := fs.Duration("settle", 5*time.Minute, "eks mode: how far behind the log's clock the head pass reads; saved in the cursor")
+	late := fs.Duration("late", time.Hour, "eks mode: how far behind the late pass reads; a record that reaches the log more than --late minus --margin after its time is not read; saved in the cursor")
+	margin := fs.Duration("margin", 2*time.Minute, "eks mode: how long a record may take to become searchable after it reached the log; saved in the cursor")
+	quietGap := fs.Duration("quiet-gap", 10*time.Minute, "eks mode: a silence of the whole log at least this long is recorded as a gap; 0 turns it off")
+	classQuietGap := fs.Duration("class-quiet-gap", 6*time.Hour, "eks mode: a silence of get, list or watch requests this long while others arrive makes that verb's grants Unobservable; 0 turns it off")
+	resetCursor := fs.Bool("reset-cursor", false, "eks mode: replace the saved --settle, --late and --margin; both passes restart at the older position, so up to --late of records may be counted twice")
 	listen := fs.String("listen", ":8443", "webhook mode: address to receive audit batches on")
 	certFile := fs.String("tls-cert-file", "", "webhook mode: TLS certificate (PEM)")
 	keyFile := fs.String("tls-key-file", "", "webhook mode: TLS private key (PEM)")
@@ -77,7 +96,7 @@ func runCollect(ctx context.Context, args []string) error {
 	)
 	switch *mode {
 	case "file":
-		if err := misplaced(webhookFlags); err != nil {
+		if err := misplaced(slices.Concat(webhookFlags, eksFlags)); err != nil {
 			return err
 		}
 		if *auditLog == "" {
@@ -90,12 +109,12 @@ func runCollect(ctx context.Context, args []string) error {
 		if *start != "beginning" && *start != "end" {
 			return fmt.Errorf("collect: --start must be beginning or end")
 		}
-		f := &source.File{Path: path, Follow: *follow, StartAtEnd: *start == "end", PollInterval: *poll, Logf: log.Printf}
+		f := &source.File{Path: path, Follow: *follow, StartAtEnd: *start == "end", PollInterval: cmp.Or(*poll, time.Second), Logf: log.Printf}
 		cfg.SourceID = f.ID()
 		src, what = f, *auditLog
-		wire = func(c *collect.Collector) { f.Gap = c.RecordGap }
+		wire = func(c *collect.Collector) { f.Gap = func(msg string) { c.RecordGap(rbac.Gap{Msg: msg}) } }
 	case "webhook":
-		if err := misplaced(fileFlags); err != nil {
+		if err := misplaced(slices.Concat(fileFlags, pollFlags, eksFlags)); err != nil {
 			return err
 		}
 		tlsFiles := *certFile != "" || *keyFile != ""
@@ -117,8 +136,31 @@ func runCollect(ctx context.Context, args []string) error {
 			w.Batch = c.RecordBatch
 			w.Throttled = c.RecordThrottled
 		}
+	case "eks":
+		if err := misplaced(slices.Concat(fileFlags, webhookFlags)); err != nil {
+			return err
+		}
+		if *eksCluster == "" {
+			return fmt.Errorf("collect: --eks-cluster is required in eks mode")
+		}
+		if !set["cluster"] {
+			*cluster = *eksCluster
+			cfg.Cluster = *eksCluster
+		}
+		cw, err := source.NewEKS(ctx, *region, *eksCluster, *logGroup)
+		if err != nil {
+			return fmt.Errorf("collect: %w", err)
+		}
+		e := &source.Cloud{ID: cw.ID(), Search: cw, Since: *since, QuietGap: *quietGap, ClassQuietGap: *classQuietGap,
+			Lateness: source.Lateness{Settle: *settle, Late: *late, Margin: *margin}, Follow: *follow, Reset: *resetCursor,
+			Poll: cmp.Or(*poll, 30*time.Second), MinInterval: eksMinInterval, Requests: m.SourceRequest, Lag: m.SourceLag, Logf: log.Printf}
+		cfg.SourceID = e.ID
+		// No IdleGap: a cloud log keeps the records of the downtime, which
+		// the restart reads; only a silent log is a gap, found by QuietGap.
+		src, what = e, cw.LogGroup+" in "+cw.Region
+		wire = func(c *collect.Collector) { e.Gap, e.Advance = c.RecordGap, c.Advance }
 	default:
-		return fmt.Errorf("collect: --mode must be file or webhook")
+		return fmt.Errorf("collect: --mode must be file, webhook or eks")
 	}
 
 	st, err := store.Open(*db)
@@ -153,7 +195,7 @@ func runCollect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("window %s to %s: %d events seen, %d counted, %d denied, %d malformed",
-		w.Start.Format(time.RFC3339), w.End.Format(time.RFC3339), w.EventsSeen, w.EventsCounted, w.EventsDenied, w.EventsMalformed)
+	log.Printf("window %s to %s: %d events seen, %d counted, %d denied, %d malformed, %d truncated",
+		w.Start.Format(time.RFC3339), w.End.Format(time.RFC3339), w.EventsSeen, w.EventsCounted, w.EventsDenied, w.EventsMalformed, w.EventsTruncated)
 	return nil
 }

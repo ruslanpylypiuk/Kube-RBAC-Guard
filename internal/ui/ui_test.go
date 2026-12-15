@@ -658,12 +658,18 @@ func TestViewListsDataLoss(t *testing.T) {
 	if v := in.View(0); len(v.DataLoss) != 0 || len(v.Report.Confidence) != 3 {
 		t.Fatalf("a full window: data loss %q", v.DataLoss)
 	}
-	in.Window.Gaps = []string{"audit.log offset 10 to 20"}
+	// A gap older than the idle threshold no longer touches what is analysed.
+	in.Window.Start = t0.Add(-48 * time.Hour)
+	in.Window.Gaps = []rbac.Gap{
+		{From: t0.Add(-30 * time.Hour), To: t0.Add(-29 * time.Hour), Msg: "audit.log was replaced"},
+		{From: t0.Add(-30 * time.Minute), To: t0.Add(-20 * time.Minute), Msg: "audit.log offset 10 to 20"},
+	}
 	in.Window.WebhookBatches.Throttled = 4
 	in.Window.NamedResources = nil
 	v := in.View(time.Hour)
 	if len(v.DataLoss) != 3 || !strings.HasPrefix(v.DataLoss[0], "Object names were not recorded") ||
-		!strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") || !strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
+		!strings.Contains(v.DataLoss[1], "1 part(s) of the log") || !strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") ||
+		!strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
 		t.Fatalf("data loss %q", v.DataLoss)
 	}
 	if !slices.Equal(v.Report.Confidence[3:], v.DataLoss) {

@@ -53,9 +53,10 @@ func TestFlushMergesUsageWindowAndCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	w2 := rbac.Window{Cluster: "kind", Start: t0.Add(2 * time.Minute), End: t0.Add(3 * time.Minute), EventsSeen: 5, EventsCounted: 5,
-		EventsMalformed: 1, Sources: []string{"file:/a"}, Gaps: []string{"g"},
+		EventsMalformed: 1, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
 		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
-		WebhookBatches: rbac.WebhookBatches{Received: 3}}
+		WebhookBatches: rbac.WebhookBatches{Received: 3}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
+		Seen: map[string]rbac.Span{"verb:get": {First: t0.Add(2 * time.Minute), Last: t0.Add(3 * time.Minute)}}}
 	err = s.Flush(ctx, []rbac.Usage{usage("get", 3, t0.Add(2*time.Minute), "c")}, w2,
 		rbac.Cursor{Source: "file:/a", Position: []byte(`{"inode":1,"offset":20}`)})
 	if err != nil {
@@ -78,9 +79,10 @@ func TestFlushMergesUsageWindowAndCursor(t *testing.T) {
 		t.Errorf("empty groups should read back as nil, got %v", us[1].Groups)
 	}
 	want := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(3 * time.Minute), EventsSeen: 15, EventsCounted: 12, EventsDenied: 1,
-		EventsMalformed: 1, Sources: []string{"file:/a"}, Gaps: []string{"g"},
+		EventsMalformed: 1, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
 		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
-		WebhookBatches: rbac.WebhookBatches{Received: 5, Rejected: 1, Throttled: 4}}
+		WebhookBatches: rbac.WebhookBatches{Received: 5, Rejected: 1, Throttled: 4}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
+		Seen: map[string]rbac.Span{"verb:get": {First: t0.Add(2 * time.Minute), Last: t0.Add(3 * time.Minute)}}}
 	if !reflect.DeepEqual(w, want) {
 		t.Fatalf("window\n got %+v\nwant %+v", w, want)
 	}
@@ -138,7 +140,7 @@ func TestOpenMigratesPhase1Database(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE windows (cluster TEXT NOT NULL PRIMARY KEY, start_at BIGINT NOT NULL, end_at BIGINT NOT NULL,
 		events_seen BIGINT NOT NULL, events_counted BIGINT NOT NULL, events_denied BIGINT NOT NULL, events_malformed BIGINT NOT NULL,
 		sources TEXT NOT NULL, named_resources TEXT NOT NULL, gaps TEXT NOT NULL);
-		INSERT INTO windows VALUES ('kind', 0, 0, 7, 5, 1, 0, '[]', '[]', '[]');`); err != nil {
+		INSERT INTO windows VALUES ('kind', 0, 0, 7, 5, 1, 0, '[]', '[]', '["2026-01-02T03:04:05Z: audit.log is gone"]');`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -157,8 +159,31 @@ func TestOpenMigratesPhase1Database(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.EventsSeen != 8 || w.WebhookBatches != (rbac.WebhookBatches{Received: 1}) {
+	if w.EventsSeen != 8 || w.WebhookBatches != (rbac.WebhookBatches{Received: 1}) ||
+		!reflect.DeepEqual(w.Gaps, []rbac.Gap{{Msg: "2026-01-02T03:04:05Z: audit.log is gone"}}) || w.Seen != nil || !w.Settled.IsZero() {
 		t.Fatalf("window after migration = %+v", w)
+	}
+}
+
+// Pieces of one silence, reported as the source settles them or again after
+// a restart, are stored as one gap. Pieces of another class or message, and
+// gaps with an unknown end, stay apart.
+func TestMergeWindowJoinsGaps(t *testing.T) {
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	quiet := func(from, to int, class string) rbac.Gap {
+		return rbac.Gap{From: at(from), To: at(to), Class: class, Msg: "quiet"}
+	}
+	w := MergeWindow(rbac.Window{Gaps: []rbac.Gap{quiet(0, 10, ""), {Msg: "old"}}},
+		rbac.Window{Gaps: []rbac.Gap{quiet(10, 20, ""), quiet(5, 15, ""), quiet(10, 20, "verb:get"), quiet(30, 40, ""),
+			{From: at(20), Msg: "quiet"}}})
+	want := []rbac.Gap{{Msg: "old"}, quiet(0, 20, ""), quiet(10, 20, "verb:get"), {From: at(20), Msg: "quiet"}, quiet(30, 40, "")}
+	if !reflect.DeepEqual(w.Gaps, want) {
+		t.Fatalf("gaps\n got %+v\nwant %+v", w.Gaps, want)
+	}
+	seen := MergeWindow(rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(5), Last: at(6)}}},
+		rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(1), Last: at(2)}, "verb:list": {First: at(3), Last: at(4)}}}).Seen
+	if !reflect.DeepEqual(seen, map[string]rbac.Span{"verb:get": {First: at(1), Last: at(6)}, "verb:list": {First: at(3), Last: at(4)}}) {
+		t.Fatalf("seen = %+v", seen)
 	}
 }
 

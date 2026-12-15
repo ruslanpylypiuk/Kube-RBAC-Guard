@@ -190,6 +190,24 @@ func TestWebhookRunMetricsEqualWindow(t *testing.T) {
 	}
 }
 
+func TestSourceMetrics(t *testing.T) {
+	m := metrics.New()
+	for _, code := range []string{"ok", "ok", "ThrottlingException", "ok"} {
+		m.SourceRequest(code)
+	}
+	m.SourceLag(5*time.Minute + 3*time.Second)
+	s := scrapeMetrics(t, m.Handler(func() error { return nil }))
+	if got := s.value(t, "kuberbacguard_source_requests_total", "code", "ok"); got != 3 {
+		t.Errorf("ok requests %v", got)
+	}
+	if got := s.value(t, "kuberbacguard_source_requests_total", "code", "ThrottlingException"); got != 1 {
+		t.Errorf("throttled requests %v", got)
+	}
+	if got := s.value(t, "kuberbacguard_source_lag_seconds"); got != 303 {
+		t.Errorf("lag %v", got)
+	}
+}
+
 type brokenStore struct{ *store.SQLite }
 
 func (brokenStore) Flush(context.Context, []rbac.Usage, rbac.Window, rbac.Cursor) error {

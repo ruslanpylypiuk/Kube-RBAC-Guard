@@ -4,6 +4,7 @@
 package rbac
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -109,10 +110,67 @@ type Window struct {
 	// and since when. A resourceNames rule is observable only if all of its
 	// patterns were recorded for the whole window.
 	NamedResources []NamedResource `json:"namedResources,omitempty"`
-	// Gaps describe stretches of the log the collector could not read.
-	Gaps []string `json:"gaps,omitempty"`
+	// Gaps describe stretches of the log the collector could not read, or
+	// in which one class of request was not delivered.
+	Gaps []Gap `json:"gaps,omitempty"`
 	// WebhookBatches counts EventList deliveries to a webhook source.
 	WebhookBatches WebhookBatches `json:"webhookBatches,omitzero"`
+	// EventsTruncated counts log lines cut short by the log service that were
+	// still counted as allowed requests from their user, verb and object.
+	EventsTruncated int64 `json:"eventsTruncated,omitempty"`
+	// Seen holds, per class of request, the first and last event of that
+	// class, of any subject and decision.
+	Seen map[string]Span `json:"seen,omitempty"`
+	// Settled is set by a source that reads a log arriving out of order:
+	// every record dated before it has been read. Records dated after it
+	// that reached the log late are read later.
+	Settled time.Time `json:"settled,omitzero"`
+}
+
+// Gap is a stretch of event time in which the log, or one class of request
+// in it, was not read. A zero From or To means that end is not known.
+type Gap struct {
+	From time.Time `json:"from,omitzero"`
+	To   time.Time `json:"to,omitzero"`
+	// Class is empty for the whole log, otherwise one of Classes.
+	Class string `json:"class,omitempty"`
+	Msg   string `json:"msg"`
+}
+
+// UnmarshalJSON also reads the plain message an earlier version stored.
+func (g *Gap) UnmarshalJSON(b []byte) error {
+	var msg string
+	if json.Unmarshal(b, &msg) == nil {
+		*g = Gap{Msg: msg}
+		return nil
+	}
+	type plain Gap
+	return json.Unmarshal(b, (*plain)(g))
+}
+
+// Overlaps reports whether the gap touches [from, to]. An unknown end
+// reaches as far as it can.
+func (g Gap) Overlaps(from, to time.Time) bool {
+	return (g.From.IsZero() || !g.From.After(to)) && (g.To.IsZero() || g.To.After(from))
+}
+
+// Span is the first and last time something was seen.
+type Span struct {
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+// Classes are the kinds of request whose silence a window tracks: a
+// provider can leave one out of the audit log while the rest flows.
+var Classes = []string{"verb:get", "verb:list", "verb:watch"}
+
+// ClassOf returns the tracked class of a request verb, or "".
+func ClassOf(verb string) string {
+	switch verb {
+	case "get", "list", "watch":
+		return "verb:" + verb
+	}
+	return ""
 }
 
 // WebhookBatches counts webhook deliveries. Received batches were committed

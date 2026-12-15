@@ -3,12 +3,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -51,7 +53,10 @@ CREATE TABLE IF NOT EXISTS windows (
 	gaps             TEXT   NOT NULL,
 	webhook_batches_received BIGINT NOT NULL DEFAULT 0,
 	webhook_batches_rejected BIGINT NOT NULL DEFAULT 0,
-	webhook_batches_throttled BIGINT NOT NULL DEFAULT 0
+	webhook_batches_throttled BIGINT NOT NULL DEFAULT 0,
+	events_truncated BIGINT NOT NULL DEFAULT 0,
+	seen             TEXT   NOT NULL DEFAULT '{}',
+	settled_at       BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cursors (
 	cluster  TEXT NOT NULL,
@@ -160,9 +165,16 @@ func migrate(db *sql.DB) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, col := range []string{"webhook_batches_received", "webhook_batches_rejected", "webhook_batches_throttled"} {
-		if !have[col] {
-			if _, err := db.Exec(`ALTER TABLE windows ADD COLUMN ` + col + ` BIGINT NOT NULL DEFAULT 0`); err != nil {
+	for _, col := range []struct{ name, def string }{
+		{"webhook_batches_received", "BIGINT NOT NULL DEFAULT 0"},
+		{"webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0"},
+		{"webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0"},
+		{"events_truncated", "BIGINT NOT NULL DEFAULT 0"},
+		{"seen", "TEXT NOT NULL DEFAULT '{}'"},
+		{"settled_at", "BIGINT NOT NULL DEFAULT 0"},
+	} {
+		if !have[col.name] {
+			if _, err := db.Exec(`ALTER TABLE windows ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
 				return err
 			}
 		}
@@ -237,18 +249,22 @@ func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 	}
 	sources, _ := json.Marshal(nonNil(merged.Sources))
 	named, _ := json.Marshal(nonNilNamed(merged.NamedResources))
-	gaps, _ := json.Marshal(nonNil(merged.Gaps))
+	gaps, _ := json.Marshal(nonNilGaps(merged.Gaps))
+	seen, _ := json.Marshal(nonNilSeen(merged.Seen))
 	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
-		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
+		events_truncated, seen, settled_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (cluster) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
 		events_seen = excluded.events_seen, events_counted = excluded.events_counted, events_denied = excluded.events_denied,
 		events_malformed = excluded.events_malformed, sources = excluded.sources, named_resources = excluded.named_resources,
 		gaps = excluded.gaps, webhook_batches_received = excluded.webhook_batches_received,
-		webhook_batches_rejected = excluded.webhook_batches_rejected, webhook_batches_throttled = excluded.webhook_batches_throttled`,
+		webhook_batches_rejected = excluded.webhook_batches_rejected, webhook_batches_throttled = excluded.webhook_batches_throttled,
+		events_truncated = excluded.events_truncated, seen = excluded.seen, settled_at = excluded.settled_at`,
 		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
 		merged.EventsMalformed, string(sources), string(named), string(gaps),
-		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected, merged.WebhookBatches.Throttled); err != nil {
+		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected, merged.WebhookBatches.Throttled,
+		merged.EventsTruncated, string(seen), toNanos(merged.Settled)); err != nil {
 		return err
 	}
 
@@ -264,7 +280,9 @@ func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 // MergeWindow folds a flushed window delta into the stored window. Object-name
 // patterns follow the newest flush, each keeping the later of its two start
 // times, so a pattern the collector stopped recording is never reported as
-// recorded for the whole window.
+// recorded for the whole window. Gaps of one class and message that touch
+// are joined, so a source may report a long silence piece by piece, or
+// report the same piece again after a restart.
 func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out := stored
 	out.Start = earliest(stored.Start, delta.Start)
@@ -276,8 +294,20 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out.WebhookBatches.Received += delta.WebhookBatches.Received
 	out.WebhookBatches.Rejected += delta.WebhookBatches.Rejected
 	out.WebhookBatches.Throttled += delta.WebhookBatches.Throttled
+	out.EventsTruncated += delta.EventsTruncated
+	out.Settled = latest(stored.Settled, delta.Settled)
 	out.Sources = union(stored.Sources, delta.Sources)
-	out.Gaps = append(slices.Clone(stored.Gaps), delta.Gaps...)
+	out.Gaps = joinGaps(append(slices.Clone(stored.Gaps), delta.Gaps...))
+	out.Seen = maps.Clone(stored.Seen)
+	for class, s := range delta.Seen {
+		if old, ok := out.Seen[class]; ok {
+			s = rbac.Span{First: earliest(old.First, s.First), Last: latest(old.Last, s.Last)}
+		}
+		if out.Seen == nil {
+			out.Seen = map[string]rbac.Span{}
+		}
+		out.Seen[class] = s
+	}
 
 	since := map[[2]string]time.Time{}
 	for _, n := range stored.NamedResources {
@@ -293,29 +323,53 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	return out
 }
 
+// joinGaps orders gaps by start and joins those of one class and message
+// that overlap or touch. A gap with an unknown end is kept as it is.
+func joinGaps(gaps []rbac.Gap) []rbac.Gap {
+	if len(gaps) < 2 {
+		return gaps
+	}
+	slices.SortStableFunc(gaps, func(a, b rbac.Gap) int {
+		return cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), a.From.Compare(b.From))
+	})
+	out := gaps[:1]
+	for _, g := range gaps[1:] {
+		last := &out[len(out)-1]
+		if g.Class == last.Class && g.Msg == last.Msg && !last.From.IsZero() && !last.To.IsZero() && !g.From.IsZero() &&
+			!g.To.IsZero() && !g.From.After(last.To) {
+			last.To = latest(last.To, g.To)
+			continue
+		}
+		out = append(out, g)
+	}
+	slices.SortStableFunc(out, func(a, b rbac.Gap) int { return a.From.Compare(b.From) })
+	return out
+}
+
 type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
 	w := rbac.Window{Cluster: cluster}
-	var start, end int64
-	var sources, named, gaps string
+	var start, end, settled int64
+	var sources, named, gaps, seen string
 	err := q.QueryRowContext(ctx, `SELECT start_at, end_at, events_seen, events_counted, events_denied, events_malformed,
-		sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled FROM windows WHERE cluster = ?`, cluster).
+		sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
+		events_truncated, seen, settled_at FROM windows WHERE cluster = ?`, cluster).
 		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps,
-			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled)
+			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &seen, &settled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
 	if err != nil {
 		return w, false, err
 	}
-	w.Start, w.End = fromNanos(start), fromNanos(end)
+	w.Start, w.End, w.Settled = fromNanos(start), fromNanos(end), fromNanos(settled)
 	for _, f := range []struct {
 		src string
 		dst any
-	}{{sources, &w.Sources}, {named, &w.NamedResources}, {gaps, &w.Gaps}} {
+	}{{sources, &w.Sources}, {named, &w.NamedResources}, {gaps, &w.Gaps}, {seen, &w.Seen}} {
 		if err := json.Unmarshal([]byte(f.src), f.dst); err != nil {
 			return w, false, err
 		}
@@ -328,6 +382,9 @@ func readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bo
 	}
 	if len(w.Gaps) == 0 {
 		w.Gaps = nil
+	}
+	if len(w.Seen) == 0 {
+		w.Seen = nil
 	}
 	return w, true, nil
 }
@@ -436,6 +493,20 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+func nonNilGaps(s []rbac.Gap) []rbac.Gap {
+	if s == nil {
+		return []rbac.Gap{}
+	}
+	return s
+}
+
+func nonNilSeen(m map[string]rbac.Span) map[string]rbac.Span {
+	if m == nil {
+		return map[string]rbac.Span{}
+	}
+	return m
 }
 
 func nonNilNamed(s []rbac.NamedResource) []rbac.NamedResource {

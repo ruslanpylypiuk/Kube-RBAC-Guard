@@ -160,9 +160,30 @@ func DataLoss(w rbac.Window) []string {
 	if len(w.NamedResources) == 0 {
 		out = append(out, "Object names were not recorded, so every grant with resourceNames is Unobservable.")
 	}
-	if len(w.Gaps) > 0 {
+	var gaps, classes []string
+	for _, g := range w.Gaps {
+		if !g.Overlaps(w.Start, w.End) {
+			continue
+		}
+		if g.Class == "" {
+			gaps = append(gaps, gapText(g))
+		} else {
+			classes = append(classes, gapText(g))
+		}
+	}
+	if len(gaps) > 0 {
 		out = append(out, fmt.Sprintf("The collector could not read %d part(s) of the log; activity in those gaps is missing and may show as Unused: %s",
-			len(w.Gaps), strings.Join(w.Gaps, "; ")))
+			len(gaps), strings.Join(gaps, "; ")))
+	}
+	if len(classes) > 0 {
+		out = append(out, fmt.Sprintf("%d stretch(es) of the log lack one kind of request while others arrived; permissions of that kind read Unobservable: %s",
+			len(classes), strings.Join(classes, "; ")))
+	}
+	if n := w.EventsTruncated; n > 0 {
+		out = append(out, fmt.Sprintf("%d log line(s) were cut short by the log service and lost the authorizer's decision; each was counted as an allowed request of its user, verb and object.", n))
+	}
+	if !w.Settled.IsZero() && w.Settled.Before(w.End) {
+		out = append(out, fmt.Sprintf("Records dated after %s that reached the log late are not read yet; requests in them may show as Unused until they are.", stamp(w.Settled)))
 	}
 	if n := w.WebhookBatches.Rejected; n > 0 {
 		out = append(out, fmt.Sprintf("%d distinct webhook batch(es) were rejected as malformed or too large. The API server retries a rejected batch for about 80 seconds and then drops it, so their events are missing and may show as Unused.", n))
@@ -174,6 +195,20 @@ func DataLoss(w rbac.Window) []string {
 		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))
 	}
 	return out
+}
+
+func gapText(g rbac.Gap) string {
+	if g.From.IsZero() && g.To.IsZero() {
+		return g.Msg
+	}
+	span := fmt.Sprintf("%s to %s", stamp(g.From), stamp(g.To))
+	if g.To.IsZero() {
+		span = "from " + stamp(g.From)
+	}
+	if g.Class != "" {
+		span += " (" + strings.TrimPrefix(g.Class, "verb:") + ")"
+	}
+	return span + ": " + g.Msg
 }
 
 // short renders a duration as 7d, 24h or 1h30m.
