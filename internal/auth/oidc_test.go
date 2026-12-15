@@ -105,13 +105,13 @@ func (f *fakeIssuer) token(w http.ResponseWriter, r *http.Request) {
 		base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(`{"error":"invalid_grant"}`))
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
 		return
 	}
 	claims, _ := json.Marshal(g.claims)
 	idToken := oidctest.SignIDToken(f.key, "k1", oidc.ES256, string(claims))
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "expires_in": 300, "id_token": idToken})
+	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "expires_in": 300, "id_token": idToken})
 }
 
 type oidcFixture struct {

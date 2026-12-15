@@ -240,10 +240,7 @@ func WriteJSON(w io.Writer, r Report) error {
 // FormatRule renders a rule as "verbs on resources", for example
 // "get,list on pods, deployments.apps [names: a]".
 func FormatRule(rule rbacv1.PolicyRule) string {
-	var targets []string
-	for _, u := range rule.NonResourceURLs {
-		targets = append(targets, u)
-	}
+	targets := append([]string(nil), rule.NonResourceURLs...)
 	for _, g := range rule.APIGroups {
 		for _, res := range rule.Resources {
 			targets = append(targets, qualify(g, res))
@@ -332,11 +329,12 @@ func WriteMarkdown(w io.Writer, r Report) error {
 		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, excepted, r.ExcludedSubjects)
 
 	b.WriteString("## Removable bindings\n\n")
-	if len(r.RemovableBindings) == 0 && len(r.Exceptions) > 0 {
+	switch {
+	case len(r.RemovableBindings) == 0 && len(r.Exceptions) > 0:
 		b.WriteString("None: every binding was used, is unobservable or is excepted.\n\n")
-	} else if len(r.RemovableBindings) == 0 {
+	case len(r.RemovableBindings) == 0:
 		b.WriteString("None: every binding was used or is unobservable.\n\n")
-	} else {
+	default:
 		b.WriteString("Every grant below was unused in the window.\n\n| Binding | Role | Action |\n|---|---|---|\n")
 		for _, rm := range r.RemovableBindings {
 			var subjects []string

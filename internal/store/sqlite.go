@@ -15,7 +15,7 @@ import (
 	"slices"
 	"time"
 
-	_ "modernc.org/sqlite"
+	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
@@ -113,7 +113,7 @@ func Open(path string) (*SQLite, error) {
 }
 
 func create(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o660)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o660) //nolint:gosec // G304: the path is the operator-supplied --db flag
 	if errors.Is(err, fs.ErrExist) {
 		groupWritable(path)
 		return nil

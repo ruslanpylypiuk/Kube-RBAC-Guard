@@ -90,7 +90,7 @@ func (f *fakeCloudWatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		stream := fmt.Sprintf("%s%032x", eksAuditStreamPrefix, i%2)
 		out.Events = append(out.Events, event{rec.ID, rec.Arrived, stream, rec.Message, rec.Time})
 	}
-	json.NewEncoder(w).Encode(out)
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 func newCloudWatch(t *testing.T, f *fakeCloudWatch) *CloudWatch {

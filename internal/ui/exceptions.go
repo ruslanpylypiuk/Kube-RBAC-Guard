@@ -141,7 +141,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, http.StatusBadRequest, "duration must be one of "+names(durationList))
 		return
 	}
-	if err := req.Target.Validate(); err != nil {
+	if err := req.Validate(); err != nil {
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -171,7 +171,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 
 func (s *Server) deleteException(w http.ResponseWriter, r *http.Request, user string) {
 	id := r.PathValue("id")
-	if len(id) > 64 || strings.ContainsFunc(id, func(c rune) bool { return !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') }) {
+	if len(id) > 64 || strings.ContainsFunc(id, func(c rune) bool { return (c < 'A' || c > 'Z') && (c < '0' || c > '9') }) {
 		jsonError(w, http.StatusNotFound, "no such exception")
 		return
 	}
@@ -198,5 +198,5 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	w.Write(buf.Bytes())
+	_, _ = w.Write(buf.Bytes())
 }

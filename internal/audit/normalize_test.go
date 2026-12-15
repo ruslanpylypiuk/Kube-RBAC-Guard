@@ -201,7 +201,7 @@ func TestImpersonationSplit(t *testing.T) {
 	}
 
 	// Names are kept for impersonation targets when a resourceNames rule needs them.
-	keep := func(g, r, s string) bool { return r == "serviceaccounts" || r == "groups" || r == "userextras" }
+	keep := func(_, r, _ string) bool { return r == "serviceaccounts" || r == "groups" || r == "userextras" }
 	_, named := NewNormalizer("kind", keep, nil, 0).Normalize(imp)
 	if got := keyString(named[1].Key); got != "User:kubernetes-admin impersonate /serviceaccounts ns=kbg-probe name=probe" {
 		t.Errorf("named key = %s", got)

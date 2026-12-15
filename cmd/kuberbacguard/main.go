@@ -24,9 +24,14 @@ Run "kuberbacguard <command> -h" for the flags of a command.
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	log.SetPrefix("kuberbacguard: ")
+	os.Exit(run())
+}
+
+// run returns the exit code, so its deferred calls finish before os.Exit.
+func run() int {
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -41,13 +46,14 @@ func main() {
 		err = runServe(ctx, os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
-		return
+		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", os.Args[1], usage)
-		os.Exit(2)
+		return 2
 	}
 	if err != nil {
 		log.Print(err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }

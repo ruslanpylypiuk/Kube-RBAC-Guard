@@ -163,7 +163,9 @@ func TestViewGzip(t *testing.T) {
 	}
 	// The contract's field names.
 	var raw map[string]json.RawMessage
-	json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw)
+	if err := json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
 	if len(raw) != 5 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
 		string(raw["idlePresets"]) != `[{"name":"3d","seconds":259200},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
 		string(raw["exceptionDurations"]) != `[{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000},{"name":"never","seconds":0}]` {
@@ -325,7 +327,9 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 	eventsSeen := func() int64 {
 		w := get(h, "/api/v1/view")
 		var v View
-		json.Unmarshal(w.Body.Bytes(), &v)
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
 		return v.Report.Window.EventsSeen
 	}
 	if eventsSeen() != 0 {
@@ -610,7 +614,9 @@ func TestPresetsShareOneRead(t *testing.T) {
 			t.Fatalf("%s: %d %s", target, w.Code, w.Body)
 		}
 		var v View
-		json.Unmarshal(w.Body.Bytes(), &v)
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
 		return v.Report.Window.End.Sub(v.Report.Window.Start)
 	}
 

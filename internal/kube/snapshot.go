@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -87,7 +88,7 @@ func LoadSnapshot(ctx context.Context, cs kubernetes.Interface) (rbac.Snapshot, 
 // ReadSnapshotFile reads RBAC objects from YAML or JSON: single objects,
 // v1 Lists, or several YAML documents. Other kinds are ignored.
 func ReadSnapshotFile(path string) (rbac.Snapshot, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the path is an operator-supplied flag
 	if err != nil {
 		return rbac.Snapshot{}, err
 	}
@@ -99,7 +100,7 @@ func ParseSnapshot(data []byte) (rbac.Snapshot, error) {
 	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
 	for {
 		var raw json.RawMessage
-		if err := dec.Decode(&raw); err == io.EOF {
+		if err := dec.Decode(&raw); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
 			return s, err
