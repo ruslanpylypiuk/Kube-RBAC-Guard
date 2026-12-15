@@ -3,16 +3,69 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # Measured 79.0% on 2026-12-15; raise it as coverage grows.
+      COVER_FLOOR: "77.0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test -race -coverprofile=cover.out ./...
+      - name: coverage floor
+        run: |
+          total=$(go tool cover -func=cover.out | awk '/^total:/ { sub("%", "", $3); print $3 }')
+          echo "Coverage: ${total}% (floor ${COVER_FLOOR}%)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if ! awk -v t="$total" -v f="$COVER_FLOOR" 'BEGIN { exit !(t >= f) }'; then
+            echo "::error::coverage ${total}% is below the floor ${COVER_FLOOR}%"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: cover.out
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@v4
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: make lint-tidy lint-shell lint-actions lint-chart
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make vulncheck
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make fuzz FUZZTIME=30s
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: "**/testdata/fuzz/"
   chart:
     runs-on: ubuntu-latest
     steps:

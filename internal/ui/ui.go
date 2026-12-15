@@ -289,7 +289,9 @@ func staticFiles() (map[string]file, error) {
 		}
 		var buf bytes.Buffer
 		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-		zw.Write(plain)
+		if _, err := zw.Write(plain); err != nil {
+			return err
+		}
 		if err := zw.Close(); err != nil {
 			return err
 		}
@@ -329,10 +331,10 @@ func respond(w http.ResponseWriter, r *http.Request, b body) {
 	case gz:
 		h.Set("Content-Encoding", "gzip")
 		h.Set("Content-Length", strconv.Itoa(len(b.gz)))
-		w.Write(b.gz)
+		_, _ = w.Write(b.gz)
 	case b.plain != nil:
 		h.Set("Content-Length", strconv.Itoa(len(b.plain)))
-		w.Write(b.plain)
+		_, _ = w.Write(b.plain)
 	default:
 		zr, err := gzip.NewReader(bytes.NewReader(b.gz))
 		if err != nil {
@@ -340,7 +342,7 @@ func respond(w http.ResponseWriter, r *http.Request, b body) {
 			return
 		}
 		defer zr.Close()
-		io.Copy(w, zr)
+		_, _ = io.Copy(w, zr) //nolint:gosec // G110: the stream is the binary's own embedded asset, compressed at startup
 	}
 }
 
@@ -388,7 +390,7 @@ func (s *Server) serveView(w http.ResponseWriter, r *http.Request) {
 func jsonError(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func acceptsGzip(header string) bool {

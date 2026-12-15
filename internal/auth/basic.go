@@ -71,7 +71,7 @@ func NewBasic(htpasswd []byte) (*Basic, error) {
 		}
 		c, err := bcrypt.Cost([]byte(hash))
 		if err != nil {
-			return nil, fmt.Errorf("htpasswd line %d: user %q: %v", n, user, err)
+			return nil, fmt.Errorf("htpasswd line %d: user %q: %w", n, user, err)
 		}
 		cost = max(cost, c)
 		b.users[user] = []byte(hash)
@@ -145,7 +145,7 @@ func (b *Basic) check(r *http.Request, user, password string) bool {
 // credentialKey length-prefixes the user, so no two credentials share a key.
 func credentialKey(user, password string) [sha256.Size]byte {
 	h := sha256.New()
-	binary.Write(h, binary.BigEndian, uint64(len(user)))
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(user))))
 	h.Write([]byte(user))
 	h.Write([]byte(password))
 	var k [sha256.Size]byte

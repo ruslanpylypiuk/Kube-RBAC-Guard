@@ -173,14 +173,17 @@ sidecar=$(helm template kbg "$CHART" --set ui.enabled=true --set ui.auth.mode=pr
 check "UI extraContainers join the pod and the Service can target them" \
 	test "$(yqs 'select(.kind == "DaemonSet") | [.spec.template.spec.containers[].name] | join(",")' <<<"$sidecar")/$(yq 'select(.kind == "Service" and .metadata.name == "kbg-kuberbacguard-ui") | .spec.ports[0].targetPort' <<<"$sidecar")" = collect,ui,oauth2-proxy/proxy
 
-# NOTES print the scheme the webhook serves.
+# NOTES print the scheme the webhook serves. The inner bash expands $1.
 notes() { KUBECONFIG=/dev/null helm install kbg "$CHART" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }
 http_notes=$(notes --set mode=webhook --set webhook.insecureHTTP=true)
+# shellcheck disable=SC2016
 check "NOTES for insecureHTTP say http:// and no CA" \
 	bash -c 'grep -q "http://127.0.0.1:30443/" <<<"$1" && ! grep -qi "https://\|certificate" <<<"$1"' _ "$http_notes"
+# shellcheck disable=SC2016
 check "NOTES for TLS say https:// and the CA" \
 	bash -c 'grep -q "https://127.0.0.1:30443/" <<<"$1" && grep -q "certificate-authority-data" <<<"$1"' _ \
 	"$(notes --set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls)"
+# shellcheck disable=SC2016
 check "NOTES for eks name the log group and the IAM action" \
 	bash -c 'grep -q "log group /aws/eks/demo/cluster in us-west-2" <<<"$1" && grep -q "logs:FilterLogEvents" <<<"$1"' _ \
 	"$(notes --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2)"

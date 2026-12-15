@@ -27,7 +27,7 @@ func NewProxy(header string, cidrs []string) (*Proxy, error) {
 		}
 		prefix, err := netip.ParsePrefix(c)
 		if err != nil {
-			return nil, fmt.Errorf("--proxy-trusted-cidrs: %v", err)
+			return nil, fmt.Errorf("--proxy-trusted-cidrs: %w", err)
 		}
 		p.trusted = append(p.trusted, prefix.Masked())
 	}

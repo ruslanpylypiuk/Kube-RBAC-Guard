@@ -65,7 +65,7 @@ func newCountingBasic(t *testing.T, htpasswd string) *countingBasic {
 		t.Fatal(err)
 	}
 	c := &countingBasic{Basic: b, now: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)}
-	real := b.compare
+	compare := b.compare
 	b.now = func() time.Time { return c.now }
 	b.compare = func(hash, pw []byte) error {
 		c.calls.Add(1)
@@ -76,7 +76,7 @@ func newCountingBasic(t *testing.T, htpasswd string) *countingBasic {
 			<-c.gate
 		}
 		defer c.running.Add(-1)
-		return real(hash, pw)
+		return compare(hash, pw)
 	}
 	return c
 }
