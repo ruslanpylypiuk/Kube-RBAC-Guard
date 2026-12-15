@@ -280,6 +280,9 @@ func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 	if err := json.Unmarshal(from.Position, &pos); err != nil {
 		return nil, fmt.Errorf("decode file cursor: %w", err)
 	}
+	if pos.Offset < 0 {
+		return nil, fmt.Errorf("decode file cursor: negative offset %d", pos.Offset)
+	}
 	cands, err := f.candidates()
 	if err != nil {
 		return nil, err
