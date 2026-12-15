@@ -763,10 +763,10 @@ Claude Opus 5.5 and Gemini 4 Neon, medium effort, on the draft.
 
 ### Verification
 
-- [ ] Catalogue table test: every row cluster-wide, in `kube-system`, in one namespace and named, and through `*` as verb, resource and group and `*/sub`. Near misses have none: `pods/log`, `pods/*`, `secrets` in another group.
-- [ ] Analysis: idle and barely used `cluster-admin`; `*` on `secrets` used only for `create`; a rule two subjects share; aggregated and managed roles; Redundant, Excepted, hidden and broad subjects; a silent class.
-- [ ] e2e: the demo's unused `get secrets` heads "Remove first" with the action `EditRole`.
-- [ ] UI: the list, the markers and a keyboard-only pass in headless Chrome.
+- [x] Catalogue table test: every row cluster-wide, in `kube-system`, in one namespace and named, and through `*` as verb, resource and group and `*/sub`. Near misses have none: `pods/log`, `pods/*`, `secrets` in another group.
+- [x] Analysis: idle and barely used `cluster-admin`; `*` on `secrets` used only for `create`; a rule two subjects share; aggregated and managed roles; Redundant, Excepted, hidden and broad subjects; a silent class.
+- [x] e2e: the demo's unused `get secrets` heads "Remove first" with the action `EditRole`.
+- [x] UI: the list, the markers and a keyboard-only pass in headless Chrome.
 
 ## Later phases
 

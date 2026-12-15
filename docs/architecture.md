@@ -29,7 +29,7 @@ The tool is read-only toward the cluster. It needs only `list` on `roles`, `clus
 
 ## Module map
 
-Every package depends only on `rbac`, the domain core, except that `collect` and `source` use the pure `audit` package (`source` only for `audit.RequestID`), and `ui` assembles the view from `store`, `kube`, `analyze` and `report` behind an `auth` mode. Otherwise only `cmd/kuberbacguard` wires packages together.
+Every package depends only on `rbac`, the domain core, except that `collect` and `source` use the pure `audit` package (`source` only for `audit.RequestID`), `analyze` looks permissions up in the pure `risk` catalogue, and `ui` assembles the view from `store`, `kube`, `analyze` and `report` behind an `auth` mode. Otherwise only `cmd/kuberbacguard` wires packages together.
 
 ```mermaid
 flowchart TB
@@ -43,6 +43,7 @@ flowchart TB
   store[internal/store<br/>SQLite, one-tx Flush] --> rbac
   kube[internal/kube<br/>snapshot loader] --> rbac
   analyze[internal/analyze<br/>grants x usage to Findings<br/>tables.go: data tables] --> rbac
+  analyze --> risk[internal/risk<br/>catalogue of dangerous<br/>permissions] --> rbac
   report[internal/report<br/>JSON, Markdown] --> analyze
   collect --> rbac
   audit --> rbac[internal/rbac<br/>types, vendored RuleAllows,<br/>grant expansion, aggregation]
@@ -52,7 +53,8 @@ flowchart TB
 |---|---|---|
 | `rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Cursor`, `Grant`, `Finding`, `Verdict`), the vendored API server matcher, grant expansion, aggregated ClusterRole tracing | yes |
 | `audit` | Audit event to `AccessKey`s: stage dedupe, allow-only, impersonation split, implied checks, query stripping, subject parsing | yes |
-| `analyze` | `Analyze(Snapshot, []Usage, Window, Options) Result`, plus the data tables: unobservable verbs and resources, implied checks, subject exclusions | yes |
+| `analyze` | `Analyze(Snapshot, []Usage, Window, Options) Result`, plus the data tables: unobservable verbs and resources, implied checks, subject exclusions; the lists of dangerous permissions and the safe action for each (`risks.go`) | yes |
+| `risk` | The catalogue of dangerous permissions, and which of its entries a permission reaches or a request exercised | yes |
 | `report` | Rendering a `Result` | yes |
 | `collect` | The in-memory aggregate between flushes, the flush schedule, and the commit a push source waits on | shell |
 | `source` | Reading a log, or receiving webhook batches, and producing `(event, cursor)` | shell |
@@ -107,7 +109,7 @@ type Store interface {
 | GKE (later) | Cloud Logging `entries.list` and a `LogEntry` to Event mapper | receive time and insert ID |
 | Multi-cluster (phase 5) | `store.Postgres`, same schema | unchanged |
 | Central service (phase 5) | `store.Remote`: `Flush` over HTTP to a server that wraps `store.Postgres` | unchanged |
-| Dangerous permissions (phase 4) | a risk table in `analyze/tables.go` and a `Risk` field on `Finding` | n/a |
+| Another dangerous permission | an entry in `risk/catalogue.go`, and its row in the table of `docs/plan.md` | n/a |
 
 ## Topology: two shapes considered
 

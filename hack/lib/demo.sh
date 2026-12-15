@@ -7,7 +7,8 @@
 # that ServiceAccount the scenario runs get pods, get pod, a brief watch, exec,
 # and a server-side apply of a new ConfigMap. The pass predicate: get,list,watch
 # pods, get,create pods/exec and create,patch configmaps Used, create,delete
-# pods and get secrets Unused, and a suggestion to narrow pods to get,list,watch.
+# pods and get secrets Unused, a suggestion to narrow pods to get,list,watch, and
+# get secrets first among the subject's dangerous permissions to remove.
 
 POD_IMAGE=${POD_IMAGE:-busybox:1.37}
 
@@ -120,6 +121,10 @@ demo_check() {
 	expect "secrets rule verdict" "$(rule secrets) | .verdict]" '["Unused"]'
 	expect "pods rule suggestion" "$(rule pods) | .suggestion | {action, rules}]" \
 		'[{"action":"NarrowRule","rules":[{"verbs":["get","list","watch"],"apiGroups":[""],"resources":["pods"]}]}]'
+	expect "first danger to remove" '[.risks.remove[]
+		| select(.subject == {"kind": "ServiceAccount", "name": "excess", "namespace": "demo"})][0]
+		| [.level, .ids[0], .action, (.permissions[] | .verb + " " + .resource), (.targets[] | .role.name + " " + (.ruleIndex | tostring))]' \
+		'["High","read-secrets","EditRole","get secrets","excess 1"]'
 	return "$failures"
 }
 
