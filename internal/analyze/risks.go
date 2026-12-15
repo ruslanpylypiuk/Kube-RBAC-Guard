@@ -130,10 +130,17 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 			continue
 		}
 		out.Excepted += excepted
-		for _, r := range []*row{remove, narrow} {
-			if len(r.risks) > 0 {
-				r.Action, r.Targets = safeAction(states, gi, r.tuples, shared[gi], kept, bootstrap)
+		if len(remove.risks) > 0 {
+			remove.Action, remove.Targets = safeAction(states, gi, remove.tuples, shared[gi], kept, bootstrap)
+		}
+		if len(narrow.risks) > 0 {
+			// Replacing a wildcard rewrites the rule, so its other
+			// permissions count too.
+			whole := make([]int, len(st.permissions))
+			for ti := range whole {
+				whole[ti] = ti
 			}
+			narrow.Action, narrow.Targets = safeAction(states, gi, whole, shared[gi], kept, bootstrap)
 		}
 		out.Remove = remove.appendTo(out.Remove)
 		out.Narrow = narrow.appendTo(out.Narrow)

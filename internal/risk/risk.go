@@ -90,9 +90,15 @@ func (r row) allowedBy(rule *rbacv1.PolicyRule) []Request {
 	var out []Request
 	for _, resource := range r.resources {
 		base, sub, _ := strings.Cut(resource, "/")
-		if sub == rbacv1.ResourceAll && strings.HasPrefix(rule.Resources[0], base+"/") {
-			resource = rule.Resources[0]
-			_, sub, _ = strings.Cut(resource, "/")
+		if sub == rbacv1.ResourceAll {
+			// The rule's own subresource is the one to ask for. A rule on
+			// "<resource>/*" names no subresource: to RBAC that is no wildcard.
+			if _, named, ok := strings.Cut(rule.Resources[0], "/"); ok {
+				if named == rbacv1.ResourceAll {
+					continue
+				}
+				resource, sub = base+"/"+named, named
+			}
 		}
 		for _, verb := range r.verbs {
 			if rbac.RuleAllows(rbac.Request{Verb: verb, APIGroup: r.apiGroup, Resource: base, Subresource: sub, ResourceRequest: true}, rule) {

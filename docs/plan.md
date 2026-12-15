@@ -675,7 +675,7 @@ Decided per permission over every grant that shares the rule, through aggregatio
 | Action | When |
 |---|---|
 | `RemoveSubject`: take the subject out of the binding, or delete the binding when it is the only subject | every permission the binding gives the subject reads `Unused`, and Kubernetes does not manage the binding, which it would restore |
-| `EditRole`: edit the role, or the child roles an aggregated role copies from | no other grant of that rule uses, excepts or cannot vouch for the permission, and Kubernetes does not manage the target |
+| `EditRole`: edit the role, or the child roles an aggregated role copies from | no other grant of that rule uses, excepts or cannot vouch for the permission, and Kubernetes does not manage the target. Under "Narrow first" that goes for every permission of the rule, because replacing a wildcard rewrites all of it |
 | `SeparateRole`: give this subject its own role without it | otherwise |
 
 ### Data shape
@@ -694,7 +694,7 @@ Report      gains risks {
 }
 ```
 
-Levels: a ClusterRoleBinding uses `Cluster`, a RoleBinding in `kube-system` `KubeSystem`, any other RoleBinding `Namespace`. With `resourceNames` the level drops by one, except for entries marked `KeepNamed`, where the name is the danger (`bind` on `cluster-admin`, `aws-auth`). Matching ignores the names: a request built without a name matches no named rule.
+Levels: a ClusterRoleBinding uses `Cluster`, a RoleBinding in `kube-system` `KubeSystem`, any other RoleBinding `Namespace`. With `resourceNames` the level drops by one, except for entries marked `KeepNamed`, where the name is the danger (`bind` on `cluster-admin`, `aws-auth`), and `full-control`, which includes them. Matching ignores the names: a request built without a name matches no named rule.
 
 ### Catalogue
 
@@ -760,6 +760,16 @@ Claude Opus 5.5 and Gemini 4 Neon, medium effort, on the draft.
 | Gemini: constrained impersonation, `nodes/proxy` verbs, proxies. Opus: `patch secrets`, `nodes`, `namespaces` per namespace | Added |
 | Gemini: conversion webhooks of CRDs, overwriting Secrets | Not added: reach is narrow or indirect |
 | Opus: cut `write-bindings`, `create-token-secrets`, the verdict property test, summary counts | Cut. Mutating admission policies stay: they change pods as webhooks do |
+
+Gemini 4 Neon, medium effort, on the built code. Each finding came with a failing test.
+
+| Finding | Answer |
+|---|---|
+| "Narrow first" said to edit a shared role while another subject used a different resource of the same rule | Fixed: every permission of the rule counts |
+| Opening a broad group from "Dangerous" failed when the map had only system identities | Fixed: the map is drawn first |
+| `*` on `*.*` with `resourceNames` ranked below the named `bind` it includes | Fixed: it keeps its level |
+| `*/scopes` was missed as impersonation, and `userextras/*`, no wildcard to RBAC, was listed | Fixed: matched as the API server does |
+| The chain merged a High and a Critical resource of one entry under the first one's level | Fixed: a row holds one level |
 
 ### Verification
 

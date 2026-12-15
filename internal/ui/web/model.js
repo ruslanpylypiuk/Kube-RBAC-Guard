@@ -134,6 +134,38 @@ export function permissionsText(permissions, max = 3) {
   return (all.length > max ? [...all.slice(0, max), `+${all.length - max} more`] : all).join('; ');
 }
 
+/* One row per set of resources that share an API group and the same verdict and danger for every verb. A verb granted by
+   several rules reads used if any used it, else never used if any left it unexcepted. Each verb keeps refs, [rule, permission]
+   indexes into the binding of its never-used permissions, which are what excepting it covers. */
+export function groupRows(binding) {
+  const managed = managedBinding(binding);
+  const resources = new Map();
+  (binding.rules || []).forEach((rule, ri) => (rule.permissions || []).forEach((p, pi) => {
+    const name = p.nonResourceURL || p.resource, group = p.nonResourceURL ? 'url' : (p.apiGroup || '');
+    const key = group + '|' + name;
+    if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
+    const verbs = resources.get(key).verbs, seen = verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
+    const danger = dangerOf(p, managed);
+    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger });
+    else {
+      seen.count += p.count || 0;
+      seen.refs = seen.refs.concat(refs);
+      if (p.verdict === 'Used' || (p.verdict === 'Unused' && seen.verdict === 'Excepted')) seen.verdict = p.verdict;
+      // a rule that names its objects is less dangerous than one that does not
+      if (danger && (!seen.danger || danger.level === 'Critical')) seen.danger = danger;
+    }
+  }));
+  const rows = new Map();
+  for (const res of resources.values()) {
+    const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
+    const signature = res.group + '|' + verbs.map(v => v.verb + ':' + v.verdict + (v.danger ? ':' + v.danger.level + ':' + v.danger.id : '')).join(',');
+    const row = rows.get(signature);
+    if (!row) rows.set(signature, { group: res.group, names: [res.name], managed, verbs: verbs.map(v => ({ ...v })) });
+    else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); }); }
+  }
+  return [...rows.values()];
+}
+
 /* What search finds a node by: its own names (name, namespace, ServiceAccount), then the roles, bindings and resources
    its identity holds. */
 function searchIndex(n) {

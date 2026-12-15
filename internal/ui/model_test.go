@@ -493,3 +493,16 @@ out({
 		t.Errorf("permissions %q, want %q", got.Text, want)
 	}
 }
+
+// Resources share a row of the chain only at the same level of a danger: the
+// marker says the level of the row's first resource.
+func TestModelGroupsRowsByDangerLevel(t *testing.T) {
+	var got []string
+	runModel(t, struct{}{}, `const p = (resource, level) => ({ verb: 'create', apiGroup: 'admissionregistration.k8s.io', resource, verdict: 'Unused', risk: { level, id: 'admission' } });
+const binding = { binding: { kind: 'ClusterRoleBinding', name: 'b' }, role: { kind: 'ClusterRole', name: 'r' },
+  rules: [{ permissions: [p('validatingwebhookconfigurations', 'High'), p('mutatingwebhookconfigurations', 'Critical'), p('mutatingadmissionpolicies', 'Critical')] }] };
+out(M.groupRows(binding).map(r => r.verbs[0].danger.level + ' ' + r.names.join(' ')));`, &got)
+	if want := []string{"High validatingwebhookconfigurations", "Critical mutatingwebhookconfigurations mutatingadmissionpolicies"}; !slices.Equal(got, want) {
+		t.Errorf("rows %q, want %q", got, want)
+	}
+}
