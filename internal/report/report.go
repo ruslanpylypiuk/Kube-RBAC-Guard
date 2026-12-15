@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,8 @@ type Report struct {
 	Window      rbac.Window `json:"window"`
 	Confidence  []string    `json:"confidence"`
 	Summary     Summary     `json:"summary"`
+	// Risks lists the dangerous permissions, to look at first.
+	Risks rbac.Risks `json:"risks"`
 	// RemovableBindings come first: they are the cheapest removals.
 	RemovableBindings []analyze.Removal `json:"removableBindings"`
 	Subjects          []SubjectReport   `json:"subjects"`
@@ -92,6 +95,15 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		RemovableBindings: res.Removals,
 		ExcludedSubjects:  res.Excluded,
 		Exceptions:        res.Exceptions,
+		Risks:             res.Risks,
+	}
+	for _, list := range []*[]rbac.RiskRow{&r.Risks.Remove, &r.Risks.Narrow, &r.Risks.Review} {
+		if *list == nil {
+			*list = []rbac.RiskRow{}
+		}
+	}
+	if r.Risks.Catalogue == nil {
+		r.Risks.Catalogue = map[string]string{}
 	}
 	if n := len(r.Exceptions); n > 0 {
 		r.Confidence = append(r.Confidence, fmt.Sprintf("%d exception(s) keep never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.", n))
@@ -311,6 +323,81 @@ func ExceptedText(e rbac.Exception) string {
 	return s
 }
 
+// formatAction says the safe thing to do about a risk row. The permissions of
+// a wildcard row are partly in use, so there only the dangers go.
+func formatAction(r rbac.RiskRow, wildcard bool) string {
+	var targets []string
+	for _, t := range r.Targets {
+		targets = append(targets, t.String())
+	}
+	where := strings.Join(targets, "; ")
+	switch {
+	case r.Action == rbac.RemoveSubject:
+		return "Take the subject out of " + r.Binding.String() + ", or delete the binding if it has no other subject."
+	case r.Action == rbac.EditRole && wildcard:
+		return "Replace the wildcard in " + where + " with what the subject uses, leaving these dangers out. No other subject needs them there."
+	case r.Action == rbac.EditRole:
+		return "Drop these permissions from " + where + ". No other subject needs them there."
+	case r.Action == rbac.SeparateRole && wildcard:
+		return "Give the subject its own role with what it uses, leaving these dangers out. " + r.Role.String() + " stays as it is: others need it, or an edit would not last."
+	case r.Action == rbac.SeparateRole:
+		return "Give the subject its own role without these permissions. " + r.Role.String() + " stays as it is: others need it, or an edit would not last."
+	}
+	return ""
+}
+
+func writeRisks(b *strings.Builder, r Report) {
+	window := fmt.Sprintf("from %s to %s (%s)", stamp(r.Window.Start), stamp(r.Window.End), short(r.Window.End.Sub(r.Window.Start)))
+	b.WriteString("## Dangerous permissions\n\n")
+	for i, l := range []struct {
+		title, intro, last string
+		rows               []rbac.RiskRow
+	}{
+		{"Remove first", "Never used " + window + ".", "Safe action", r.Risks.Remove},
+		{"Narrow first", "Wildcards that reach dangers never used through them " + window + ".", "Safe action", r.Risks.Narrow},
+		{"Review by hand", "Whether these were used " + window + " is unknown, or everyone holds them.", "Why", r.Risks.Review},
+	} {
+		fmt.Fprintf(b, "### %s\n\n", l.title)
+		if len(l.rows) == 0 {
+			b.WriteString("None.\n\n")
+			continue
+		}
+		fmt.Fprintf(b, "%s\n\n| Level | Subject | Grant | Permissions | Danger | %s |\n|---|---|---|---|---|---|\n", l.intro, l.last)
+		for _, row := range l.rows {
+			subject := row.Subject.String()
+			if row.Everyone {
+				subject += " (everyone)"
+			}
+			var permissions []string
+			for _, p := range row.Permissions {
+				permissions = append(permissions, formatPermission(p))
+			}
+			last := row.Why
+			if row.Action != 0 {
+				last = formatAction(row, i == 1)
+			}
+			fmt.Fprintf(b, "| %s | %s | %s | `%s` | %s | %s |\n", row.Level, cell(subject),
+				cell(fmt.Sprintf("%s → %s rule %d", row.Binding, row.Role, row.RuleIndex)), cell(strings.Join(permissions, ", ")),
+				strings.Join(row.IDs, ", "), cell(last))
+		}
+		b.WriteString("\n")
+	}
+	named := map[string]bool{}
+	for _, row := range slices.Concat(r.Risks.Remove, r.Risks.Narrow, r.Risks.Review) {
+		for _, id := range row.IDs {
+			named[id] = true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(named)) {
+		fmt.Fprintf(b, "- **%s**: %s\n", id, r.Risks.Catalogue[id])
+	}
+	if len(named) > 0 {
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(b, "Left out: %d of control-plane subjects hidden by default, %d that Kubernetes manages, %d that an exception keeps. ", r.Risks.Hidden, r.Risks.Managed, r.Risks.Excepted)
+	b.WriteString("These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.\n\n")
+}
+
 func cell(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "|", `\|`), "\n", " ") }
 
 func WriteMarkdown(w io.Writer, r Report) error {
@@ -330,6 +417,8 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	}
 	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant%s. %d control-plane subjects hidden.\n\n",
 		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, excepted, r.ExcludedSubjects)
+
+	writeRisks(&b, r)
 
 	b.WriteString("## Removable bindings\n\n")
 	if len(r.RemovableBindings) == 0 && len(r.Exceptions) > 0 {
