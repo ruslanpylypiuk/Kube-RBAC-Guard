@@ -314,6 +314,29 @@ func excluded(s rbac.Subject, observedGroups []string) bool {
 	return false
 }
 
+// everyone says whom a subject stands for when that is everyone, or everyone
+// of a kind, and is empty for any other subject.
+func everyone(s rbac.Subject) string {
+	if s == (rbac.Subject{Kind: rbac.KindUser, Name: "system:anonymous"}) {
+		return "anyone who reaches the API server, without signing in"
+	}
+	if s.Kind != rbac.KindGroup {
+		return ""
+	}
+	switch s.Name {
+	case "system:unauthenticated":
+		return "anyone who reaches the API server, without signing in"
+	case "system:authenticated":
+		return "every signed-in identity and every ServiceAccount"
+	case "system:serviceaccounts":
+		return "every ServiceAccount"
+	}
+	if ns, ok := strings.CutPrefix(s.Name, "system:serviceaccounts:"); ok {
+		return "every ServiceAccount in " + ns
+	}
+	return ""
+}
+
 func contains(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {

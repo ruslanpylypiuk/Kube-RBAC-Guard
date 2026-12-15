@@ -36,6 +36,9 @@ type Result struct {
 	Managed map[rbac.ObjectRef]bool
 	// Exceptions are Options.Exceptions, whether or not they covered anything.
 	Exceptions []rbac.Exception
+	// Risks lists the dangerous permissions. They follow from the verdicts
+	// and change none.
+	Risks rbac.Risks
 }
 
 type Removal struct {
@@ -75,35 +78,48 @@ type grantState struct {
 	uses   []tupleUse
 	// excepted holds, per tuple, the exception that keeps it, or nil.
 	excepted []*rbac.Exception
-	matched  []int // usage indices
-	count    int64
-	verdict  rbac.Verdict
-	reason   string
+	// dangers holds, per tuple, the catalogue entries it reaches.
+	dangers []danger
+	// permissions are the tuples as reported.
+	permissions []rbac.Permission
+	matched     []int // usage indices
+	count       int64
+	verdict     rbac.Verdict
+	reason      string
 }
 
-func expand(rule rbacv1.PolicyRule, nameReason string) []tuple {
+func expand(rule rbacv1.PolicyRule) []tuple {
 	var out []tuple
-	withName := func(rs []string) []string {
-		if nameReason != "" {
-			return append(rs, nameReason)
-		}
-		return rs
-	}
 	if len(rule.NonResourceURLs) > 0 {
 		for _, v := range rule.Verbs {
 			for _, u := range rule.NonResourceURLs {
-				out = append(out, tuple{verb: v, url: u, reasons: withName(nil)})
+				out = append(out, tuple{verb: v, url: u})
 			}
 		}
 	}
 	for _, v := range rule.Verbs {
 		for _, g := range rule.APIGroups {
 			for _, r := range rule.Resources {
-				out = append(out, tuple{verb: v, apiGroup: g, resource: r, reasons: withName(tupleReasons(v, g, r))})
+				out = append(out, tuple{verb: v, apiGroup: g, resource: r})
 			}
 		}
 	}
 	return out
+}
+
+// blindSpots explains why t, a tuple of g's rule or one request it allows,
+// can be exercised through g without the log showing it. names is the rule's
+// nameReason.
+func blindSpots(g rbac.Grant, t tuple, names string, platforms []string, silent []silence) []string {
+	var out []string
+	if t.url == "" {
+		out = tupleReasons(t.verb, t.apiGroup, t.resource)
+	}
+	if names != "" {
+		out = append(out, names)
+	}
+	out = append(out, platformReasons(g, t, platforms)...)
+	return append(out, silenceReasons(t, silent)...)
 }
 
 // nameReason explains why a resourceNames rule is unobservable: its object
@@ -185,11 +201,11 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
-		st := &grantState{grant: g, tuples: expand(g.Rule, nameReason(g.Rule, w))}
+		st := &grantState{grant: g, tuples: expand(g.Rule)}
+		names := nameReason(g.Rule, w)
+		blind := func(t tuple) []string { return blindSpots(g, t, names, srcPlatforms, silent) }
 		for ti := range st.tuples {
-			t := &st.tuples[ti]
-			t.reasons = append(t.reasons, platformReasons(g, *t, srcPlatforms)...)
-			t.reasons = append(t.reasons, silenceReasons(*t, silent)...)
+			st.tuples[ti].reasons = blind(st.tuples[ti])
 		}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
@@ -224,11 +240,14 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		// a subject's exceptions are stored under its key with no binding or role
 		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
 		st.verdict, st.reason = classify(st)
+		st.dangers = dangers(st, blind)
+		st.permissions = permissions(st)
 		states[gi] = st
 	}
 
 	coveredBy := markRedundant(states, applying)
-	suggestions, notes := suggest(states, aggregated, bootstrap)
+	locations := locate(states, aggregated)
+	suggestions, notes := suggest(states, locations, bootstrap)
 
 	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions}
 	for gi, st := range states {
@@ -241,7 +260,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			Verdict:       st.verdict,
 			MatchedCount:  st.count,
 			ObservedVerbs: observedVerbs(usage, st.matched),
-			Permissions:   permissions(st),
+			Permissions:   st.permissions,
 			Reason:        st.reason,
 			CoveredBy:     coveredBy[gi],
 			Note:          notes[gi].text,
@@ -252,6 +271,8 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		res.Findings = append(res.Findings, f)
 	}
 	res.Removals, res.Excluded = removals(states, groupsOf, bootstrap, opts)
+	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
+	res.Risks.Catalogue = describe(res)
 	return res
 }
 
@@ -367,11 +388,19 @@ type ruleNote struct {
 	staysInRole bool
 }
 
-// suggest computes role edits per rule location. Grants whose rules are the
-// same physical rule (directly, or through aggregation) share one location,
-// and an edit is derived from the usage of every grant at that location, so
-// it cannot break another binding of the same role.
-func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]ruleNote) {
+// location is one physical rule: every grant that reaches it, directly or
+// through aggregation, and so shares the same tuples.
+type location struct {
+	grants []int
+	// targets are the rules an edit must change. They are empty when the
+	// rule of an aggregated role matches no child role.
+	targets []rbac.RuleRef
+	// parents names the aggregated roles that copy the rule.
+	parents []string
+}
+
+// locate groups the grants by the physical rule they reach.
+func locate(states []*grantState, aggregated map[string]bool) []location {
 	parent := map[rbac.RuleRef]rbac.RuleRef{}
 	var find func(r rbac.RuleRef) rbac.RuleRef
 	find = func(r rbac.RuleRef) rbac.RuleRef {
@@ -405,23 +434,39 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 		return r.Role.Kind == rbac.KindClusterRole && aggregated[r.Role.Name]
 	}
 
+	out := make([]location, 0, len(members))
+	for _, gis := range members {
+		l := location{grants: gis}
+		for _, gi := range gis {
+			g := states[gi].grant
+			for _, r := range append([]rbac.RuleRef{g.RuleRef()}, g.AggregatedFrom...) {
+				if isAggregated(r) {
+					if !slices.Contains(l.parents, r.Role.Name) {
+						l.parents = append(l.parents, r.Role.Name)
+					}
+				} else if !slices.Contains(l.targets, r) {
+					l.targets = append(l.targets, r)
+				}
+			}
+		}
+		slices.SortFunc(l.targets, rbac.CompareRuleRefs)
+		slices.Sort(l.parents)
+		out = append(out, l)
+	}
+	return out
+}
+
+// suggest computes role edits per rule location. An edit is derived from the
+// usage of every grant at the location, so it cannot break another binding of
+// the same role.
+func suggest(states []*grantState, locations []location, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]ruleNote) {
 	suggestions := map[int]*rbac.Suggestion{}
 	notes := map[int]ruleNote{}
-	for _, gis := range members {
-		var targets []rbac.RuleRef
-		var parents []string
+	for _, l := range locations {
+		gis, targets, parents := l.grants, l.targets, l.parents
 		allUnused, anyOtherUse, anyExcepted := true, false, false
 		for _, gi := range gis {
 			st := states[gi]
-			for _, r := range append([]rbac.RuleRef{st.grant.RuleRef()}, st.grant.AggregatedFrom...) {
-				if isAggregated(r) {
-					if !slices.Contains(parents, r.Role.Name) {
-						parents = append(parents, r.Role.Name)
-					}
-				} else if !slices.Contains(targets, r) {
-					targets = append(targets, r)
-				}
-			}
 			if st.verdict != rbac.Unused {
 				allUnused = false
 			}
@@ -432,8 +477,6 @@ func suggest(states []*grantState, aggregated map[string]bool, bootstrap map[rba
 				anyExcepted = true
 			}
 		}
-		slices.SortFunc(targets, rbac.CompareRuleRefs)
-		slices.Sort(parents)
 
 		var note string
 		if len(parents) > 0 {
@@ -587,6 +630,9 @@ func permissions(st *grantState) []rbac.Permission {
 	out := make([]rbac.Permission, len(st.tuples))
 	for ti, t := range st.tuples {
 		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url, Count: st.uses[ti].count}
+		if d := st.dangers[ti]; len(d.reached) > 0 {
+			p.Risk = d.reached[0]
+		}
 		switch {
 		case p.Count > 0:
 			p.Verdict = rbac.Used

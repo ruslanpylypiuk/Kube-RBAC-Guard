@@ -24,6 +24,16 @@
     <ul id="results" role="listbox" hidden></ul>
   </div>
   <div class="tools">
+    <div class="risks">
+      <button id="riskBtn" class="btn counted" type="button" title="Dangerous permissions to remove or narrow first" aria-expanded="false" aria-controls="riskList">
+        <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><path class="mark danger" d="M0,-3.8L4.2,3.2H-4.2Z"/></svg>
+        <span class="count-label">Dangerous</span><b id="riskN">0</b>
+      </button>
+      <div id="riskList" class="popover wide" hidden>
+        <p class="popover-head">Dangerous permissions, worst first</p>
+        <div id="riskParts"></div>
+      </div>
+    </div>
     <div class="cands">
       <button id="candsBtn" class="btn" type="button" aria-expanded="false" aria-controls="candList">
         <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><circle class="mark unused" r="3.6"/></svg>
@@ -35,9 +45,9 @@
       </div>
     </div>
     <div class="excs">
-      <button id="excBtn" class="btn" type="button" aria-expanded="false" aria-controls="excList">
+      <button id="excBtn" class="btn counted" type="button" title="Never-used permissions kept on purpose" aria-expanded="false" aria-controls="excList">
         <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><g class="mark excepted"><circle r="3.6"/><path d="M0,-2.2V0L1.6,1.1"/></g></svg>
-        <span class="exc-label">Exceptions</span><b id="excN">0</b>
+        <span class="count-label">Exceptions</span><b id="excN">0</b>
       </button>
       <div id="excList" class="popover wide" hidden>
         <p class="popover-head">Exceptions in force, newest first</p>

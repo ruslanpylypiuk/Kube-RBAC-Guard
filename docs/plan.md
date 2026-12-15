@@ -641,13 +641,139 @@ Two reviews of the draft (Claude Opus 5.5, Gemini 4 Neon). The user scoped phase
 - CloudWatch Logs: [FilterLogEvents](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_FilterLogEvents.html), [FilteredLogEvent](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_FilteredLogEvent.html), [GetLogEvents](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_GetLogEvents.html), [quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), [throttling](https://aws.amazon.com/premiumsupport/knowledge-center/cloudwatch-logs-throttling/), [actions, resources and condition keys](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html)
 - Falco's [k8saudit-eks](https://github.com/falcosecurity/plugins/blob/main/plugins/k8saudit-eks/README.md) plugin reads the same log
 
+## Phase 4: dangerous permissions
+
+Goal: of all the permissions nobody uses, show first the ones that would hurt most if the subject were compromised, and say what to do about each without breaking anyone else.
+
+### Principles
+
+- **Risk never changes a verdict.** It is computed after the verdicts, from them.
+- **Doubt still never becomes a removal.** Only a permission that reads `Unused` can be listed for removal.
+- **Levels, not scores.** `Critical`, `High`, `Medium` or none. A number such as 73 claims a precision the catalogue does not have. Each risky permission names its catalogue entry and one sentence on what an attacker gains.
+- **The catalogue covers escalation and credential access**: become another identity, read credentials, run code, reach the host. Deleting things is out of scope, and so are custom resources that run code (such as an Argo CD `Application`). The report says both.
+
+### Three lists
+
+A permission is one tuple of a rule, and may hold `*`. A catalogue entry is *reached* by a permission that allows any of the entry's requests, and *exercised* when a request the subject made through that permission is one of them.
+
+| List | A permission is here when | The row says |
+|---|---|---|
+| `remove` "Remove first" | it reaches an entry and reads `Unused` | the safe action, below |
+| `narrow` "Narrow first" | it holds `*`, reads `Used` or `Unobservable`, and reaches an entry it never exercised, whose requests the log would have shown | which dangers were never used, the safe action, and what the log cannot show of the wildcard, to rule out first |
+| `review` "Review by hand" | it reaches an entry some of whose requests the log cannot show (`bind`, `escalate`, `nodes/proxy`, a silent class), so use is unknown; or a broad group holds it, whatever the verdict | why the log cannot tell. Never an action |
+
+Whether the log would have shown an entry is asked of each of the entry's requests that the permission allows, never of the wildcard itself. One that would not show sends the entry to "Review by hand": `*` on `pods/exec` while `get` is silent may have been used through `get`. A wildcard can so be in two lists, with different entries, and a broad group's unused permission is both under "Remove first", with its action, and under "Review by hand".
+
+So an idle `cluster-admin`, which reads `Unobservable` because `*` includes `bind`, is under "Narrow first", and so is one that made a single `get pods`. A permission reaching `full-control` is reported as that entry alone, not as all of them, and is under "Narrow first" while any entry inside it was never exercised and would have shown. Lists work per permission, so an unused `get secrets` inside a Used or Redundant rule is listed.
+
+One row per grant and list: the permissions it covers, the highest level, the entry IDs. Rows sort by level, then subject, then the catalogue's order, so an unused `get secrets` comes before an unused `create pods` of the same subject.
+
+### The safe action
+
+Decided per permission over every grant that shares the rule, through aggregation too, never from the subject's own grant alone. A row has one action, safe for all its permissions:
+
+| Action | When |
+|---|---|
+| `RemoveSubject`: take the subject out of the binding, or delete the binding when it is the only subject | every permission the binding gives the subject reads `Unused`, and Kubernetes does not manage the binding, which it would restore |
+| `EditRole`: edit the role, or the child roles an aggregated role copies from | no other grant of that rule uses, excepts or cannot vouch for the permission, and Kubernetes does not manage the target |
+| `SeparateRole`: give this subject its own role without it | otherwise |
+
+### Data shape
+
+`internal/rbac` gains the closed enum `RiskLevel` and the plain types. New package `internal/risk` holds the catalogue and its matching and imports only `internal/rbac`. `internal/analyze` builds the rows, since only it knows the requests seen per permission and who shares a rule. `report` and the UI print them.
+
+```
+entry  {ID, Why, KeepNamed bool, Rows []row}
+row    {Verbs[], APIGroup, Resources[], Cluster, KubeSystem, Namespace Level}
+
+Permission  gains risk {level, id}              omitted when none
+Report      gains risks {
+  remove[], narrow[], review[]   {subject, binding, role, ruleIndex, level, ids[], permissions[], action?, targets[]?, everyone?, why?}
+  hidden, managed, excepted      counts of rows left out, by reason
+  catalogue {id: why}            only the IDs used, in the lists and on permissions
+}
+```
+
+Levels: a ClusterRoleBinding uses `Cluster`, a RoleBinding in `kube-system` `KubeSystem`, any other RoleBinding `Namespace`. With `resourceNames` the level drops by one, except for entries marked `KeepNamed`, where the name is the danger (`bind` on `cluster-admin`, `aws-auth`). Matching ignores the names: a request built without a name matches no named rule.
+
+### Catalogue
+
+Levels are cluster-wide / `kube-system` / one other namespace; `-` is none. The order of the table breaks ties between entries of one level.
+
+| ID | Permission | Levels | What it gives |
+|---|---|---|---|
+| `full-control` | `*` on `*.*` | C / C / H | Everything in reach |
+| `read-secrets` | get, list, watch `secrets` | C / C / H | Every stored credential |
+| | patch `secrets` | H / H / M | An empty patch returns the Secret, if its name is known |
+| `mint-tokens` | create `serviceaccounts/token` | C / C / H | A token for any ServiceAccount in reach |
+| `impersonate` (named) | impersonate `users`, `groups` | C / - / - | Act as anyone, `system:masters` included |
+| | impersonate `serviceaccounts` | C / C / H | Act as any ServiceAccount in reach |
+| | impersonate `uids`, `userextras/<any key>` (`authentication.k8s.io`) | M / - / - | Needed beside the others |
+| | `impersonate:user-info` on `users`, `groups`; `impersonate:arbitrary-node` on `nodes` (`authentication.k8s.io`) | H / - / - | Constrained impersonation, limited by `impersonate-on:*`: one level lower, so on `uids` and `userextras` it is none. The API server checks it in `authentication.k8s.io`, not in the core group as the plain verb |
+| | `impersonate:serviceaccount` on `serviceaccounts` (`authentication.k8s.io`) | H / H / M | |
+| `escalate-roles` (named) | escalate `clusterroles` | C / - / - | Write a role with more than one holds |
+| | escalate `roles` | C / C / H | |
+| `bind-roles` (named) | bind `clusterroles` | C / C / H | Bind a role one does not hold. In one namespace it gives `cluster-admin` there |
+| | bind `roles` | C / C / H | |
+| `kubelet-api` | any verb on `nodes/proxy` that a proxied request can have: get, create, update, patch, delete | C / - / - | Run commands in any pod through the kubelet, skipping admission and audit |
+| `exec-pods` | create, get `pods/exec`, `pods/attach` | C / C / H | Run commands in running pods. From 1.35 `get` alone is not enough by default |
+| | update, patch `pods/ephemeralcontainers` | C / C / H | |
+| `create-workloads` | create `pods`; create, update, patch `deployments`, `daemonsets`, `statefulsets`, `replicasets` (`apps`), `replicationcontrollers`, `jobs`, `cronjobs` (`batch`) | C / C / H | Run code as any ServiceAccount of the namespace and mount its Secrets |
+| `patch-pods` | update, patch `pods` | H / H / M | Swap the image of a running pod |
+| `admission` | create, update, patch `mutatingwebhookconfigurations`, `mutatingadmissionpolicies`, `mutatingadmissionpolicybindings` | C / - / - | Change every object as it is written |
+| | the same on `validatingwebhookconfigurations` | H / - / - | See every object written, Secrets included |
+| `aggregated-apis` | create, update, patch `apiservices` | H / - / - | Receive the requests of an API group |
+| `sign-certificates` (named) | update, patch `certificatesigningrequests/approval`, `/status`; approve, sign `signers` | H / - / - | With its counterpart, a client certificate for another user |
+| `persistent-volumes` | create `persistentvolumes` | H / - / - | Mount a node's files through hostPath |
+| `steer-pods` | update, patch `nodes` | M / - / - | Draw pods to a chosen node by labels and taints |
+| `pod-security-labels` | update, patch `namespaces` | M / M / M | Turn Pod Security off |
+| `reach-pods` | create, get `pods/portforward`; the same verbs on `pods/proxy`, `services/proxy` | M / M / M | Reach unauthenticated endpoints past network policy |
+| `cluster-config` (named) | update, patch `configmaps` | H / H / - | `aws-auth` on EKS maps cloud identities to cluster groups; also CoreDNS |
+
+Left out on purpose: writing bindings (the API server only lets one spread what one holds), and `create secrets` (useless without a read, which is listed).
+
+### Who holds it
+
+`system:anonymous`, `system:unauthenticated`, `system:authenticated`, `system:serviceaccounts` and `system:serviceaccounts:<namespace>` are broad groups: a risky permission given to one is tagged `everyone`, is never hidden with the control plane, and is listed under "Review by hand" even when used.
+
+A row is left out, and counted, when its subject is a hidden control-plane identity, when Kubernetes manages both the binding and the role, or when an exception covers it. A permission an exception covers reads `Excepted`; a grant with one or more of them counts once, whether or not other permissions of it are listed. The counts are always printed, also when the lists are empty, so an empty list is not read as "nothing dangerous".
+
+### Output
+
+- Markdown: the lists come right after the summary, each with the window they rest on, then the counts and what the catalogue does not cover.
+- UI: "Dangerous (N)" in the header opens a list like "Exceptions (N)", in the same three parts, N being remove plus narrow. A row flies to its identity and pins it. It follows "Hide system identities", except for broad groups, and repeats "not used in the last 7 days", with the short-window warning when it applies. In the chain and the rule grid a never-used High or Critical permission gets a small filled triangle, and its tooltip says what it gives. No new colour or mark on the map, which was rejected twice as overloaded.
+
+### Review record (4)
+
+Claude Opus 5.5 and Gemini 4 Neon, medium effort, on the draft.
+
+| Finding | Answer |
+|---|---|
+| Both: idle `cluster-admin` reads `Unobservable`, and one `get pods` makes it `Used`; neither was listed | Fixed: "Narrow first", with exercised entries told from reached ones |
+| Both: a row could tell an operator to edit a role others use, an aggregated parent or a managed role | Fixed: the safe action, per permission |
+| Both: the entry shape could not hold its own catalogue | Fixed: rows with three levels |
+| Both: `resourceNames` lowered `bind cluster-admin` and `aws-auth`; Gemini: matching would find no named rule at all | Fixed: `KeepNamed`, matching without names |
+| Both: "who holds it" misdescribed the exclusion list, and used broad grants were lost | Fixed: own rule, no raised level |
+| Opus: server-side apply checks `create` but logs `patch`, a false `Unused` today | Fixed on its own, before this phase |
+| Opus: hidden `kube-system` add-ons give false comfort. Gemini: a subject-wide exception swallows a later Critical grant | Counts of what was left out |
+| Gemini: `bind clusterroles` in a RoleBinding is none | Rejected: the check uses the namespace of the RoleBinding being written, so it allows binding `cluster-admin` in that namespace |
+| Gemini: constrained impersonation, `nodes/proxy` verbs, proxies. Opus: `patch secrets`, `nodes`, `namespaces` per namespace | Added |
+| Gemini: conversion webhooks of CRDs, overwriting Secrets | Not added: reach is narrow or indirect |
+| Opus: cut `write-bindings`, `create-token-secrets`, the verdict property test, summary counts | Cut. Mutating admission policies stay: they change pods as webhooks do |
+
+### Verification
+
+- [x] Catalogue table test: every row cluster-wide, in `kube-system`, in one namespace and named, and through `*` as verb, resource and group and `*/sub`. Near misses have none: `pods/log`, `pods/*`, `secrets` in another group.
+- [x] Analysis: idle and barely used `cluster-admin`; `*` on `secrets` used only for `create`; a rule two subjects share; aggregated and managed roles; Redundant, Excepted, hidden and broad subjects; a silent class.
+- [x] e2e: the demo's unused `get secrets` heads "Remove first" with the action `EditRole`.
+- [x] UI: the list, the markers and a keyboard-only pass in headless Chrome.
+
 ## Later phases
 
 - Phase 2 follow-up: credit kubelet checks (`nodes/*`) from the bodies of SubjectAccessReviews. A self-managed cluster needs an audit policy rule at `level: Request` for `subjectaccessreviews` only. The EKS and GKE policies already log them with bodies (inferred from the policies).
 - Managed clusters, deferred from phase 3: push paths for large clusters, folding EKS role sessions into their role, crediting a Google Group on GKE from the group named in the `authorization.k8s.io/reason` label, and a UI export in place of the dropped HTML report.
 - **AKS** (designed in the phase 3 draft, deferred). Read the diagnostic setting `kube-audit` from a storage account, container `insights-logs-kube-audit`, one append blob per hour at `resourceId=<CLUSTER RESOURCE ID>/y=/m=/d=/h=/m=00/PT1H.json`, with List Blobs and ranged Get Blob; `properties.log` holds the Event JSON, so the decoder and the file source's byte-offset cursor apply. Not the `AKSAudit` table: it has no impersonated user, so an impersonated subject's grant would read `Unused`. Not `kube-audit-admin`: it drops `get` and `list` (refuse to start when only that container exists). Not Log Analytics, where Microsoft warns of "substantial cost" for `kube-audit`. Delivery "usually 3 to 10 minutes", "not completely lossless". The policy is not published, so a capture's probe finds the observability rows. Usernames are Entra UPNs, or object IDs for other tenants; groups are Entra object IDs. Credentials: Entra Workload ID (`azure.workload.identity/client-id`, pod label `azure.workload.identity/use: "true"`), role `Storage Blob Data Reader` on the container. `azidentity` with REST adds 1.26 MiB (`azblob` 4.44). Review fixes to carry: keep a blob open until 24 hours after its `Last-Modified`, not by the hour in its path, which is the generation time (Opus 7); uppercase the resource ID in the prefix, list by day, and keep a watermark so `--since 168h` and outages over 24 hours are read or recorded as gaps (Gemini 2); a shrunken blob reread from the start may double-count, which is safe (Opus 12).
 - **GKE** (designed in the phase 3 draft, deferred). Cloud Logging `entries.list` over REST, `resource.type="k8s_cluster"`: creates, updates and deletes in `cloudaudit.googleapis.com%2Factivity` (400 days), reads and status updates in `%2Fdata_access` (30 days), which is off by default and needs `ADMIN_READ`, `DATA_READ` and `DATA_WRITE` on. The record is a `LogEntry` with an `AuditLog`, so a pure mapper rebuilds the Event: verb from the last segment of `methodName`; object from `resourceName` parsed by `RequestInfoFactory` fed a synthetic `GET`, since a create's `resourceName` includes the object name (Gemini 6); user from `principalEmail`; groups derived from the username for both the user and the impersonated user (Gemini 5); impersonation from `authoritySelector`; stage from `operation.first`/`last`; decision from the label or `authorizationInfo[].granted`; bodies left out by the `fields` mask. Entries carry no groups, so Group-bound grants read `Unobservable`. Read in one pass over `receiveTimestamp` windows instead of two passes over `timestamp` (Gemini 4, Opus 9), `pageSize` 1000 (Gemini 6), within 60 requests a minute. `gke:*` coverage classes need a `RecordSeen` callback (Gemini 5), added only once a capture proves `permissionType` (Opus 13, Gemini 7). Credentials: Workload Identity Federation, `roles/logging.privateLogViewer`. REST with `x/oauth2/google` adds 0.19 MiB. Sources: [GKE audit logging](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging), [the GKE policy](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/audit-policy), [entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list), [AKS resource logs and the blob path](https://learn.microsoft.com/en-us/azure/azure-monitor/platform/resource-logs), [the AKSAudit table](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aksaudit), Falco's [k8saudit-gke](https://github.com/falcosecurity/plugins/blob/main/plugins/k8saudit-gke/pkg/k8sauditgke/convert.go) and [k8saudit-aks](https://github.com/falcosecurity/plugins/blob/main/shared/go/azure/eventhub/processor.go).
-- Phase 4: dangerous-permission catalogue as a data table (`secrets get/list/watch`, `pods/exec`, `pods/attach`, `nodes/proxy`, `escalate`, `bind`, `impersonate`, `serviceaccounts/token create`, `*` on `*`, workload create in `kube-system`, webhook configuration write, CSR approve). Each finding gets a risk score. Risky and unused is the first thing to remove.
 - Phase 5: generate least-privilege Role YAML and a diff against the current role. Multi-cluster store in Postgres.
 - Web UI, deferred from the review of the built UI: last-use time per permission in the view (needs a schema change to keep it per permission); interning the repeated strings of the view JSON; fewer allocations in the analyze hot loop, and listing the Kubernetes resources in parallel.
 

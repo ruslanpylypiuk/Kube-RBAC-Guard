@@ -111,7 +111,7 @@ body {
 button, input { font: inherit; color: inherit; }
 svg.k { display: inline-block; flex: none; vertical-align: -3px; width: 16px; height: 16px; }
 svg.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-body.blank .search, body.blank .switch, body.blank .idle, body.blank .cands, body.blank .excs { visibility: hidden; }
+body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, body.blank .cands, body.blank .excs { visibility: hidden; }
 
 /* ---------- the bars above and below the map: opaque, so the map moves under them ---------- */
 .bar {
@@ -178,17 +178,17 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 #results .head, .popover-head { margin: 2px 0 2px; padding: 4px 9px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; cursor: default; }
 #results .unhide { color: var(--accent); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 3px; }
 
-/* the removal candidates and the exceptions: buttons in the header opening a list */
-.cands, .excs { position: relative; }
-#candsBtn, #excBtn { gap: 7px; }
+/* the dangerous permissions, the removal candidates and the exceptions: buttons in the header opening a list */
+.risks, .cands, .excs { position: relative; }
+#candsBtn, .counted { gap: 7px; }
 #candsBtn b { color: var(--unused-ink); font-weight: 650; font-variant-numeric: tabular-nums; }
 #candsBtn:disabled { cursor: default; color: var(--muted); }
 #candsBtn:disabled b { color: var(--muted); }
-#candsBtn[aria-expanded="true"], #excBtn[aria-expanded="true"] { border-color: var(--faint); }
-#excBtn b { font-weight: 650; font-variant-numeric: tabular-nums; }
-#excBtn .exc-label + b::before { content: "("; color: var(--muted); font-weight: 400; }
-#excBtn .exc-label + b::after { content: ")"; color: var(--muted); font-weight: 400; }
-#excBtn .exc-label { margin-right: -3px; }
+#candsBtn[aria-expanded="true"], .counted[aria-expanded="true"] { border-color: var(--faint); }
+.counted b { font-weight: 650; font-variant-numeric: tabular-nums; }
+.counted b::before { content: "("; color: var(--muted); font-weight: 400; }
+.counted b::after { content: ")"; color: var(--muted); font-weight: 400; }
+.counted .count-label { margin-right: -3px; }
 .popover {
   position: absolute; top: 42px; left: 0; width: 380px; max-width: calc(100vw - 32px); max-height: min(70vh, 560px); overflow-y: auto;
   padding: 5px; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
@@ -205,14 +205,33 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 .popover small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popover .unhide button { color: var(--accent); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 3px; }
 .popover.wide { width: 470px; }
+#riskList section + section { margin-top: 6px; border-top: 1px solid var(--line); }
+#riskList h3 { margin: 0; padding: 10px 9px 0; font-size: 13px; font-weight: 650; }
+#riskList h3 span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+#riskList p:not(.popover-head, .unhide) { margin: 0; padding: 1px 9px 5px; color: var(--muted); font-size: 12px; text-wrap: pretty; }
+#riskList p.short { padding-block: 3px 8px; border-bottom: 1px solid var(--line); }
+#riskList p.short b { color: var(--ink); }
+#riskList p.left-out { margin-top: 3px; padding-block: 8px 5px; border-top: 1px solid var(--line); }
+#riskList p.unhide { margin: 0; }
+#riskList li button { align-items: flex-start; }
+#riskList li svg.k { margin-top: 2px; }
+#riskList li button > span { flex: 1; }
+#riskList code { color: var(--ink); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+#riskList small.do { color: var(--ink); }
+.level {
+  flex: none; height: 20px; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px;
+  color: var(--muted); font-size: 11.5px; font-style: normal; font-weight: 600; line-height: 18px;
+}
+.level.High { border-color: var(--unused); color: var(--unused-ink); }
+.level.Critical { border-color: transparent; background: var(--unused-fill); color: var(--unused-ink); }
 #excList li { display: flex; flex-wrap: wrap; align-items: flex-start; }
 #excList .go { flex: 1; min-width: 0; align-items: flex-start; }
 #excList .go svg.k { margin-top: 2px; }
 #excList .go:disabled { cursor: default; }
 #excList .go:disabled:hover { background: none; }
-#excList b i { font-style: normal; font-weight: 400; color: var(--faint); font-size: 12px; margin-left: 4px; }
-#excList small { white-space: normal; overflow-wrap: anywhere; }
-#excList small.when { color: var(--faint); }
+.popover b i { font-style: normal; font-weight: 400; color: var(--faint); font-size: 12px; margin-left: 4px; }
+.popover.wide small { white-space: normal; overflow-wrap: anywhere; }
+.popover small.when { color: var(--faint); }
 .popover button.mini {
   display: inline-flex; align-items: center; width: auto; flex: none; height: 26px; margin: 7px 6px 0 0; padding: 0 10px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
@@ -401,8 +420,8 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 /* the column names over the rows, and the key to the marks when the verbs do not line up */
 #chain .colh { fill: var(--faint); font: 600 10px var(--ui); letter-spacing: .06em; }
 #chain .key { fill: var(--faint); font: 11px var(--ui); }
-/* a pinned chain: excepted verbs explain themselves; a never-used one, hovered or focused, offers to except it */
-#chain.pinned .c.excepted, #chain.pinned .c[data-refs] { pointer-events: auto; }
+/* a pinned chain: excepted and dangerous verbs explain themselves; a never-used one, hovered or focused, offers to except it */
+#chain.pinned .c.excepted, #chain.pinned .c.danger, #chain.pinned .c[data-refs] { pointer-events: auto; }
 #chain.pinned .c[data-refs] { cursor: pointer; outline: none; }
 #chain .c .ex { visibility: hidden; }
 #chain.pinned .c[data-refs]:hover .ex, #chain.pinned .c[data-refs]:focus .ex, #chain.pinned .c[data-refs][aria-expanded="true"] .ex { visibility: visible; }
@@ -415,6 +434,7 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 .mark { fill: none; stroke-width: 1.5; }
 .mark.used { fill: var(--used); stroke: var(--used); }
 .mark.unused { stroke: var(--unused); }
+.mark.danger { fill: var(--unused-ink); stroke: var(--unused-ink); stroke-width: .8; stroke-linejoin: round; }
 .mark.managed { stroke: var(--managed); }
 .mark.unobs { stroke: var(--unobs); stroke-dasharray: 1.6 1.4; }
 .mark.excepted { stroke: var(--excepted); stroke-width: 1.15; stroke-linecap: round; stroke-linejoin: round; }
@@ -436,8 +456,8 @@ svg.mark-box { width: 10px; height: 10px; flex: none; overflow: visible; }
 .chip.unobs { color: var(--unobs-ink); font-style: italic; }
 .chip.unobs::before { border: 1.25px dashed var(--unobs); }
 .chip.excepted { color: var(--excepted-ink); }
-.chip.excepted::before { display: none; }
-.chip.excepted svg.mark-box { margin-right: 2px; }
+.chip.excepted::before, .chip.danger::before { display: none; }
+.chip.excepted svg.mark-box, .chip.danger svg.mark-box { margin-right: 2px; }
 
 /* ---------- side panel ---------- */
 #panel {
@@ -519,6 +539,7 @@ td.managed { background: var(--managed-fill); color: var(--managed-ink); }
 td.unobs { color: var(--unobs-ink); font-style: italic; }
 td.excepted { color: var(--excepted-ink); }
 td.excepted svg.mark-box { width: 11px; height: 11px; vertical-align: -1px; }
+td.unused svg.mark-box { margin-right: 3px; vertical-align: -.5px; }
 /* a never-used cell is a button: it opens the except form */
 td.unused:has(> button.cell) { padding: 0; }
 button.cell {
@@ -648,14 +669,20 @@ body.pinned #toasts { right: min(var(--panel-w), 100vw); }
 .exceptions span, .exceptions small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .foot { margin: 28px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; max-width: 62ch; text-wrap: pretty; }
 
+/* the header drops its labels as it narrows, that of the dangerous permissions last; a pinned panel takes a third of it */
+@media (max-width: 2000px) { body.pinned .excs .count-label { display: none; } body.pinned .excs b::before, body.pinned .excs b::after { content: none; } }
 @media (max-width: 1600px) {
-  body.pinned #sysLabel, body.pinned .cands-label, body.pinned .exc-label { display: none; }
-  body.pinned #excBtn b::before, body.pinned #excBtn b::after { content: none; }
+  body.pinned #sysLabel, body.pinned .cands-label, body.pinned .count-label { display: none; }
+  body.pinned .counted b::before, body.pinned .counted b::after { content: none; }
 }
-@media (max-width: 1400px) { body.pinned .idle-label { display: none; } }
-@media (max-width: 1100px) { .cands-label, .exc-label { display: none; } #excBtn b::before, #excBtn b::after { content: none; } }
+@media (max-width: 1500px) { .excs .count-label { display: none; } .excs b::before, .excs b::after { content: none; } }
+@media (max-width: 1400px) { .cands-label, body.pinned .idle-label { display: none; } }
+@media (max-width: 1300px) { body.pinned .brand span { display: none; } }
+@media (max-width: 1200px) { .count-label, body.pinned .brand strong { display: none; } .counted b::before, .counted b::after { content: none; } }
+@media (max-width: 1100px) { .idle-label { display: none; } }
 @media (max-width: 640px) { body.pinned #toasts { right: 0; } }
-@media (max-width: 900px) { .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; } #sysLabel, .brand span, .idle-label { display: none; } }
+@media (max-width: 900px) { .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; } #sysLabel, .brand span { display: none; } }
+@media (max-width: 700px) { .brand strong { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }

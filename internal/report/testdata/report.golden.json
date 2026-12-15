@@ -36,6 +36,229 @@
     "unobservable": 3,
     "redundant": 1
   },
+  "risks": {
+    "remove": [
+      {
+        "subject": {
+          "kind": "ServiceAccount",
+          "name": "excess",
+          "namespace": "demo"
+        },
+        "binding": {
+          "kind": "RoleBinding",
+          "namespace": "demo",
+          "name": "excess"
+        },
+        "role": {
+          "kind": "Role",
+          "namespace": "demo",
+          "name": "excess"
+        },
+        "ruleIndex": 1,
+        "level": "High",
+        "ids": [
+          "read-secrets"
+        ],
+        "permissions": [
+          {
+            "verb": "get",
+            "apiGroup": "",
+            "resource": "secrets",
+            "verdict": "Unused",
+            "count": 0,
+            "risk": {
+              "level": "High",
+              "id": "read-secrets"
+            }
+          }
+        ],
+        "action": "EditRole",
+        "targets": [
+          {
+            "role": {
+              "kind": "Role",
+              "namespace": "demo",
+              "name": "excess"
+            },
+            "ruleIndex": 1
+          }
+        ]
+      },
+      {
+        "subject": {
+          "kind": "ServiceAccount",
+          "name": "excess",
+          "namespace": "demo"
+        },
+        "binding": {
+          "kind": "RoleBinding",
+          "namespace": "demo",
+          "name": "excess"
+        },
+        "role": {
+          "kind": "Role",
+          "namespace": "demo",
+          "name": "excess"
+        },
+        "ruleIndex": 0,
+        "level": "High",
+        "ids": [
+          "create-workloads"
+        ],
+        "permissions": [
+          {
+            "verb": "create",
+            "apiGroup": "",
+            "resource": "pods",
+            "verdict": "Unused",
+            "count": 0,
+            "risk": {
+              "level": "High",
+              "id": "create-workloads"
+            }
+          }
+        ],
+        "action": "EditRole",
+        "targets": [
+          {
+            "role": {
+              "kind": "Role",
+              "namespace": "demo",
+              "name": "excess"
+            },
+            "ruleIndex": 0
+          }
+        ]
+      }
+    ],
+    "narrow": [],
+    "review": [
+      {
+        "subject": {
+          "kind": "User",
+          "name": "erin"
+        },
+        "binding": {
+          "kind": "ClusterRoleBinding",
+          "name": "erin-rbac"
+        },
+        "role": {
+          "kind": "ClusterRole",
+          "name": "rbac-manager"
+        },
+        "ruleIndex": 1,
+        "level": "Critical",
+        "ids": [
+          "escalate-roles",
+          "bind-roles"
+        ],
+        "permissions": [
+          {
+            "verb": "bind",
+            "apiGroup": "rbac.authorization.k8s.io",
+            "resource": "clusterroles",
+            "verdict": "Unobservable",
+            "count": 0,
+            "risk": {
+              "level": "Critical",
+              "id": "bind-roles"
+            }
+          },
+          {
+            "verb": "escalate",
+            "apiGroup": "rbac.authorization.k8s.io",
+            "resource": "clusterroles",
+            "verdict": "Unobservable",
+            "count": 0,
+            "risk": {
+              "level": "Critical",
+              "id": "escalate-roles"
+            }
+          }
+        ],
+        "why": "verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb"
+      },
+      {
+        "subject": {
+          "kind": "User",
+          "name": "erin"
+        },
+        "binding": {
+          "kind": "ClusterRoleBinding",
+          "name": "erin-rbac"
+        },
+        "role": {
+          "kind": "ClusterRole",
+          "name": "rbac-manager"
+        },
+        "ruleIndex": 2,
+        "level": "Critical",
+        "ids": [
+          "escalate-roles",
+          "bind-roles"
+        ],
+        "permissions": [
+          {
+            "verb": "*",
+            "apiGroup": "rbac.authorization.k8s.io",
+            "resource": "clusterroles",
+            "verdict": "Unobservable",
+            "count": 0,
+            "risk": {
+              "level": "Critical",
+              "id": "escalate-roles"
+            }
+          }
+        ],
+        "why": "verb escalate is checked when a role is written, never logged as a request verb; verb bind is checked when a binding is written, never logged as a request verb"
+      },
+      {
+        "subject": {
+          "kind": "ServiceAccount",
+          "name": "app",
+          "namespace": "web"
+        },
+        "binding": {
+          "kind": "RoleBinding",
+          "namespace": "web",
+          "name": "app-tls"
+        },
+        "role": {
+          "kind": "ClusterRole",
+          "name": "app-tls"
+        },
+        "ruleIndex": 0,
+        "level": "Medium",
+        "ids": [
+          "read-secrets"
+        ],
+        "permissions": [
+          {
+            "verb": "get",
+            "apiGroup": "",
+            "resource": "secrets",
+            "verdict": "Unobservable",
+            "count": 0,
+            "risk": {
+              "level": "Medium",
+              "id": "read-secrets"
+            }
+          }
+        ],
+        "why": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked"
+      }
+    ],
+    "hidden": 1,
+    "managed": 0,
+    "excepted": 0,
+    "catalogue": {
+      "bind-roles": "Binds a role it does not hold, cluster-admin included.",
+      "create-workloads": "Runs code as any ServiceAccount of the namespace and mounts its Secrets.",
+      "escalate-roles": "Writes a role that grants more than its author holds.",
+      "exec-pods": "Runs commands in running pods and takes over what they hold.",
+      "read-secrets": "Reads every credential stored in a Secret in reach."
+    }
+  },
   "removableBindings": [
     {
       "binding": {
@@ -459,7 +682,11 @@
                   "apiGroup": "apps",
                   "resource": "*",
                   "verdict": "Used",
-                  "count": 3
+                  "count": 3,
+                  "risk": {
+                    "level": "Critical",
+                    "id": "create-workloads"
+                  }
                 }
               ],
               "suggestion": {
@@ -574,7 +801,11 @@
                   "apiGroup": "",
                   "resource": "pods",
                   "verdict": "Unused",
-                  "count": 0
+                  "count": 0,
+                  "risk": {
+                    "level": "High",
+                    "id": "create-workloads"
+                  }
                 },
                 {
                   "verb": "delete",
@@ -634,7 +865,11 @@
                   "apiGroup": "",
                   "resource": "secrets",
                   "verdict": "Unused",
-                  "count": 0
+                  "count": 0,
+                  "risk": {
+                    "level": "High",
+                    "id": "read-secrets"
+                  }
                 }
               ],
               "suggestion": {
@@ -677,14 +912,22 @@
                   "apiGroup": "",
                   "resource": "pods/exec",
                   "verdict": "Used",
-                  "count": 1
+                  "count": 1,
+                  "risk": {
+                    "level": "High",
+                    "id": "exec-pods"
+                  }
                 },
                 {
                   "verb": "create",
                   "apiGroup": "",
                   "resource": "pods/exec",
                   "verdict": "Used",
-                  "count": 1
+                  "count": 1,
+                  "risk": {
+                    "level": "High",
+                    "id": "exec-pods"
+                  }
                 }
               ]
             }
@@ -780,7 +1023,11 @@
                   "resource": "secrets",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked"
+                  "reason": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked",
+                  "risk": {
+                    "level": "Medium",
+                    "id": "read-secrets"
+                  }
                 }
               ],
               "reason": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked"
@@ -1172,7 +1419,11 @@
                   "resource": "clusterroles",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "verb bind is checked when a binding is written, never logged as a request verb"
+                  "reason": "verb bind is checked when a binding is written, never logged as a request verb",
+                  "risk": {
+                    "level": "Critical",
+                    "id": "bind-roles"
+                  }
                 },
                 {
                   "verb": "escalate",
@@ -1180,7 +1431,11 @@
                   "resource": "clusterroles",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "verb escalate is checked when a role is written, never logged as a request verb"
+                  "reason": "verb escalate is checked when a role is written, never logged as a request verb",
+                  "risk": {
+                    "level": "Critical",
+                    "id": "escalate-roles"
+                  }
                 }
               ],
               "reason": "verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb"
@@ -1218,7 +1473,11 @@
                   "resource": "clusterroles",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "verb * includes bind, checked when a binding is written, never logged as a request verb; verb * includes escalate, checked when a role is written, never logged as a request verb"
+                  "reason": "verb * includes bind, checked when a binding is written, never logged as a request verb; verb * includes escalate, checked when a role is written, never logged as a request verb",
+                  "risk": {
+                    "level": "Critical",
+                    "id": "escalate-roles"
+                  }
                 }
               ],
               "suggestion": {

@@ -41,6 +41,7 @@ Roles accumulate permissions. Nobody removes them, because nobody can prove whic
 
 ✅ **Evidence, not guesses -** Every verdict comes from requests the API server actually authorized.</br>
 ✅ **Safe by design -** Permissions the audit log cannot observe are reported as such, never marked for removal.</br>
+✅ **Worst first -** Unused permissions that would let an attacker read Secrets, run code or become another identity lead the report and the UI, each with an action that breaks nobody else. Where the log cannot tell, it says why instead.</br>
 ✅ **Actionable -** Partly used rules get the narrower rule that still allows everything observed.</br>
 ✅ **Cheap to run -** One counter per subject and action, not one row per event. 2,500 events become a few hundred rows.</br>
 ✅ **See it -** A web UI maps every workload; hover one to see what its ServiceAccount can do and what it never used, and except a rarely used permission for a week, a month or for good.</br>
@@ -206,6 +207,9 @@ kuberbacguard report --cluster prod --db rbac.db --format markdown --out report.
 
 # JSON for pipelines
 kuberbacguard report --cluster prod --db rbac.db --format json | jq '.summary'
+
+# Only the dangerous permissions nobody used, most dangerous first
+kuberbacguard report --cluster prod --db rbac.db --format json | jq '.risks.remove'
 
 # Offline, from an exported snapshot instead of the live API
 kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml > rbac.yaml
@@ -374,7 +378,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 2.** In-cluster collection in file and webhook mode, Helm chart, Prometheus metrics
 - [ ] **Phase 2b.** Read-only web UI: `serve` with sign-in and the view API (built), the map front end (in progress)
 - [ ] **Phase 3.** EKS log source from CloudWatch Logs (built, awaiting a run on a real cluster), published container image. AKS and GKE later
-- [ ] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first
+- [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [ ] **Phase 5.** Generated least-privilege Roles, Postgres store, multi-cluster view
 
 &nbsp;

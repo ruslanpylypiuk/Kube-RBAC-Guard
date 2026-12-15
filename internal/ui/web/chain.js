@@ -1,5 +1,5 @@
 /* The access chain of the focused node: identity, binding, role, then one row per group of resources with a chip per verb. */
-import { MANAGED_TIP, bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding, exceptedTip } from './model.js';
+import { MANAGED_TIP, bindingsOf, roleKey, verbOrder, verdictClass, roleManaged, managedBinding, exceptedTip, dangerOf, dangerTip } from './model.js';
 import { screenOf } from './layout.js';
 import { setCamera } from './map.js';
 import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg } from './util.js';
@@ -28,8 +28,8 @@ const BADGE = 'managed', BADGE_W = () => tw(BADGE, F_BADGE) + 12;
 let panelW = 0;
 const panelWidth = () => Math.min(panelW ||= parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--panel-w')) || 0, innerWidth);
 
-/* One row per set of resources that share an API group and the same verdict for every verb. A verb granted by several
-   rules reads used if any used it, else never used if any left it unexcepted. Each verb keeps refs, [rule, permission]
+/* One row per set of resources that share an API group and the same verdict and danger for every verb. A verb granted by
+   several rules reads used if any used it, else never used if any left it unexcepted. Each verb keeps refs, [rule, permission]
    indexes into the binding of its never-used permissions, which are what excepting it covers. Kept per binding of the
    current view. */
 const rowsCache = new WeakMap();
@@ -46,17 +46,20 @@ function groupRows(binding) {
     const key = group + '|' + name;
     if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
     const verbs = resources.get(key).verbs, seen = verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
-    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs });
+    const danger = dangerOf(p, managed);
+    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger });
     else {
       seen.count += p.count || 0;
       seen.refs = seen.refs.concat(refs);
       if (p.verdict === 'Used' || (p.verdict === 'Unused' && seen.verdict === 'Excepted')) seen.verdict = p.verdict;
+      // a rule that names its objects is less dangerous than one that does not
+      if (danger && (!seen.danger || danger.level === 'Critical')) seen.danger = danger;
     }
   }));
   const rows = new Map();
   for (const res of resources.values()) {
     const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
-    const signature = res.group + '|' + verbs.map(v => v.verb + ':' + v.verdict).join(',');
+    const signature = res.group + '|' + verbs.map(v => v.verb + ':' + v.verdict + (v.danger ? ':' + v.danger.id : '')).join(',');
     const row = rows.get(signature);
     if (!row) rows.set(signature, { group: res.group, names: [res.name], managed, verbs: verbs.map(v => ({ ...v })) });
     else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); }); }
@@ -89,7 +92,7 @@ function chipsFor(row, max) {
     const cls = verdictClass(v.verdict, row.managed);
     const count = cls === 'used' && v.count ? fmt(v.count) : '';
     const verb = v.verb === '*' ? 'any verb' : v.verb;
-    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls, exception: v.exception, refs: v.refs };
+    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls, exception: v.exception, refs: v.refs, danger: cls === 'unused' ? v.danger : null };
     x += chip.w + CHIP_GAP;
     return chip;
   });
@@ -209,10 +212,11 @@ const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
 /* The chain unfolds to the right of the node, to the left when the right has no room, above or below as a last resort.
    A pinned chain shares the screen with the panel, so unless slide is off the map slides to keep node and chain in view.
    quiet draws it without the entrance animation; prefer keeps it on the left when it was there and still fits.
-   exceptions maps an exception's id to it, for the tooltips of excepted verbs. offerExcept makes a pinned chain's
-   never-used verbs lead to the panel, where they can be excepted. Returns the side it took. */
+   exceptions maps an exception's id to it, for the tooltips of excepted verbs, and catalogue a danger's id to what it
+   gives, for those of dangerous ones. offerExcept makes a pinned chain's never-used verbs lead to the panel, where they
+   can be excepted. Returns the side it took. */
 export function drawChain({ mapEl, chainEl }, node, L, pinned,
-  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), offerExcept = false } = {}) {
+  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), catalogue = {}, offerExcept = false } = {}) {
   chainEl.classList.toggle('quiet', quiet);
   chainEl.classList.toggle('pinned', pinned);
   const p = L.pos.get(node.id);
@@ -366,11 +370,12 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
         // never used: a marker highlight behind the dot and the verb, as wide on both sides. In a pinned chain it is a
         // button: hovered or focused it shows an Except tag on its top edge, and either opens the except form.
         const offer = chip.cls === 'unused' && pinned && offerExcept && chip.refs.length;
+        const tip = chip.cls === 'excepted' ? exceptedTip(exceptions.get(chip.exception)) : chip.danger ? dangerTip(chip.danger, catalogue) : '';
         const attrs = offer ? ` data-b="${ri}" data-refs="${chip.refs.map(ref => ref.join('.')).join(' ')}" tabindex="0" role="button"`
-          + ` aria-label="${esc(`${chip.verb} ${row.what}: ${unusedLabel}. Except it`)}"` : '';
-        s += `<g class="c ${chip.cls}"${attrs}>${chip.cls === 'excepted' ? `<title>${esc(exceptedTip(exceptions.get(chip.exception)))}</title>` : ''}`
+          + ` aria-label="${esc(`${chip.verb} ${row.what}: ${unusedLabel}. ${tip ? tip + ' ' : ''}Except it`)}"` : '';
+        s += `<g class="c ${chip.cls}${chip.danger ? ' danger' : ''}"${attrs}>${tip ? `<title>${esc(tip)}</title>` : ''}`
           + (chip.cls === 'unused' || chip.cls === 'managed' ? `<rect class="hl" x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5)}" width="${f1(chip.w + HL_PAD * 2)}" height="18" rx="4"/>` : '')
-          + markSvg(chip.cls, x + 3, ry, 3)
+          + markSvg(chip.danger ? 'danger' : chip.cls, x + 3, ry, chip.danger ? 3.6 : 3)
           + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text>`
           + (offer ? `<g class="ex" aria-hidden="true"><rect x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5 - EX_H + 1)}" width="${f1(tw('Except', F_EX) + 14)}" height="${EX_H}" rx="4"/>`
             + `<text x="${f1(x - HL_PAD + 7)}" y="${f1(ry - 8.5 - EX_H / 2 + 4.8)}">Except</text></g>` : '') + `</g>`;

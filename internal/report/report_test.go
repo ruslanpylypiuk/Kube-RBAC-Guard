@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -198,7 +199,68 @@ items:
 	if err := WriteJSON(&buf, r); err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(buf.String(), `"managed"`); n != 2 {
+	if n := strings.Count(buf.String(), `"managed": {`); n != 2 {
 		t.Errorf(`"managed" appears %d times in the JSON, want 2 (only the two bindings that have it)`, n)
+	}
+}
+
+// The Markdown report names each danger's action without telling anyone to
+// drop a wildcard that is in use, and prints the counts of rows left out even
+// when there is nothing to list.
+func TestMarkdownRisks(t *testing.T) {
+	const roles = `
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: admin-ish}
+  rules: [{apiGroups: ["*"], resources: ["*"], verbs: ["*"]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: ci}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: admin-ish}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: %s}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: secrets}
+  rules: [{apiGroups: [""], resources: [secrets], verbs: [list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: all}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: secrets}
+  subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: %s}]
+`
+	markdown := func(namespace, group string) string {
+		t.Helper()
+		snap, err := kube.ParseSnapshot([]byte(fmt.Sprintf(roles, namespace, group)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := rbac.Window{Cluster: "kind", Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)}
+		var buf bytes.Buffer
+		if err := WriteMarkdown(&buf, Build(analyze.Analyze(snap, nil, w, analyze.Options{}), w.End)); err != nil {
+			t.Fatal(err)
+		}
+		out, _, _ := strings.Cut(buf.String(), "## Removable bindings")
+		return out
+	}
+	got := markdown("ci", "system:authenticated")
+	for _, want := range []string{
+		"Never used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d).",
+		"| Critical | Group:system:authenticated (everyone) | ClusterRoleBinding all → ClusterRole secrets rule 0 | `list secrets` | read-secrets | Take the subject out of ClusterRoleBinding all, or delete",
+		"| Critical | ServiceAccount:ci/ci | ClusterRoleBinding ci → ClusterRole admin-ish rule 0 | `* *.*` | full-control | Replace the wildcard in ClusterRole admin-ish rule 0 with what the subject uses, leaving these dangers out. No other subject needs the wildcard there. First rule out uses the log cannot show: verb * includes bind,",
+		" more in the JSON report. |",
+		"read-secrets | held by every signed-in identity and every ServiceAccount. |",
+		"- **full-control**: ",
+		"Left out: 0 of control-plane subjects hidden by default, 0 that Kubernetes manages, 0 that an exception keeps.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	empty := markdown("kube-system", "system:nodes")
+	if strings.Count(empty, "None.") != 3 || !strings.Contains(empty, "Left out: 2 of control-plane subjects hidden by default") || strings.Contains(empty, "| Critical") {
+		t.Errorf("with only control-plane subjects\n%s", empty)
 	}
 }

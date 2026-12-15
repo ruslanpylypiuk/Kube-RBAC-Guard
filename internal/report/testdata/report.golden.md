@@ -14,6 +14,38 @@ Generated 2026-12-08T12:00:00Z.
 
 19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subjects hidden.
 
+## Dangerous permissions
+
+### Remove first
+
+Never used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d).
+
+| Level | Subject | Grant | Permissions | Danger | Safe action |
+|---|---|---|---|---|---|
+| High | ServiceAccount:demo/excess | RoleBinding demo/excess → Role demo/excess rule 1 | `get secrets` | read-secrets | Drop these permissions from Role demo/excess rule 1. No other subject needs them there. |
+| High | ServiceAccount:demo/excess | RoleBinding demo/excess → Role demo/excess rule 0 | `create pods` | create-workloads | Drop these permissions from Role demo/excess rule 0. No other subject needs them there. |
+
+### Narrow first
+
+None.
+
+### Review by hand
+
+Whether these were used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d) is unknown, or everyone holds them.
+
+| Level | Subject | Grant | Permissions | Danger | Why |
+|---|---|---|---|---|---|
+| Critical | User:erin | ClusterRoleBinding erin-rbac → ClusterRole rbac-manager rule 1 | `bind clusterroles.rbac.authorization.k8s.io, escalate clusterroles.rbac.authorization.k8s.io` | escalate-roles, bind-roles | verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb. |
+| Critical | User:erin | ClusterRoleBinding erin-rbac → ClusterRole rbac-manager rule 2 | `* clusterroles.rbac.authorization.k8s.io` | escalate-roles, bind-roles | verb escalate is checked when a role is written, never logged as a request verb; verb bind is checked when a binding is written, never logged as a request verb. |
+| Medium | ServiceAccount:web/app | RoleBinding web/app-tls → ClusterRole app-tls rule 0 | `get secrets` | read-secrets | object names for secrets were not recorded for the whole window, so resourceNames cannot be checked. |
+
+- **bind-roles**: Binds a role it does not hold, cluster-admin included.
+- **create-workloads**: Runs code as any ServiceAccount of the namespace and mounts its Secrets.
+- **escalate-roles**: Writes a role that grants more than its author holds.
+- **read-secrets**: Reads every credential stored in a Secret in reach.
+
+Left out: 1 of control-plane subjects hidden by default, 0 that Kubernetes manages, 0 that an exception keeps. These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.
+
 ## Removable bindings
 
 Every grant below was unused in the window.

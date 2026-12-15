@@ -368,3 +368,128 @@ out(Object.fromEntries(['app', 'cluster-admin', 'secrets', 'shared', 'demo', 'no
 		}
 	}
 }
+
+// risksView is a cluster with something for each part of the Dangerous list:
+//
+//	demo/ci             secrets: never used; cluster-admin: one get pods, so its wildcard can be narrowed
+//	kube-system/helm    secrets never used, hidden with the system identities
+//	system:authenticated  may list secrets: everyone, so never hidden
+func risksView(t *testing.T) View {
+	t.Helper()
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: mixed, namespace: demo}
+  rules: [{apiGroups: [""], resources: [secrets, pods], verbs: [get, list]}, {apiGroups: [""], resources: [pods], verbs: [create, patch]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: mixed, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mixed}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: admin-ish}
+  rules: [{apiGroups: ["*"], resources: ["*"], verbs: ["*"]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: admin-ish}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: admin-ish}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: secrets}
+  rules: [{apiGroups: [""], resources: [secrets], verbs: [list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: all}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: secrets}
+  subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: system:authenticated}, {kind: ServiceAccount, name: helm, namespace: kube-system}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "ci"}
+	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1}
+	return View{Report: report.Build(analyze.Analyze(snap, []rbac.Usage{use(ci, "get", "pods", "demo")}, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0}
+}
+
+// The Dangerous list follows "Hide system identities", counts the rows that
+// hides, and keeps what everyone holds. Its number leaves out the rows to
+// review, which have nothing to do.
+func TestModelDangerLists(t *testing.T) {
+	var got map[string]struct {
+		N, Hidden              int
+		Remove, Narrow, Review []string
+	}
+	runModel(t, risksView(t), `const m = M.buildModel(view, '');
+const lists = hide => {
+  const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + M.actionText(r, wild);
+  return { n: d.n, hidden: d.hidden, remove: d.remove.map(name(false)), narrow: d.narrow.map(name(true)), review: d.review.map(r => r.node.id + ': ' + r.why) };
+};
+out({ on: lists(true), off: lists(false) });`, &got)
+	const (
+		everyone = "group/system:authenticated: list secrets. Take the identity out of ClusterRoleBinding all, or delete the binding if it has no other subject."
+		helm     = "kube-system/helm: list secrets. Take the identity out of ClusterRoleBinding all, or delete the binding if it has no other subject."
+		ciRead   = "demo/ci: get, list secrets. Drop it from Role demo/mixed, rule 0. No other identity needs it there."
+		ciCreate = "demo/ci: create, patch pods. Drop it from Role demo/mixed, rule 1. No other identity needs it there."
+		ciAdmin  = "demo/ci: * *.*. Replace the wildcard in ClusterRole admin-ish, rule 0 with what the identity uses. No other identity needs it there. First rule out uses the audit log cannot show: " +
+			"verb * includes bind, checked when a binding is written, never logged as a request verb; +16 more."
+		review = "group/system:authenticated: held by every signed-in identity and every ServiceAccount"
+	)
+	for name, want := range map[string]struct {
+		n, hidden int
+		remove    []string
+	}{
+		"on":  {4, 1, []string{everyone, ciRead, ciCreate}},
+		"off": {5, 0, []string{everyone, helm, ciRead, ciCreate}},
+	} {
+		g := got[name]
+		if g.N != want.n || g.Hidden != want.hidden {
+			t.Errorf("%s: %d rows, %d hidden, want %d and %d", name, g.N, g.Hidden, want.n, want.hidden)
+		}
+		slices.Sort(g.Remove)
+		slices.Sort(want.remove)
+		if !slices.Equal(g.Remove, want.remove) {
+			t.Errorf("%s: remove\n%s\nwant\n%s", name, strings.Join(g.Remove, "\n"), strings.Join(want.remove, "\n"))
+		}
+		if !slices.Equal(g.Narrow, []string{ciAdmin}) || !slices.Equal(g.Review, []string{review}) {
+			t.Errorf("%s: narrow %q, review %q", name, g.Narrow, g.Review)
+		}
+	}
+}
+
+// Only a never-used High or Critical permission is marked, and not one that
+// is used, kept by an exception or restored by Kubernetes.
+func TestModelMarksDangers(t *testing.T) {
+	var got struct {
+		CI    int
+		Marks []bool
+		Tip   string
+		Text  string
+	}
+	runModel(t, risksView(t), `const m = M.buildModel(view, '');
+const p = (verdict, level) => ({ verdict, risk: { level, id: 'read-secrets' } });
+out({
+  ci: m.byId.get('demo/ci').stats.danger,
+  marks: [M.dangerOf(p('Unused', 'Critical')), M.dangerOf(p('Unused', 'High')), M.dangerOf(p('Unused', 'Medium')), M.dangerOf({ verdict: 'Unused' }),
+    M.dangerOf(p('Used', 'High')), M.dangerOf(p('Excepted', 'High')), M.dangerOf(p('Unobservable', 'High')), M.dangerOf(p('Unused', 'High'), true)].map(Boolean),
+  tip: M.dangerTip({ level: 'High', id: 'read-secrets' }, view.report.risks.catalogue),
+  text: M.permissionsText(['a', 'b', 'c', 'd', 'e'].map(resource => ({ verb: 'get', resource, apiGroup: 'x.io' }))),
+});`, &got)
+	// get and list secrets, create pods; patch pods is Medium in one namespace
+	if got.CI != 3 {
+		t.Errorf("%d marks on demo/ci, want 3", got.CI)
+	}
+	if want := []bool{true, true, false, false, false, false, false, false}; !slices.Equal(got.Marks, want) {
+		t.Errorf("marked %v, want %v", got.Marks, want)
+	}
+	if want := "High: Reads every credential stored in a Secret in reach."; got.Tip != want {
+		t.Errorf("tooltip %q, want %q", got.Tip, want)
+	}
+	if want := "get a.x.io; get b.x.io; get c.x.io; +2 more"; got.Text != want {
+		t.Errorf("permissions %q, want %q", got.Text, want)
+	}
+}
