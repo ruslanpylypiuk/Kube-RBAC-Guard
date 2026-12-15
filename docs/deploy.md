@@ -121,7 +121,7 @@ k3s's network policy controller (kube-router) always admits traffic whose source
 
 ## EKS
 
-> Built and tested against an in-process fake of CloudWatch Logs only. It has not yet run against a real EKS cluster: see [Manual capture and end-to-end check](#manual-capture-and-end-to-end-check-not-yet-run).
+> Run once against a real EKS 1.35 cluster, with the collector on a laptop: every check of the demo scenario passed ([results](plan.md#first-real-run-14-dec-2026-eks-135-a-busy-dev-cluster-laptop-collector)). Not tested yet: the collector in the cluster with IRSA or Pod Identity, and the minimal IAM policy below. The run used an admin profile.
 
 On EKS the API server is AWS's, so neither its log file nor its webhook flags are yours. EKS ships the audit log to CloudWatch Logs, log group `/aws/eks/<cluster>/cluster`, streams `kube-apiserver-audit-*`. The collector reads it with `FilterLogEvents`, the one AWS permission it needs, and reads RBAC from the Kubernetes API as in the other modes. It runs in the cluster from the chart, or on a laptop.
 
@@ -157,7 +157,7 @@ The whole AWS policy (account `111122223333`, region `us-west-2` and cluster `de
 }
 ```
 
-Both ARNs name the same log group: IAM has evaluated `FilterLogEvents` against either form. Which one suffices is a check in the [manual run](#manual-capture-and-end-to-end-check-not-yet-run). Nothing else is needed: no `DescribeLogGroups`, no write. The collector finds the region and credentials with the default AWS chain: environment variables, the shared profile (SSO included), IRSA, EKS Pod Identity, then the instance role.
+Both ARNs name the same log group: IAM has evaluated `FilterLogEvents` against either form. Which one suffices is step 8 of the [manual run](#manual-capture-and-end-to-end-check). Nothing else is needed: no `DescribeLogGroups`, no write. The collector finds the region and credentials with the default AWS chain: environment variables, the shared profile (SSO included), IRSA, EKS Pod Identity, then the instance role.
 
 ```bash
 aws iam create-policy --policy-name kuberbacguard-read-audit --policy-document file://policy.json
@@ -218,9 +218,9 @@ Kubelet node-lease updates are logged by the EKS audit policy, every 10 seconds 
 
 There is no idle gap after a restart, unlike webhook mode: the log keeps the records of the downtime, and the restart reads them.
 
-### Manual capture and end-to-end check (not yet run)
+### Manual capture and end-to-end check
 
-Run once against a disposable EKS cluster, with an AWS profile that may change that cluster. It turns on audit logging (CloudWatch ingestion charges apply) and creates the namespace `demo`. None of it has been run yet. Each step lists what it settles.
+Run once against a disposable EKS cluster, with an AWS profile that may change that cluster. It turns on audit logging (CloudWatch ingestion charges apply) and creates the namespace `demo`. Steps 1 to 7 passed on 14 Dec 2026, step 6 without meeting a truncated line. Step 8, in the cluster with the minimal policy, has not been run yet. The table after the steps says what each one settles.
 
 ```bash
 export AWS_PROFILE=<profile> AWS_REGION=us-west-2 CLUSTER=<eks cluster> CTX=<kube context of that cluster>
