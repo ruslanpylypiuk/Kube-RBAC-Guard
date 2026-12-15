@@ -265,6 +265,12 @@ make e2e-k3s-ui            # the same, then serve the database and check the UI'
 make e2e-k3s-incluster     # the same with the chart installed, in file mode with the UI and in webhook mode
 ```
 
+A Gemini model also reviews each pull request against [a rubric](hack/aireview/scorers/no-false-unused/scorer.md) centred on false `Unused` verdicts. It leaves one comment and never blocks a merge. It needs the `GEMINI_API_KEY` repository secret and is skipped without it. The `AI_REVIEW_MODEL` repository variable picks another model. To run it on your branch:
+
+```bash
+GEMINI_API_KEY=... go run ./hack/aireview -base origin/main
+```
+
 &nbsp;
 
 ---

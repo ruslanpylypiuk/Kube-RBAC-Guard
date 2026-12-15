@@ -1,0 +1,61 @@
+name: ai-review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    # Forks and Dependabot get no secrets.
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: look for the API key
+        id: key
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "found=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::AI review skipped: the GEMINI_API_KEY secret is not set"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.found
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        if: steps.key.outputs.found
+        with:
+          go-version-file: go.mod
+      - name: review
+        if: steps.key.outputs.found
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL: ${{ vars.AI_REVIEW_MODEL || 'gemini-4-hydrogen' }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          go run ./hack/aireview -base "$BASE" -head "$HEAD" -model "$MODEL" -repo-url "$REPO_URL" -out "$RUNNER_TEMP/review.md"
+          cat "$RUNNER_TEMP/review.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: comment
+        if: steps.key.outputs.found
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --edit-last --create-if-none --body-file "$RUNNER_TEMP/review.md"
