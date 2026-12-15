@@ -102,9 +102,9 @@ type Store interface {
 | Later need | Implementation | Cursor |
 |---|---|---|
 | Webhook audit backend (phase 2, built) | `source.Webhook`: HTTPS receiver of `EventList` batches, acknowledged after `Flush` commits | none (push). Redeliveries dedupe by `(request, stage)` |
-| EKS (phase 3) | `source.CloudWatch` | log stream token and timestamp |
-| AKS (phase 3) | `source.EventHub` or Log Analytics query on `AKSAudit` | partition offset or timestamp |
-| GKE (phase 3) | `source.CloudLogging` | timestamp and insert ID |
+| EKS (phase 3, built) | `source.Cloud`, a two-pass reader for logs that arrive late, over `source.CloudWatch` (`FilterLogEvents`) | head and late positions `{t, ids}`, the saved lateness and the silence detector, versioned |
+| AKS (later) | storage-account blobs of `kube-audit`, read by offset | blob names and byte offsets |
+| GKE (later) | Cloud Logging `entries.list` and a `LogEntry` to Event mapper | receive time and insert ID |
 | Multi-cluster (phase 5) | `store.Postgres`, same schema | unchanged |
 | Central service (phase 5) | `store.Remote`: `Flush` over HTTP to a server that wraps `store.Postgres` | unchanged |
 | Dangerous permissions (phase 4) | a risk table in `analyze/tables.go` and a `Risk` field on `Finding` | n/a |
@@ -124,9 +124,10 @@ A is chosen because it has the fewest moving parts that work today, and B is A p
 | kind, k3d (local) | host process | bind-mounted audit directory (`.kind-audit/`, `.k3s-audit/`) |
 | k3s, kubeadm, one API server | DaemonSet on control-plane nodes (Helm chart, `mode: file`) | `hostPath` `/var/log/kubernetes`, read-only |
 | Any self-managed, including several API servers | single-replica Deployment and NodePort Service (Helm chart, `mode: webhook`) | API server `--audit-webhook-config-file` pointing at `https://127.0.0.1:<nodePort>/` |
+| EKS | single-replica Deployment (Helm chart, `mode: eks`), or a process on a laptop | CloudWatch Logs with `logs:FilterLogEvents` on the cluster's log group, through IRSA, Pod Identity or a profile |
+| AKS, GKE (later) | the same, per cloud | cloud log API with read-only IAM |
 
-Installation, the webhook kubeconfig and metrics are in [deploy.md](deploy.md).
-| EKS, AKS, GKE | Deployment or job outside the cluster (phase 3) | cloud log API with read-only IAM |
+Installation, the webhook kubeconfig, the EKS IAM policy and metrics are in [deploy.md](deploy.md).
 
 ## Local testing on k3s
 
