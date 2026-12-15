@@ -10,7 +10,7 @@
 ✅ Built on audit logs          ✅ Read-only, no cluster writes    ✅ Single static binary
 ✅ File or webhook collection   ✅ Helm chart + Prometheus         ✅ Narrower-rule suggestions
 ✅ kind, k3s, kubeadm           ✅ JSON and Markdown reports       ✅ Never guesses "Unused"
-✅ EKS audit log from CloudWatch Logs, read-only (not yet run on a real cluster)
+✅ EKS audit log from CloudWatch Logs, read-only
 </pre>
 
 ---
@@ -366,7 +366,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 | Cluster | Audit source | Status |
 |---|---|---|
 | kind, k3s, k3d, kubeadm | Log file or webhook | ✅ Tested |
-| EKS | CloudWatch Logs `/aws/eks/<cluster>/cluster` | Built, tested against a fake of the API. Not yet run on a real cluster |
+| EKS | CloudWatch Logs `/aws/eks/<cluster>/cluster` | ✅ Tested on EKS 1.35 with the collector outside the cluster. Running it in the cluster with its own IAM role is not tested yet |
 | AKS | Diagnostic setting `kube-audit` (not `kube-audit-admin`, which omits reads) | Later |
 | GKE | Cloud Logging, with Data Access logs on | Later |
 
@@ -376,8 +376,8 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 
 - [x] **Phase 1.** Audit log collection, rule matching, verdicts, narrowing suggestions, JSON and Markdown reports
 - [x] **Phase 2.** In-cluster collection in file and webhook mode, Helm chart, Prometheus metrics
-- [ ] **Phase 2b.** Read-only web UI: `serve` with sign-in and the view API (built), the map front end (in progress)
-- [ ] **Phase 3.** EKS log source from CloudWatch Logs (built, awaiting a run on a real cluster), published container image. AKS and GKE later
+- [x] **Phase 2b.** Web UI: `serve` with sign-in, an interactive map of who uses what, and exceptions
+- [ ] **Phase 3.** EKS log source from CloudWatch Logs (done). Still to do: a run in an EKS cluster with its own IAM role, and a published container image. AKS and GKE later
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [ ] **Phase 5.** Generated least-privilege Roles, Postgres store, multi-cluster view
 

@@ -407,7 +407,7 @@ The built UI was reviewed for UX and code by Gemini 4 Neon and Claude Fable 5.2;
 
 Goal: collect on EKS, where the operator can neither read the API server's audit file nor set an audit webhook. EKS ships the audit log to CloudWatch Logs, so one `Source` reads it with one read-only AWS permission. Normalization, storage and analysis stay as built, with three additions: gaps in event time that analysis uses, per-class coverage (`seen`), and observability rows for the requests EKS's own audit policy drops. AKS and GKE are designed but deferred to [later phases](#later-phases).
 
-Status: built and tested against in-process fakes (an in-memory log with a fake clock, and an `httptest` CloudWatch Logs endpoint driving the real AWS SDK client), and run once from a laptop against a real EKS cluster ([first real run](#first-real-run-14-dec-2026-eks-135-a-busy-dev-cluster-laptop-collector)). Not yet run in-cluster with IRSA: [what a real capture must settle](#what-a-real-capture-must-settle) lists what is unproven, and [docs/deploy.md](deploy.md#manual-capture-and-end-to-end-check-not-yet-run) gives the manual procedure. Facts below come from AWS documentation ([sources](#sources-phase-3)) unless marked inferred.
+Status: built and tested against in-process fakes (an in-memory log with a fake clock, and an `httptest` CloudWatch Logs endpoint driving the real AWS SDK client), and run once from a laptop against a real EKS cluster ([first real run](#first-real-run-14-dec-2026-eks-135-a-busy-dev-cluster-laptop-collector)). Not yet run in-cluster with IRSA: [what a real capture must settle](#what-a-real-capture-must-settle) lists what is unproven, and [docs/deploy.md](deploy.md#manual-capture-and-end-to-end-check) gives the manual procedure. Facts below come from AWS documentation ([sources](#sources-phase-3)) unless marked inferred.
 
 ### What EKS delivers
 
@@ -575,7 +575,7 @@ The HTML report is dropped: the UI covers reading and drilling down, and Markdow
 - [x] Through the collector and store: the `kind` fixture in CloudWatch envelopes, some late enough for the late pass, over two runs, gives the file source's usage and counts; a truncated line counts at the record's time (`internal/source/eks_collect_test.go`).
 - [x] The command: misplaced flags refused, no region refused, two one-shot runs through the real flags and AWS configuration with no gap and no idle gap (`cmd/kuberbacguard/collect_test.go`). Metrics (`TestSourceMetrics`).
 - [x] `make chart-check`: `mode: eks` is one non-root replica, mounts only the database and `/tmp`, serves only metrics, has no webhook Service, passes the flags, carries the IRSA annotation, keeps the list-only ClusterRole; no cluster name or region, or a bad duration, is refused.
-- [ ] Manual, on a real cluster: [docs/deploy.md](deploy.md#manual-capture-and-end-to-end-check-not-yet-run). `demo/excess` passes the phase 1 predicate from the laptop and from the chart with only the permission above. Record the lateness (median, 99th percentile, maximum), the heartbeat, truncation, the requests made and the cost here.
+- [ ] Manual, on a real cluster: [docs/deploy.md](deploy.md#manual-capture-and-end-to-end-check). `demo/excess` passes the phase 1 predicate from the laptop and from the chart with only the permission above. Record the lateness (median, 99th percentile, maximum), the heartbeat, truncation, the requests made and the cost here.
 
 ### What a real capture must settle
 
