@@ -1,9 +1,9 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
-import { $, esc, clamp, plural, f1, iconHtml, markHtml, loadIcons } from './util.js';
+import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, changeException } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
-  subjectKey, scopeText, dateText, untilText,
+  subjectKey, scopeText, dateText, untilText, dangerLists, actionText, permissionsText, reasonsText,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
@@ -99,6 +99,7 @@ function render() {
   }
   drawIdle();
   drawNotice();
+  drawDangers();
   drawCandidates();
   drawExceptions();
   // the label hides in a narrow window; the switch keeps its name
@@ -133,11 +134,15 @@ function redraw() {
   applyFocus();
 }
 
-/* "Hide system identities": on, no control-plane or kube-system identity is on the map, in the candidates or in search. */
-function showSystem() {
-  st.hideSystem = false;
-  $('#sys').checked = false;
+/* "Hide system identities": on, no control-plane or kube-system identity is on the map, in the header's lists or in search. */
+function setHideSystem(on) {
+  st.hideSystem = on;
+  $('#sys').checked = on;
+  drawDangers();
   drawCandidates();
+}
+function showSystem() {
+  setHideSystem(false);
   redraw();
 }
 
@@ -168,10 +173,14 @@ const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).s
 function drawNotice() {
   $('#lossText').innerHTML = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>Some activity is missing from the audit log.</b> '}${esc(line)}</p>`).join('');
   $('#loss').hidden = !M.dataLoss.length;
+  const short = shortWindowHtml();
+  $('#noticeText').innerHTML = short;
+  $('#notice').hidden = !short || stored(NOTICE_KEY) === noticeKey();
+}
+function shortWindowHtml() {
   const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
-  $('#noticeText').innerHTML = `<b>Observed for ${esc(span(w))}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
-    + 'Collect for at least 7 days before removing anything.';
-  $('#notice').hidden = !(ms > 0 && ms < SHORT_WINDOW_MS && stored(NOTICE_KEY) !== noticeKey());
+  return ms > 0 && ms < SHORT_WINDOW_MS ? `<b>Observed for ${esc(span(w))}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
+    + 'Collect for at least 7 days before removing anything.' : '';
 }
 $('#noticeClose').addEventListener('click', () => {
   try { localStorage.setItem(NOTICE_KEY, noticeKey()); } catch { /* private mode: dismissed for this page */ }
@@ -187,6 +196,7 @@ function drawLegend(focused) {
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
       + `<span><i class="chip unused">get</i>${M.unusedLabel}, removal candidate</span>`
+      + (focused.stats.danger ? `<span><i class="chip unused danger">${markHtml('danger')}get</i>dangerous, look here first</span>` : '')
       + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: never used, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
@@ -233,7 +243,7 @@ function drawFocusChain(quiet) {
   chainAt = null;
   if (!p) { chainEl.innerHTML = ''; return; }
   chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
-    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, offerExcept: !M.readOnly });
+    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly });
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
 }
@@ -242,11 +252,7 @@ function drawFocusChain(quiet) {
 function pin(id, focus = false) {
   held = false;
   const was = st.pin, node = id && M.byId.get(id);
-  if (node && node.system && st.hideSystem) {
-    st.hideSystem = false;
-    $('#sys').checked = false;
-    drawCandidates();
-  }
+  if (node && node.system && st.hideSystem) setHideSystem(false);
   // a node inside a collapsed namespace: open the namespace first
   if (id && !L.pos.has(id) && M.byId.has(id)) {
     st.ns = M.byId.get(id).ns;
@@ -685,7 +691,7 @@ async function removeException(button) {
 
 /* ---------- controls ---------- */
 $('#up').addEventListener('click', () => openNamespace(null));
-$('#sys').addEventListener('change', e => { st.hideSystem = e.target.checked; if (M) { drawCandidates(); redraw(); } });
+$('#sys').addEventListener('change', e => { if (M) { setHideSystem(e.target.checked); redraw(); } else st.hideSystem = e.target.checked; });
 idleSel.addEventListener('change', async () => {
   idleHints(false);
   st.idle = idleSel.value === 'all' ? '' : idleSel.value;
@@ -765,7 +771,7 @@ results.addEventListener('pointerdown', e => {
   if (item) { e.preventDefault(); choose(options[+item.id.slice(1)]); }
 });
 
-/* ---------- the header's lists: removal candidates and exceptions, each behind a button ---------- */
+/* ---------- the header's lists: dangerous permissions, removal candidates and exceptions, each behind a button ---------- */
 const popovers = [];
 /* A list that opens under its button, one at a time, kept inside the window; the arrow keys move between its buttons. */
 function popover(btn, box) {
@@ -785,14 +791,52 @@ function popover(btn, box) {
   btn.addEventListener('click', e => p.show(box.hidden, e.detail === 0));
   box.addEventListener('keydown', e => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
     const items = [...box.querySelectorAll('button:not(:disabled)')], at = items.indexOf(document.activeElement);
-    items[clamp(at + (e.key === 'ArrowDown' ? 1 : -1), 0, items.length - 1)].focus();
+    const next = items[at + (e.key === 'ArrowDown' ? 1 : -1)];
+    // past the last one the key scrolls the list to the text after it
+    if (next) { e.preventDefault(); next.focus(); }
   });
   popovers.push(p);
   return p;
 }
 addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidden && !p.btn.parentElement.contains(e.target)) p.show(false); });
+
+/* The dangerous permissions: what to remove, what to narrow, and what nobody can tell from the audit log, each with the
+   safe thing to do or why there is none. A pick flies to the identity and pins it. What is left out is always counted,
+   so an empty list does not read as nothing dangerous. */
+const riskBtn = $('#riskBtn'), riskList = $('#riskList'), risks = popover(riskBtn, riskList);
+function drawDangers() {
+  const d = dangerLists(M, st.hideSystem), { catalogue, managed, excepted } = M.report.risks, short = shortWindowHtml();
+  $('#riskN').textContent = d.n;
+  riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} to remove or narrow`);
+  const row = (r, text) => {
+    const who = `${r.subject.kind} ${r.subject.namespace ? r.subject.namespace + '/' : ''}${r.subject.name}${r.everyone ? ', everyone' : ''}`;
+    return `<li><button type="button" data-id="${esc(r.node.id)}">${iconHtml(r.node.kind)}<span><b>${esc(r.node.name)} <i>${esc(who)}</i></b>`
+      + `<code title="${esc(permissionsText(r.permissions, Infinity))}">${esc(permissionsText(r.permissions))}</code>`
+      + `<small>${esc(catalogue[r.ids[0]] + (r.ids.length > 1 ? ` Also ${r.ids.slice(1).join(', ')}.` : ''))}</small>`
+      + `<small class="when">${esc(`${r.role.kind} ${r.role.name}, rule ${r.ruleIndex}, via ${r.binding.kind} ${r.binding.name}`)}</small>`
+      + `<small class="do"${r.why ? ` title="${esc(r.why)}"` : ''}>${esc(text)}</small></span><em class="level ${esc(r.level)}">${esc(r.level)}</em></button></li>`;
+  };
+  const part = (title, intro, rows, text) => `<section><h3>${title} <span>${rows.length}</span></h3>`
+    + (rows.length ? `<p>${esc(intro)}</p><ol>${rows.map(r => row(r, text(r))).join('')}</ol>` : '<p>None.</p>') + '</section>';
+  $('#riskParts').innerHTML = (short ? `<p class="short">${short}</p>` : '')
+    + part('Remove first', `${sentence(M.unusedLabel)}.`, d.remove, r => actionText(r, false))
+    + part('Narrow first', `Wildcards that reach dangers ${M.unusedLabel}.`, d.narrow, r => actionText(r, true))
+    + part('Review by hand', 'The audit log cannot tell whether these were used, or everyone holds them.', d.review, r => sentence(reasonsText(r.why)) + '.')
+    + (d.hidden ? `<p class="unhide"><button type="button" data-unhide>${d.hidden} more in system identities</button></p>` : '')
+    + `<p class="left-out">Left out: ${managed} that Kubernetes manages, ${excepted} that an exception keeps. These lists cover ways to become another identity, `
+    + 'read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.</p>';
+}
+riskList.addEventListener('click', e => {
+  const item = e.target.closest('button[data-id]');
+  if (item) { risks.show(false); pin(item.dataset.id, true); }
+  else if (e.target.closest('[data-unhide]')) {
+    showSystem();
+    riskList.scrollTop = 0;
+    const first = riskList.querySelector('button');
+    if (first) first.focus();
+  }
+});
 
 /* The removal candidates, most to remove first, as the switch leaves them; a last row counts those it hides and shows
    them. A pick flies to it and pins it. */

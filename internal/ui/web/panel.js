@@ -2,9 +2,9 @@
    exceptions that keep never-used permissions, with the actions that add and remove them. */
 import {
   CLUSTER, MANAGED_TIP, bindingsOf, roleKey, subjectKey, staysInRole, verbOrder, verdictClass, roleManaged,
-  managedBinding, exceptedTip, untilText, scopeText, dateText,
+  managedBinding, exceptedTip, untilText, scopeText, dateText, permName, dangerOf, dangerTip,
 } from './model.js';
-import { esc, plural, fmt, iconHtml, markHtml } from './util.js';
+import { esc, plural, sentence, fmt, iconHtml, markHtml } from './util.js';
 
 const GRID_ROWS = 12;
 
@@ -81,16 +81,17 @@ function ruleGrid(rule, model, managed, bi, ri) {
     if (!p) return '<td></td>';
     const cls = verdictClass(p.verdict, managed), what = `${p.verb} ${row.name}: `;
     if (cls === 'excepted') return `<td class="excepted" title="${esc(exceptedTip(model.exceptions.get(p.exception)))}" aria-label="${esc(what + 'excepted')}">${markHtml('excepted')}</td>`;
+    const danger = dangerOf(p, managed), tip = danger ? ` ${dangerTip(danger, model.report.risks.catalogue)}` : '', mark = danger ? markHtml('danger') : '';
     if (cls === 'unused' && offer) {
       return `<td class="unused"><button class="cell" type="button" data-except="permission" data-b="${bi}" data-r="${ri}" data-p="${p.pi}"`
-        + ` title="${esc(sentence(unusedLabel))}. Except it…" aria-label="${esc(`${p.verb} ${row.name}: ${unusedLabel}. Except it`)}">`
-        + `<span class="z">0</span><span class="ex">Except</span></button></td>`;
+        + ` title="${esc(sentence(unusedLabel) + '.' + tip)} Except it…" aria-label="${esc(`${p.verb} ${row.name}: ${unusedLabel}.${tip} Except it`)}">`
+        + `<span class="z">${mark}0</span><span class="ex">Except</span></button></td>`;
     }
-    const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel)
+    const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel) + '.' + tip
       : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `Cannot be observed${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
-    const said = cls === 'used' ? `used, ${plural(p.count, 'request')}` : cls === 'unused' ? unusedLabel
+    const said = cls === 'used' ? `used, ${plural(p.count, 'request')}` : cls === 'unused' ? unusedLabel + '.' + tip
       : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : 'cannot be observed';
-    return `<td class="${cls}" title="${esc(title)}" aria-label="${esc(what + said)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? '0' : '?'}</td>`;
+    return `<td class="${cls}" title="${esc(title)}" aria-label="${esc(what + said)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? mark + '0' : '?'}</td>`;
   }).join('') + '</tr>';
   // the rows past the first few wait in a hidden body, for a wildcard rule that lists every resource
   const more = rows.length > GRID_ROWS ? `<tbody class="more" hidden>${rows.slice(GRID_ROWS).map(tr).join('')}</tbody>` : '';
@@ -107,8 +108,6 @@ function reasonsHtml(reason) {
   return `<details class="reasons"><summary>Why parts of it cannot be observed: ${parts.length} reasons</summary>`
     + `<ul>${parts.map(p => `<li>${esc(sentence(p))}.</li>`).join('')}</ul></details>`;
 }
-
-const sentence = s => s[0].toUpperCase() + s.slice(1);
 
 const unusedIn = r => (r.permissions || []).filter(p => p.verdict === 'Unused').length;
 const exceptedIn = r => (r.permissions || []).some(p => p.verdict === 'Excepted');
@@ -196,7 +195,6 @@ const DURATION_LABELS = { '7d': '1 week', '30d': '1 month', never: 'Forever' };
 const DEFAULT_DURATION = '30d';
 
 const identityOf = node => node.type === 'workload' ? `${node.ns}/${node.sa}` : node.ns === CLUSTER ? node.name : `${node.ns}/${node.name}`;
-const permName = p => p.nonResourceURL || p.resource + (p.apiGroup ? '.' + p.apiGroup : '');
 const unusedOf = b => (b.rules || []).reduce((n, r) => n + unusedIn(r), 0);
 
 /* What an except action in the panel of node covers: the request bodies (without duration and reason), how many findings

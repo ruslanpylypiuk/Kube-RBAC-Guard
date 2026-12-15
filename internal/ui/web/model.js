@@ -50,12 +50,18 @@ export const MANAGED_TIP = 'Managed by Kubernetes: the API server restores roles
 export const verdictClass = (verdict, managed = false) => verdict === 'Used' ? 'used' : verdict === 'Unused' ? (managed ? 'managed' : 'unused')
   : verdict === 'Excepted' ? 'excepted' : 'unobs';
 
-/* unused counts only the unused permissions the operator can remove; managed and excepted count the rest. */
+/* What marks a permission as dangerous: its High or Critical risk, when nobody uses it and the operator can remove it. */
+export const dangerOf = (p, managed = false) => p.risk && p.risk.level !== 'Medium' && verdictClass(p.verdict, managed) === 'unused' ? p.risk : null;
+export const dangerTip = (risk, catalogue) => `${risk.level}: ${catalogue[risk.id]}`;
+
+/* unused counts only the unused permissions the operator can remove; managed and excepted count the rest. danger counts
+   the unused ones marked as dangerous. */
 export function countPerms(subject) {
-  const c = { used: 0, unused: 0, managed: 0, excepted: 0, unobs: 0, total: 0 };
+  const c = { used: 0, unused: 0, managed: 0, excepted: 0, unobs: 0, total: 0, danger: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) for (const p of r.permissions || []) {
     c.total++;
     c[verdictClass(p.verdict, managedBinding(b))]++;
+    if (dangerOf(p, managedBinding(b))) c.danger++;
   }
   return c;
 }
@@ -85,6 +91,47 @@ export function candidateText(n, unusedLabel = 'never used') {
   const whole = n.removals.filter(r => r.whole).length, leave = n.removals.length - whole;
   return [whole && `delete ${whole === 1 ? 'a binding' : whole + ' bindings'}`, leave && `leave ${leave === 1 ? 'a binding' : leave + ' bindings'}`,
     `${n.stats.unused} ${unusedLabel}`].filter(Boolean).join(' · ');
+}
+
+/* The dangerous permissions as the switch leaves them, each row with the node of its identity. A broad group, such as
+   system:authenticated, is never hidden: everyone holds what it holds. hidden counts the rows the switch hides, n the
+   ones with something to do. */
+export function dangerLists(model, hideSystem) {
+  const nodes = new Map();
+  for (const n of model.nodes) if (!nodes.has(n.skey)) nodes.set(n.skey, n);
+  let hidden = 0;
+  const pick = rows => rows.map(row => ({ ...row, node: nodes.get(subjectKey(row.subject)) })).filter(row => {
+    const shown = row.everyone || !hideSystem || !row.node.system;
+    if (!shown) hidden++;
+    return shown;
+  });
+  const risks = model.report.risks, remove = pick(risks.remove), narrow = pick(risks.narrow), review = pick(risks.review);
+  return { remove, narrow, review, hidden, n: remove.length + narrow.length };
+}
+/* "a; b; +3 more": the first of the reasons the audit log cannot show something. */
+export function reasonsText(why, max = 2) {
+  const all = why.split('; ');
+  return all.length > max ? `${all.slice(0, max).join('; ')}; +${all.length - max} more` : why;
+}
+/* The safe action of a row. A wildcard is partly in use: only its dangers go, once the uses the log cannot show are
+   ruled out. */
+export function actionText(row, wildcard) {
+  const check = row.why ? ` First rule out uses the audit log cannot show: ${reasonsText(row.why, 1)}.` : '';
+  const ref = o => `${o.kind} ${o.namespace ? o.namespace + '/' : ''}${o.name}`;
+  if (row.action === 'RemoveSubject') return `Take the identity out of ${ref(row.binding)}, or delete the binding if it has no other subject.`;
+  if (row.action === 'EditRole') {
+    const where = row.targets.map(t => `${ref(t.role)}, rule ${t.ruleIndex}`).join('; ');
+    return wildcard ? `Replace the wildcard in ${where} with what the identity uses. No other identity needs it there.${check}` : `Drop it from ${where}. No other identity needs it there.`;
+  }
+  return `Give the identity its own role ${wildcard ? 'with only what it uses' : 'without it'}. ${ref(row.role)} stays as it is: others need it, or an edit would not last.${check}`;
+}
+export const permName = p => p.nonResourceURL || p.resource + (p.apiGroup ? '.' + p.apiGroup : '');
+/* "get, list secrets; create pods; +2 more" */
+export function permissionsText(permissions, max = 3) {
+  const verbs = new Map();
+  for (const p of permissions) verbs.set(permName(p), [...(verbs.get(permName(p)) || []), p.verb]);
+  const all = [...verbs].map(([name, list]) => `${list.join(', ')} ${name}`);
+  return (all.length > max ? [...all.slice(0, max), `+${all.length - max} more`] : all).join('; ');
 }
 
 /* What search finds a node by: its own names (name, namespace, ServiceAccount), then the roles, bindings and resources

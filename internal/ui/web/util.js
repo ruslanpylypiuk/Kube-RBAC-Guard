@@ -4,6 +4,7 @@ const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '
 export const esc = s => String(s).replace(/[&<>"']/g, c => ENTITIES[c]);
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export const plural = (n, word, many = word + 's') => `${n} ${n === 1 ? word : many}`;
+export const sentence = s => s[0].toUpperCase() + s.slice(1);
 export const fmt = n => n >= 10000 ? Math.round(n / 1000) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
 export const f1 = v => v.toFixed(1);
 
@@ -54,8 +55,9 @@ export async function loadIcons() {
 }
 
 /* Verdict marks: filled for used, hollow for never used (amber, or grey when Kubernetes manages it), dashed for unobservable,
-   a small clock for excepted. */
+   a small clock for excepted, and a filled triangle for never used and dangerous. */
 export const markSvg = (cls, cx, cy, r = 3.2) => cls === 'excepted'
   ? `<g class="mark excepted"><circle cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/><path d="M${f1(cx)},${f1(cy - r * .6)}V${f1(cy)}L${f1(cx + r * .45)},${f1(cy + r * .3)}"/></g>`
+  : cls === 'danger' ? `<path class="mark danger" d="M${f1(cx)},${f1(cy - r)}L${f1(cx + r * 1.1)},${f1(cy + r * .85)}H${f1(cx - r * 1.1)}Z"/>`
   : `<circle class="mark ${cls}" cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/>`;
 export const markHtml = cls => `<svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true">${markSvg(cls, 0, 0, 3.6)}</svg>`;
