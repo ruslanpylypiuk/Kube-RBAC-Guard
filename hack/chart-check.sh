@@ -15,14 +15,18 @@ check() { # description, command...
 	fi
 }
 
+# yqs drops the blank lines yq leaves for a document's comments.
+yqs() { yq -N "$@" | sed '/^$/d'; }
+
 values() {
 	case $1 in
 	file) echo "--set mode=file" ;;
 	webhook-tls) echo "--set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls" ;;
 	webhook-http) echo "--set mode=webhook --set webhook.insecureHTTP=true" ;;
+	eks) echo "--set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2" ;;
 	esac
 }
-for name in file webhook-tls webhook-http; do
+for name in file webhook-tls webhook-http eks; do
 	# shellcheck disable=SC2046
 	check "helm lint $name" helm lint --quiet "$CHART" $(values "$name")
 	# shellcheck disable=SC2046
@@ -33,6 +37,7 @@ for name in file webhook-tls webhook-http; do
 	kinds=$(yq -N '.kind' <<<"$out" | sort | tr '\n' ' ')
 	case $name in
 	file) want="ClusterRole ClusterRoleBinding DaemonSet PersistentVolumeClaim Service ServiceAccount " ;;
+	eks) want="ClusterRole ClusterRoleBinding Deployment PersistentVolumeClaim Service ServiceAccount " ;;
 	*) want="ClusterRole ClusterRoleBinding Deployment PersistentVolumeClaim Service Service ServiceAccount " ;;
 	esac
 	check "$name renders $want" test "$kinds" = "$want"
@@ -50,6 +55,35 @@ check "webhook NodePort is 30443" \
 check "webhook without TLS or insecureHTTP is refused" \
 	bash -c "! helm template kbg '$CHART' --set mode=webhook >/dev/null 2>&1"
 check "an unknown mode is refused" bash -c "! helm template kbg '$CHART' --set mode=both >/dev/null 2>&1"
+
+# eks: one non-root replica reading CloudWatch Logs; no host path, webhook
+# port, webhook Service or TLS; the IRSA role arrives as a ServiceAccount
+# annotation.
+eks=$(helm template kbg "$CHART" --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 \
+	--set 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::111122223333:role/kbg')
+eks_deploy=$(yq 'select(.kind == "Deployment")' <<<"$eks")
+eksc() { yq -o=json -I=0 ".spec.template.spec | $1" <<<"$eks_deploy"; }
+check "eks mode is one non-root replica" \
+	test "$(yq '[.spec.replicas, .spec.template.spec.securityContext.runAsNonRoot] | join(",")' <<<"$eks_deploy")" = 1,true
+check "eks mode mounts only the database and /tmp" \
+	test "$(eksc '[.volumes[] | keys | .[] | select(. != "name")]')/$(eksc '[.containers[0].volumeMounts[].name]')" = '["persistentVolumeClaim","emptyDir"]/["data","tmp"]'
+check "eks mode serves only metrics" test "$(eksc '[.containers[0].ports[].name]')" = '["metrics"]'
+check "eks mode has no webhook Service" \
+	test "$(yq 'select(.kind == "Service") | .metadata.name' <<<"$eks" | tr '\n' ,)" = kbg-kuberbacguard-metrics,
+check "eks mode passes the cluster, region and lateness" \
+	test "$(eksc '[.containers[0].args[] | select(test("^--(mode|eks-cluster|region|since|settle|late|margin)="))]')" = \
+	'["--mode=eks","--eks-cluster=demo","--region=us-west-2","--since=168h","--settle=5m","--late=1h","--margin=2m"]'
+check "eks mode passes a custom log group" \
+	test "$(helm template kbg "$CHART" --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 --set eks.logGroup=/custom/audit |
+		yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(. == "--log-group=*")')" = --log-group=/custom/audit
+check "the ServiceAccount carries the IRSA role annotation" \
+	test "$(yq 'select(.kind == "ServiceAccount") | .metadata.annotations["eks.amazonaws.com/role-arn"]' <<<"$eks")" = arn:aws:iam::111122223333:role/kbg
+check "no ServiceAccount annotations by default" \
+	test "$(helm template kbg "$CHART" | yqs 'select(.kind == "ServiceAccount") | .metadata | has("annotations")')" = false
+check "eks without a cluster name or region is refused" bash -c "! helm template kbg '$CHART' --set mode=eks --set eks.region=us-west-2 >/dev/null 2>&1 &&
+	! helm template kbg '$CHART' --set mode=eks --set eks.clusterName=demo >/dev/null 2>&1"
+check "eks lateness that is not a duration is refused, 0 turns a quiet gap off" bash -c "! helm template kbg '$CHART' --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 --set eks.late=1 >/dev/null 2>&1 &&
+	helm template kbg '$CHART' --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 --set-string eks.classQuietGap=0 | grep -q -- '--class-quiet-gap=0'"
 
 # NetworkPolicy: an empty peer list admits nobody on that port. A rule
 # without `from` would admit every peer.
@@ -82,8 +116,6 @@ check "cluster and extraArgs keep ': '" test "$(yq -o=json -I=0 '[.[] | select(.
 
 # UI: off by default. With it the ClusterRole adds only reads of pods,
 # ReplicaSets and Jobs, and no rendering grants a verb beyond list.
-# yqs drops the blank lines yq leaves for a document's comments.
-yqs() { yq -N "$@" | sed '/^$/d'; }
 check "the UI is off by default" \
 	test "$(helm template kbg "$CHART" | yqs 'select(.kind == "DaemonSet") | [.spec.template.spec.containers[].name] | join(",")')" = collect
 basic_ui=(--set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui)
@@ -101,7 +133,7 @@ check "proxy mode refuses a setup no proxy can reach, allows an outside proxy" b
 check "a refresh that is not a duration is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=often >/dev/null 2>&1"
 check "UI ClusterRole adds reads of pods, replicasets, jobs only" \
 	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]},{"apiGroups":[""],"resources":["pods"],"verbs":["list"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["list"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["list"]}]'
-others=$(for out in "$file" "$hook" "$ui_none" "$ui_basic" "$ui_oidc"; do
+others=$(for out in "$file" "$hook" "$eks" "$ui_none" "$ui_basic" "$ui_oidc"; do
 	yq -N 'select(.kind == "ClusterRole" or .kind == "Role") | .rules[].verbs[]' <<<"$out"
 done | { grep -vx list || true; } | sort -u | tr '\n' ' ')
 check "no rendering grants a verb other than list" test -z "$others"
@@ -149,6 +181,9 @@ check "NOTES for insecureHTTP say http:// and no CA" \
 check "NOTES for TLS say https:// and the CA" \
 	bash -c 'grep -q "https://127.0.0.1:30443/" <<<"$1" && grep -q "certificate-authority-data" <<<"$1"' _ \
 	"$(notes --set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls)"
+check "NOTES for eks name the log group and the IAM action" \
+	bash -c 'grep -q "log group /aws/eks/demo/cluster in us-west-2" <<<"$1" && grep -q "logs:FilterLogEvents" <<<"$1"' _ \
+	"$(notes --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2)"
 
 if [[ $failures -ne 0 ]]; then
 	echo "chart-check: $failures check(s) failed"
