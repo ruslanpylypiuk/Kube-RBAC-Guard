@@ -1,5 +1,7 @@
 # file: a DaemonSet on control-plane nodes tails the API server audit log.
 # webhook: a single-replica Deployment receives the API server audit webhook.
+# eks: a single-replica Deployment reads an EKS cluster's audit log from
+#   CloudWatch Logs (see docs/deploy.md#eks).
 mode: file
 
 # Cluster name recorded with every access; pass the same name to `report`.
@@ -73,6 +75,29 @@ webhook:
     type: NodePort
     port: 443
     nodePort: 30443
+  affinity: {}
+  tolerations: []
+  nodeSelector: {}
+
+eks:
+  # Required: the EKS cluster name and its region.
+  clusterName: ""
+  region: ""
+  # Default /aws/eks/<clusterName>/cluster.
+  logGroup: ""
+  # History read at the first start.
+  since: 168h
+  # The two read passes. Saved in the cursor at the first start; changing
+  # them later needs extraArgs [--reset-cursor] for one start (see
+  # docs/deploy.md#eks).
+  settle: 5m
+  late: 1h
+  margin: 2m
+  # Silences recorded as gaps: of the whole log, and of get, list or watch
+  # requests while others arrive (those make that verb's grants Unobservable).
+  quietGap: 10m
+  classQuietGap: 6h
+  pollInterval: 30s
   affinity: {}
   tolerations: []
   nodeSelector: {}
@@ -158,6 +183,9 @@ networkPolicy:
 
 serviceAccount:
   name: ""
+  # For eks mode with IRSA: eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>.
+  # EKS Pod Identity needs no annotation, only an association for this ServiceAccount.
+  annotations: {}
 
 podAnnotations: {}
 # Soft memory limit for the Go runtime (GOMEMLIMIT), below the container's

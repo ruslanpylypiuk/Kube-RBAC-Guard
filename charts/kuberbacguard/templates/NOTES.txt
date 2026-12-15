@@ -1,4 +1,12 @@
 KubeRBACGuard is collecting in {{ .Values.mode }} mode for cluster "{{ .Values.cluster }}".
+{{- if eq .Values.mode "eks" }}
+
+It reads log group {{ .Values.eks.logGroup | default (printf "/aws/eks/%s/cluster" .Values.eks.clusterName) }} in {{ .Values.eks.region }}. The cluster
+must ship its audit log there (control-plane logging type audit), and the
+pod's AWS role needs logs:FilterLogEvents on that log group: annotate
+ServiceAccount {{ include "kuberbacguard.serviceAccountName" . }} with the role (IRSA), or associate the role with it
+(EKS Pod Identity). See docs/deploy.md#eks.
+{{- end }}
 {{- if eq .Values.mode "webhook" }}
 {{- if .Values.webhook.insecureHTTP }}
 

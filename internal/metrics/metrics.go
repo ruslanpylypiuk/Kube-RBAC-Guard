@@ -27,6 +27,8 @@ type Metrics struct {
 	lastFlush      prometheus.Gauge
 	pendingKeys    prometheus.Gauge
 	webhookBatches *prometheus.CounterVec
+	sourceRequests *prometheus.CounterVec
+	sourceLag      prometheus.Gauge
 }
 
 func New() *Metrics {
@@ -57,8 +59,16 @@ func New() *Metrics {
 			Name: "kuberbacguard_webhook_batches_total",
 			Help: "Webhook requests by HTTP status code answered.",
 		}, []string{"code"}),
+		sourceRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kuberbacguard_source_requests_total",
+			Help: "Log service requests (eks mode) by result: ok, a throttling or server error code, transport, or error.",
+		}, []string{"code"}),
+		sourceLag: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "kuberbacguard_source_lag_seconds",
+			Help: "How far the head pass trails the log service's clock (eks mode); about --settle when keeping up.",
+		}),
 	}
-	m.reg.MustRegister(m.events, m.flushes, m.flushDuration, m.lastFlush, m.pendingKeys, m.webhookBatches,
+	m.reg.MustRegister(m.events, m.flushes, m.flushDuration, m.lastFlush, m.pendingKeys, m.webhookBatches, m.sourceRequests, m.sourceLag,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	for _, r := range eventResults {
 		m.events.WithLabelValues(r)
@@ -83,6 +93,10 @@ func (m *Metrics) Flushed(took time.Duration, err error) {
 func (m *Metrics) PendingKeys(n int) { m.pendingKeys.Set(float64(n)) }
 
 func (m *Metrics) WebhookBatch(code int) { m.webhookBatches.WithLabelValues(strconv.Itoa(code)).Inc() }
+
+func (m *Metrics) SourceRequest(code string) { m.sourceRequests.WithLabelValues(code).Inc() }
+
+func (m *Metrics) SourceLag(d time.Duration) { m.sourceLag.Set(d.Seconds()) }
 
 // Handler serves /metrics, and /healthz, which answers 503 while healthy
 // returns an error.

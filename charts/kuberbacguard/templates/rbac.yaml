@@ -5,6 +5,10 @@ metadata:
   name: {{ include "kuberbacguard.serviceAccountName" . }}
   labels:
     {{- include "kuberbacguard.labels" . | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 ---
 # Read-only, and only list: the code lists the RBAC snapshot used for object
 # names and by `report`, and with the UI the pods, ReplicaSets and Jobs that

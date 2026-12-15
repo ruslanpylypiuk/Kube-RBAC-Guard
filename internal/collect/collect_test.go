@@ -283,7 +283,7 @@ func TestErrDoesNotWaitForAFlush(t *testing.T) {
 	c := New(Config{Cluster: "kind", SourceID: "webhook", FlushInterval: time.Hour}, st)
 	c.normalizer = audit.NewNormalizer("kind", nil, nil, 0)
 	c.usage = map[rbac.AccessKey]*rbac.Usage{}
-	c.RecordGap("make the collector dirty")
+	c.RecordGap(rbac.Gap{Msg: "make the collector dirty"})
 	flushed := make(chan error, 1)
 	go func() { flushed <- c.Flush(context.Background()) }()
 	<-st.entered

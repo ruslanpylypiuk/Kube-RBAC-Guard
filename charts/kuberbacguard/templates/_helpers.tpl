@@ -32,8 +32,11 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 {{- end -}}
 
 {{- define "kuberbacguard.validate" -}}
-{{- if not (has .Values.mode (list "file" "webhook")) -}}
-{{- fail "mode must be file or webhook" -}}
+{{- if not (has .Values.mode (list "file" "webhook" "eks")) -}}
+{{- fail "mode must be file, webhook or eks" -}}
+{{- end -}}
+{{- if and (eq .Values.mode "eks") (or (not .Values.eks.clusterName) (not .Values.eks.region)) -}}
+{{- fail "eks mode needs eks.clusterName and eks.region" -}}
 {{- end -}}
 {{- if and (eq .Values.mode "webhook") (not .Values.webhook.tls.secretName) (not .Values.webhook.insecureHTTP) -}}
 {{- fail "webhook mode needs webhook.tls.secretName, or webhook.insecureHTTP=true" -}}
@@ -165,7 +168,10 @@ pod out of the webhook Service. */}}
 {{- end }}
 {{- end -}}
 
-{{/* The collector container, shared by the DaemonSet and the Deployment. */}}
+{{/* The collector container, shared by the DaemonSet and the Deployment.
+eks mode mounts nothing but the database and /tmp: the AWS SDK reads its
+credentials from the environment and the token files IRSA or Pod Identity
+inject. */}}
 {{- define "kuberbacguard.container" -}}
 - name: collect
   image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -182,6 +188,20 @@ pod out of the webhook Service. */}}
     - {{ printf "--audit-log=%s/%s" (trimSuffix "/" .Values.file.auditLogDir) .Values.file.auditLogFile | quote }}
     - {{ printf "--start=%s" .Values.file.start | quote }}
     - {{ printf "--poll-interval=%s" .Values.file.pollInterval | quote }}
+    {{- else if eq .Values.mode "eks" }}
+    {{- $e := .Values.eks }}
+    - {{ printf "--eks-cluster=%s" $e.clusterName | quote }}
+    - {{ printf "--region=%s" $e.region | quote }}
+    {{- with $e.logGroup }}
+    - {{ printf "--log-group=%s" . | quote }}
+    {{- end }}
+    - {{ printf "--since=%s" $e.since | quote }}
+    - {{ printf "--settle=%s" $e.settle | quote }}
+    - {{ printf "--late=%s" $e.late | quote }}
+    - {{ printf "--margin=%s" $e.margin | quote }}
+    - {{ printf "--quiet-gap=%s" $e.quietGap | quote }}
+    - {{ printf "--class-quiet-gap=%s" $e.classQuietGap | quote }}
+    - {{ printf "--poll-interval=%s" $e.pollInterval | quote }}
     {{- else }}
     - {{ printf "--listen=:%v" .Values.webhook.port | quote }}
     - {{ printf "--max-body-bytes=%d" (int64 .Values.webhook.maxBodyBytes) | quote }}
@@ -233,7 +253,7 @@ pod out of the webhook Service. */}}
     - name: audit
       mountPath: {{ .Values.file.auditLogDir }}
       readOnly: true
-    {{- else if not .Values.webhook.insecureHTTP }}
+    {{- else if and (eq .Values.mode "webhook") (not .Values.webhook.insecureHTTP) }}
     - name: tls
       mountPath: /etc/kuberbacguard/tls
       readOnly: true
@@ -251,7 +271,7 @@ pod out of the webhook Service. */}}
   hostPath:
     path: {{ .Values.file.auditLogDir }}
     type: Directory
-{{- else if not .Values.webhook.insecureHTTP }}
+{{- else if and (eq .Values.mode "webhook") (not .Values.webhook.insecureHTTP) }}
 - name: tls
   secret:
     secretName: {{ .Values.webhook.tls.secretName }}

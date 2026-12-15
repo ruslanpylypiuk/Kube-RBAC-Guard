@@ -1,7 +1,9 @@
 package analyze
 
 import (
+	"slices"
 	"strings"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
@@ -47,6 +49,168 @@ var unobservableResources = []struct {
 	{"nodes/configz", "checked by the kubelet through a SubjectAccessReview"},
 	{"nodes/healthz", "checked by the kubelet through a SubjectAccessReview"},
 	{"nodes/proxy", "only partly observable: access through the API server is logged, direct kubelet access is not"},
+}
+
+// platformRows are requests a managed provider's audit policy never logs
+// (level None), so their absence proves nothing. A row applies to a window
+// with a source of its platform, the source ID's prefix. The EKS rows are the
+// None rules of the published policy, in its order. A row naming users or
+// groups applies only to grants of those subjects; a trailing * in a user or
+// URL is a prefix.
+var platformRows = []struct {
+	Platform  string
+	Users     []string
+	Groups    []string
+	Verbs     []string // empty: every verb
+	Namespace string   // only grants that reach this namespace
+	APIGroup  string
+	Resources []string // empty: every resource of APIGroup
+	URLs      []string // non-resource URLs instead of resources
+}{
+	{Platform: "eks:", Users: []string{"system:kube-proxy"}, Verbs: []string{"watch"}, Resources: []string{"endpoints", "services", "services/status"}},
+	{Platform: "eks:", Users: []string{"kubelet"}, Verbs: []string{"get"}, Resources: []string{"nodes", "nodes/status"}},
+	{Platform: "eks:", Users: []string{"system:node:*"}, Groups: []string{"system:nodes"}, Verbs: []string{"get"}, Resources: []string{"nodes", "nodes/status"}},
+	{Platform: "eks:", Users: []string{"system:kube-controller-manager", "system:kube-scheduler", "system:serviceaccount:kube-system:endpoint-controller"},
+		Verbs: []string{"get", "update"}, Namespace: "kube-system", Resources: []string{"endpoints"}},
+	{Platform: "eks:", Users: []string{"system:apiserver"}, Verbs: []string{"get"}, Resources: []string{"namespaces", "namespaces/status", "namespaces/finalize"}},
+	{Platform: "eks:", Users: []string{"system:kube-controller-manager"}, Verbs: []string{"get", "list"}, APIGroup: "metrics.k8s.io"},
+	{Platform: "eks:", URLs: []string{"/healthz*", "/version", "/swagger*"}},
+	{Platform: "eks:", Resources: []string{"events"}},
+}
+
+var platformNames = map[string]string{"eks:": "EKS"}
+
+// classTracked are the platforms whose policy or settings can leave a class
+// of request (rbac.Classes) out of the log while the rest arrives, so a class
+// never seen in the window is Unobservable there.
+var classTracked = []string{"eks:"}
+
+// platformReasons explains why the window's platforms never log a tuple of g.
+func platformReasons(g rbac.Grant, t tuple, platforms []string) []string {
+	var out []string
+	for _, row := range platformRows {
+		if !slices.Contains(platforms, row.Platform) || !rowSubject(row.Users, row.Groups, g.Subject) ||
+			(row.Namespace != "" && g.Binding.Kind != rbac.KindClusterRoleBinding && g.Binding.Namespace != row.Namespace) ||
+			(len(row.Verbs) > 0 && t.verb != rbacv1.VerbAll && !slices.Contains(row.Verbs, t.verb)) {
+			continue
+		}
+		var what string
+		if t.url != "" {
+			i := slices.IndexFunc(row.URLs, func(u string) bool { return urlsMeet(t.url, u) })
+			if i < 0 {
+				continue
+			}
+			what = row.URLs[i]
+		} else {
+			if len(row.URLs) > 0 {
+				continue
+			}
+			pattern := rbacv1.PolicyRule{APIGroups: []string{t.apiGroup}, Resources: []string{t.resource}}
+			if !rbac.APIGroupMatches(&pattern, row.APIGroup) {
+				continue
+			}
+			i := slices.IndexFunc(row.Resources, func(r string) bool { return resourceCovers(&pattern, r) })
+			switch {
+			case len(row.Resources) == 0:
+				what = "every resource of " + row.APIGroup
+			case i < 0:
+				continue
+			default:
+				what = row.Resources[i]
+			}
+		}
+		who := ""
+		if len(row.Users)+len(row.Groups) > 0 {
+			who = " for " + g.Subject.String()
+		}
+		out = append(out, "the "+platformNames[row.Platform]+" audit policy does not log "+what+who)
+	}
+	return out
+}
+
+func rowSubject(users, groups []string, s rbac.Subject) bool {
+	if len(users)+len(groups) == 0 {
+		return true
+	}
+	if s.Kind == rbac.KindGroup {
+		return slices.Contains(groups, s.Name)
+	}
+	name := s.Username()
+	return slices.ContainsFunc(users, func(u string) bool {
+		if prefix, ok := strings.CutSuffix(u, "*"); ok {
+			return strings.HasPrefix(name, prefix)
+		}
+		return u == name
+	})
+}
+
+// urlsMeet reports whether a rule's non-resource URL can reach a URL of a
+// policy row; either may end in * for a prefix.
+func urlsMeet(rule, row string) bool {
+	rp, ruleAll := strings.CutSuffix(rule, "*")
+	wp, rowAll := strings.CutSuffix(row, "*")
+	switch {
+	case ruleAll && rowAll:
+		return strings.HasPrefix(rp, wp) || strings.HasPrefix(wp, rp)
+	case ruleAll:
+		return strings.HasPrefix(row, rp)
+	case rowAll:
+		return strings.HasPrefix(rule, wp)
+	}
+	return rule == row
+}
+
+// silence is a verb whose class of request was not recorded for part of the
+// analysed window.
+type silence struct{ verb, why string }
+
+// silences lists the classes the window cannot vouch for: a class gap a
+// source recorded inside the window, or, on a platform that can drop a
+// class, a class with no event inside it.
+func silences(w rbac.Window, platforms []string) []silence {
+	var out []silence
+	for _, g := range w.Gaps {
+		if g.Class != "" && g.Overlaps(w.Start, w.End) {
+			verb := strings.TrimPrefix(g.Class, "verb:")
+			out = append(out, silence{verb, "no " + verb + " request was recorded from " + g.From.UTC().Format(time.RFC3339) +
+				" to " + g.To.UTC().Format(time.RFC3339) + " while other requests were"})
+		}
+	}
+	if !slices.ContainsFunc(platforms, func(p string) bool { return slices.Contains(classTracked, p) }) {
+		return out
+	}
+	for _, class := range rbac.Classes {
+		if s, ok := w.Seen[class]; !ok || s.Last.Before(w.Start) {
+			verb := strings.TrimPrefix(class, "verb:")
+			out = append(out, silence{verb, "no " + verb + " request was recorded in the window, so the log may not deliver them"})
+		}
+	}
+	return out
+}
+
+func silenceReasons(t tuple, sil []silence) []string {
+	var out []string
+	for _, s := range sil {
+		switch t.verb {
+		case s.verb:
+			out = append(out, "verb "+s.verb+": "+s.why)
+		case rbacv1.VerbAll:
+			out = append(out, "verb * includes "+s.verb+": "+s.why)
+		}
+	}
+	return out
+}
+
+// platforms are the window's source platforms: each source ID up to and
+// including its first colon.
+func platforms(w rbac.Window) []string {
+	var out []string
+	for _, src := range w.Sources {
+		if i := strings.IndexByte(src, ':'); i > 0 && !slices.Contains(out, src[:i+1]) {
+			out = append(out, src[:i+1])
+		}
+	}
+	return out
 }
 
 func verbMatchesRow(verb, row string) bool {
@@ -118,6 +282,8 @@ var exclusions = []struct {
 	{Kind: rbac.KindUser, Name: "system:k3s-*"},
 	{Kind: rbac.KindUser, Name: "k3s-cloud-controller-manager"},
 	{Kind: rbac.KindUser, Name: "kube-apiserver"},
+	// EKS reserves the eks: prefix for its own control-plane identities.
+	{Kind: rbac.KindUser, Name: "eks:*"},
 	{Kind: rbac.KindGroup, Name: "system:masters"},
 	{Kind: rbac.KindGroup, Name: "system:nodes"},
 	{Kind: rbac.KindServiceAccount, Name: "*", Namespace: "kube-system"},

@@ -180,10 +180,17 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 	}
 
+	srcPlatforms := platforms(w)
+	silent := silences(w, srcPlatforms)
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule, nameReason(g.Rule, w))}
+		for ti := range st.tuples {
+			t := &st.tuples[ti]
+			t.reasons = append(t.reasons, platformReasons(g, *t, srcPlatforms)...)
+			t.reasons = append(t.reasons, silenceReasons(*t, silent)...)
+		}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
 		if g.Subject.Kind == rbac.KindGroup {

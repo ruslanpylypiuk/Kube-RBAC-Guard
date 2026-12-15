@@ -1,13 +1,14 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of two modes, installed by the Helm chart in [`charts/kuberbacguard`](../charts/kuberbacguard). Both modes write the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it.
+The collector runs inside the cluster in one of three modes, installed by the Helm chart in [`charts/kuberbacguard`](../charts/kuberbacguard). Every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it.
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
 | `file` | DaemonSet on control-plane nodes | `/var/log/kubernetes/audit.log` through a read-only `hostPath` | `--audit-log-path` (already set for phase 1) |
 | `webhook` | single-replica Deployment and a NodePort Service | audit batches POSTed by the API server | `--audit-webhook-config-file` pointing at the Service |
+| `eks` | single-replica Deployment, no Service but metrics | the EKS audit log in CloudWatch Logs | nothing: turn on control-plane logging type `audit` ([EKS](#eks)) |
 
-Both need the audit policy from [`hack/kind/audit-policy.yaml`](../hack/kind/audit-policy.yaml): every request at `level: Metadata`, `omitStages: [RequestReceived]`.
+`file` and `webhook` need the audit policy from [`hack/kind/audit-policy.yaml`](../hack/kind/audit-policy.yaml): every request at `level: Metadata`, `omitStages: [RequestReceived]`. On EKS, AWS sets the policy.
 
 ## Image
 
@@ -117,6 +118,161 @@ The API server's batches reach the pod through the NodePort, and kube-proxy rewr
 - when the collector can run on a node without an API server, each control-plane node's CNI address in the pod network as a `/32` (with flannel, the `flannel.1` address, `10.42.<n>.0` on k3s). Listing the whole pod CIDR would admit every pod.
 
 k3s's network policy controller (kube-router) always admits traffic whose source is the pod's own node, so on a single-server k3s the API server reaches the webhook even with an empty `webhookFrom`; other CNIs may not. The kubelet's probes and `kubectl get --raw .../proxy/metrics` also come from the node. Verified on k3s with `make e2e-k3s-incluster`: the API server delivers with `webhookFrom` set to the node's address, and a pod in another namespace cannot connect to either port.
+
+## EKS
+
+> Built and tested against an in-process fake of CloudWatch Logs only. It has not yet run against a real EKS cluster: see [Manual capture and end-to-end check](#manual-capture-and-end-to-end-check-not-yet-run).
+
+On EKS the API server is AWS's, so neither its log file nor its webhook flags are yours. EKS ships the audit log to CloudWatch Logs, log group `/aws/eks/<cluster>/cluster`, streams `kube-apiserver-audit-*`. The collector reads it with `FilterLogEvents`, the one AWS permission it needs, and reads RBAC from the Kubernetes API as in the other modes. It runs in the cluster from the chart, or on a laptop.
+
+### 1. Turn on audit logging
+
+Audit logging is off by default.
+
+```bash
+aws eks update-cluster-config --region us-west-2 --name demo \
+  --logging '{"clusterLogging":[{"types":["audit"],"enabled":true}]}'
+aws eks describe-cluster --region us-west-2 --name demo --query 'cluster.logging.clusterLogging'
+```
+
+EKS creates the log group with no expiry. If you set a retention, keep it longer than `--since` (7 days) plus the longest time the collector may be down: records past retention are gone, and the collector records that span as a gap. CloudWatch Logs bills ingestion and storage of the audit log. `FilterLogEvents` is not billed per GB scanned (Logs Insights is).
+
+### 2. Give the collector read access to that log group
+
+The whole AWS policy (account `111122223333`, region `us-west-2` and cluster `demo` are placeholders):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "logs:FilterLogEvents",
+      "Resource": [
+        "arn:aws:logs:us-west-2:111122223333:log-group:/aws/eks/demo/cluster",
+        "arn:aws:logs:us-west-2:111122223333:log-group:/aws/eks/demo/cluster:*"
+      ]
+    }
+  ]
+}
+```
+
+Both ARNs name the same log group: IAM has evaluated `FilterLogEvents` against either form. Which one suffices is a check in the [manual run](#manual-capture-and-end-to-end-check-not-yet-run). Nothing else is needed: no `DescribeLogGroups`, no write. The collector finds the region and credentials with the default AWS chain: environment variables, the shared profile (SSO included), IRSA, EKS Pod Identity, then the instance role.
+
+```bash
+aws iam create-policy --policy-name kuberbacguard-read-audit --policy-document file://policy.json
+```
+
+Then give the policy to the chart's ServiceAccount (`<release>-kuberbacguard`, or `serviceAccount.name`), in one of two ways:
+
+| | Setup | Chart values |
+|---|---|---|
+| EKS Pod Identity | Add-on `eks-pod-identity-agent`; a role trusting `pods.eks.amazonaws.com` (`sts:AssumeRole`, `sts:TagSession`) with the policy; then `aws eks create-pod-identity-association --cluster-name demo --namespace kuberbacguard --service-account kbg-kuberbacguard --role-arn arn:aws:iam::111122223333:role/kuberbacguard` | none |
+| IRSA | The cluster's OIDC provider in IAM (`eksctl utils associate-iam-oidc-provider --cluster demo --approve`); then `eksctl create iamserviceaccount --cluster demo --namespace kuberbacguard --name kbg-kuberbacguard --role-name kuberbacguard --attach-policy-arn arn:aws:iam::111122223333:policy/kuberbacguard-read-audit --role-only --approve` | `serviceAccount.annotations."eks\.amazonaws\.com/role-arn"=arn:aws:iam::111122223333:role/kuberbacguard` |
+
+### 3. Install
+
+```bash
+helm install kbg charts/kuberbacguard -n kuberbacguard --create-namespace \
+  --set mode=eks --set cluster=demo --set eks.clusterName=demo --set eks.region=us-west-2 \
+  --set image.repository=registry.example.com/kuberbacguard --set image.tag=0.2.0
+```
+
+Set `cluster` to the name you will pass to `report`; the EKS name is the natural choice. The pod runs as 65532, non-root, with a read-only root filesystem and no `hostPath`. It mounts only the database and `/tmp`. It needs egress to `logs.<region>.amazonaws.com` (and to STS or the Pod Identity agent for credentials). The chart's NetworkPolicy restricts ingress only.
+
+On a laptop, the same collector reads with your AWS profile and kubeconfig. `--cluster` defaults to `--eks-cluster`:
+
+```bash
+AWS_PROFILE=prod kuberbacguard collect --mode eks --eks-cluster demo --region us-west-2 --db kbg.db
+# or read what is there and exit
+AWS_PROFILE=prod kuberbacguard collect --mode eks --eks-cluster demo --region us-west-2 --db kbg.db --follow=false
+kuberbacguard report --db kbg.db --cluster demo --format markdown
+```
+
+### How it reads a log that arrives late
+
+CloudWatch Logs sorts and filters by each record's own time, and EKS delivers "within a few minutes" on a best-effort basis. A record can therefore turn up after later records were read. The collector reads the same time order in two passes, and each record belongs to exactly one of them by its lateness (arrival minus its own time):
+
+| Pass | Reads up to | Emits a record when |
+|---|---|---|
+| head | the log's clock minus `--settle` (5m) | it arrived at most `--settle` minus `--margin` (3m) after its time, or it is older than the first start minus `--late` |
+| late | the log's clock minus `--late` (1h) | the rest |
+
+- A record that arrives up to `--late` minus `--margin` (58m) late is read once. Later than that it may be missed; the collector logs the largest lateness it sees past half of that bound.
+- "The log's clock" is the `Date` header of CloudWatch Logs' answers. The collector refuses to run when its own clock is more than 30s off.
+- `--settle`, `--late` and `--margin` are saved in the cursor at the first start. A later start with other values is refused, because which pass owns a record depends on them. To change them, start once with the new values and `--reset-cursor`: both passes restart at the older saved position, so up to `--late` of requests may be counted twice, and none is skipped.
+- The first start reads `--since` (168h) of history, so a cluster that already had audit logging on reports a week at once. History older than the first start minus `--late` is read by the head pass whatever its lateness.
+- `--follow=false` runs one round of both passes and exits. Late records of the last hour are read by the next run, and until then the report says that records after a given time may still arrive.
+- Throttling, `5xx` answers and dropped connections are retried with backoff and lose nothing. Requests are spaced 500ms apart, under the smallest per-account quota for `FilterLogEvents` (5 a second in some regions), which every reader in the account shares. A denied call or a missing log group stops the collector with the error.
+
+### Gaps and silent request classes
+
+| What | Recorded when | Effect on the report |
+|---|---|---|
+| The whole log is silent | No record for `--quiet-gap` (10m) of event time, once both passes have read past it | A Confidence line, when the span overlaps the analysed window |
+| `get`, `list` or `watch` is silent while other requests arrive | No such request for `--class-quiet-gap` (6h) of minutes in which the log had records | Every grant of that verb (and `*`) reads `Unobservable` instead of `Unused` while the span overlaps the analysed window |
+| A class never seen in the analysed window | Always, on EKS | The same: that verb's grants read `Unobservable` |
+| A truncated line | CloudWatch cut a long event, and its user, verb and resource still parse | Counted as allowed at the record's time; the report gives the count |
+
+Kubelet node-lease updates are logged by the EKS audit policy, every 10 seconds per node, so a cluster with nodes is never silent for 10 minutes unless delivery stopped. A cluster with no nodes may be, and records a gap. EKS's own policy drops some requests (`level: None`): core `events`, `/healthz*`, `/version`, `/swagger*`, and a few control-plane reads such as kube-proxy's watches of endpoints and services. A grant those requests would need reads `Unobservable` on EKS, with the reason. Users named `eks:*` are EKS's own and hidden with the system identities.
+
+There is no idle gap after a restart, unlike webhook mode: the log keeps the records of the downtime, and the restart reads them.
+
+### Manual capture and end-to-end check (not yet run)
+
+Run once against a disposable EKS cluster, with an AWS profile that may change that cluster. It turns on audit logging (CloudWatch ingestion charges apply) and creates the namespace `demo`. None of it has been run yet. Each step lists what it settles.
+
+```bash
+export AWS_PROFILE=<profile> AWS_REGION=us-west-2 CLUSTER=<eks cluster> CTX=<kube context of that cluster>
+export WORK=$(mktemp -d) GROUP=/aws/eks/$CLUSTER/cluster
+make build
+
+# 1) Audit logging on, then wait about 10 minutes for the first records.
+aws eks update-cluster-config --name "$CLUSTER" --logging '{"clusterLogging":[{"types":["audit"],"enabled":true}]}'
+
+# 2) The demo/excess scenario from the kind e2e, as the ServiceAccount.
+source hack/lib/demo.sh
+demo_setup && demo_kubeconfig && demo_list && demo_get && demo_watch && demo_exec
+START_MS=$(( ($(date +%s) - 3600) * 1000 ))
+
+# 3) Capture raw records for fixtures (stays in $WORK; scrub before committing).
+aws logs filter-log-events --log-group-name "$GROUP" --log-stream-name-prefix kube-apiserver-audit- \
+  --start-time "$START_MS" --output json > "$WORK/capture.json"
+
+# 4) Lateness: median, 99th percentile and maximum of ingestionTime - timestamp, in seconds.
+jq '[.events[] | (.ingestionTime - .timestamp) / 1000] | sort | {n: length, p50: .[length/2|floor], p99: .[length*0.99|floor], max: .[-1]}' "$WORK/capture.json"
+
+# 5) Heartbeat: node lease updates per minute, and EventId on every record.
+jq -r '.events[] | .message | fromjson? | select(.objectRef.resource == "leases" and .verb == "update" and (.user.username | startswith("system:node:"))) | .stageTimestamp[0:16]' "$WORK/capture.json" | uniq -c | head
+jq '[.events[] | select(.eventId == null)] | length' "$WORK/capture.json"
+
+# 6) Truncated lines: records whose message is not whole JSON.
+jq '[.events[] | select((.message | try fromjson catch null | type) != "object")] | length' "$WORK/capture.json"
+
+# 7) Wait 10 more minutes, then collect from the laptop, one shot, and check the predicate.
+bin/kuberbacguard collect --mode eks --eks-cluster "$CLUSTER" --context "$CTX" --since 2h --follow=false --db "$WORK/kbg.db" --metrics-listen=
+bin/kuberbacguard report --db "$WORK/kbg.db" --cluster "$CLUSTER" --context "$CTX" --format json --out "$WORK/report.json"
+demo_check "$WORK/report.json"
+
+# 8) The same from the chart, with only the policy above (step 2 of this guide), then:
+POD=$(kubectl --context "$CTX" -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
+kubectl --context "$CTX" -n kuberbacguard logs "$POD" | grep -E "cursor|resuming|gap|lateness|reached the log"
+kubectl --context "$CTX" -n kuberbacguard exec "$POD" -- kuberbacguard report --db /data/kuberbacguard.db --cluster "$CLUSTER" --format json > "$WORK/report-incluster.json"
+demo_check "$WORK/report-incluster.json"
+
+# 9) Clean up.
+kubectl --context "$CTX" delete namespace demo
+```
+
+| Step | Pass when | Settles |
+|---|---|---|
+| 4 | `max` well under 180s (`--settle` minus `--margin`) for most records, and under 3480s for all | Whether the late pass ever fires, and the defaults |
+| 5 | A lease update in every minute; no record without `eventId` | The heartbeat behind `--quiet-gap`; IDs used by the cursor |
+| 6 | A count, and for any truncated line, where the cut falls | Truncation salvage |
+| 7, 8 | `demo_check` passes; the window has no gap; `kuberbacguard_source_requests_total` shows no `error` | The whole path, laptop and in-cluster, with the minimal policy |
+| 8 | Repeated with each `Resource` ARN alone in the policy: the collector starts with one of them | Which ARN form IAM evaluates |
+
+Also record: the user names EKS writes for IAM principals (role sessions, access entries), the `eks:*` identities seen, the request count and the run's cost.
 
 ## Web UI
 
@@ -279,7 +435,7 @@ The report reads the live RBAC snapshot with the chart's ServiceAccount, which h
 
 ## Metrics
 
-Both modes serve `/metrics` and `/healthz` on port 9090 (Service `<release>-kuberbacguard-metrics`).
+Every mode serves `/metrics` and `/healthz` on port 9090 (Service `<release>-kuberbacguard-metrics`).
 
 | Metric | Meaning |
 |---|---|
@@ -289,5 +445,7 @@ Both modes serve `/metrics` and `/healthz` on port 9090 (Service `<release>-kube
 | `kuberbacguard_last_flush_timestamp_seconds` | time of the last successful commit; alert when it stops moving |
 | `kuberbacguard_pending_keys` | accesses held in memory until the next commit |
 | `kuberbacguard_webhook_batches_total{code}` | webhook answers by HTTP status; `429` means the collector was busy |
+| `kuberbacguard_source_requests_total{code}` | eks: `FilterLogEvents` calls by result: `ok`, a throttling or server error code, `transport`, `error` |
+| `kuberbacguard_source_lag_seconds` | eks: how far the head pass trails the log's clock; about `--settle` while it keeps up |
 
-`/healthz` answers `503` after a failed commit. The collector then exits and Kubernetes restarts it: file mode rereads from the saved cursor, webhook mode relies on the API server's retries.
+`/healthz` answers `503` after a failed commit. The collector then exits and Kubernetes restarts it: file and eks mode reread from the saved cursor, webhook mode relies on the API server's retries.

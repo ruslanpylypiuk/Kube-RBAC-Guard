@@ -17,8 +17,10 @@ The required audit policy is `level: Metadata` with `omitStages: [RequestReceive
 | kind, k3s, kubeadm | `--audit-log-path` file, tailed across rotation | 1 |
 | Any self-managed cluster | `--audit-webhook-config-file` pointing at our receiver | 2 |
 | EKS | CloudWatch Logs `/aws/eks/<cluster>/cluster`, stream `kube-apiserver-audit-*` | 3 |
-| AKS | Diagnostic setting `kube-audit` (table `AKSAudit`). Not `kube-audit-admin`, which drops `get` and `list` | 3 |
-| GKE | Cloud Logging `cloudaudit.googleapis.com/activity` and `data_access` | 3 |
+| AKS | Diagnostic setting `kube-audit` to a storage account. Not `kube-audit-admin`, which drops `get` and `list`, and not the `AKSAudit` table, which has no impersonated user | later |
+| GKE | Cloud Logging `cloudaudit.googleapis.com/activity` and `data_access`. Data Access logs must be turned on | later |
+
+On a managed cluster the provider sets the audit policy. [Phase 3](#phase-3-eks-audit-log-from-cloudwatch-logs) lists what EKS's policy leaves out.
 
 ## Data shapes (decided before any logic)
 
@@ -76,7 +78,7 @@ Most rules have no `resourceNames`, and keying every object name would explode c
  ┌──────────────┐  event,  ┌──────────────────┐ AccessKey ┌──────────────┐ Usage  ┌──────────────────┐Finding┌──────────┐
  │ file tail    │  cursor  │ dedupe, filter,  │ + cursor  │ Store        │ ─────▶ │ expand grants,   │ ────▶ │ JSON     │
  │ webhook (P2) │ ───────▶ │ impersonation,   │ ────────▶ │ Flush(deltas,│        │ match rules,     │       │ Markdown │
- │ cloud (P3)   │          │ implied checks   │  batched  │ window,      │        │ classify verdict │       │ HTML (P3)│
+ │ cloud (P3)   │          │ implied checks   │  batched  │ window,      │        │ classify verdict │       │ web UI   │
  └──────────────┘          └──────────────────┘           │ cursor) 1 tx │        └────────▲─────────┘       └──────────┘
                                                           └──────────────┘                 │ Snapshot
                                                                               kube API ────┘ (read-only)
@@ -400,10 +402,250 @@ Interrogated by Claude Fable 5.2, Claude Opus 5.5 and Gemini 4 Neon at medium ef
 
 The built UI was reviewed for UX and code by Gemini 4 Neon and Claude Fable 5.2; see [the fix round](#fix-round-after-the-ux-and-code-review) for what changed. Deferred to later phases: last-use time per permission (a schema change), interning repeated strings in the view JSON, and allocations in the analyze hot loop together with listing Kubernetes resources in parallel.
 
+## Phase 3: EKS audit log from CloudWatch Logs
+
+Goal: collect on EKS, where the operator can neither read the API server's audit file nor set an audit webhook. EKS ships the audit log to CloudWatch Logs, so one `Source` reads it with one read-only AWS permission. Normalization, storage and analysis stay as built, with three additions: gaps in event time that analysis uses, per-class coverage (`seen`), and observability rows for the requests EKS's own audit policy drops. AKS and GKE are designed but deferred to [later phases](#later-phases).
+
+Status: built and tested against in-process fakes (an in-memory log with a fake clock, and an `httptest` CloudWatch Logs endpoint driving the real AWS SDK client), and run once from a laptop against a real EKS cluster ([first real run](#first-real-run-14-dec-2026-eks-135-a-busy-dev-cluster-laptop-collector)). Not yet run in-cluster with IRSA: [what a real capture must settle](#what-a-real-capture-must-settle) lists what is unproven, and [docs/deploy.md](deploy.md#manual-capture-and-end-to-end-check-not-yet-run) gives the manual procedure. Facts below come from AWS documentation ([sources](#sources-phase-3)) unless marked inferred.
+
+### What EKS delivers
+
+| | |
+|---|---|
+| The operator must turn on | Control-plane logging, type `audit`. Off by default |
+| Where the log lands | Log group `/aws/eks/<cluster>/cluster`, streams `kube-apiserver-audit-<id>`, rotated as they grow |
+| One record | The Event JSON as the message, with `timestamp` (the record's time) and `ingestionTime` |
+| Audit policy | Fixed by AWS, published. Many requests at `Request` or `RequestResponse` level, some at `None` |
+| Delivery | "Within a few minutes", "best effort" |
+| Search | `FilterLogEvents`: `startTime` and `endTime` both included; sorted by time, then ingestion time; a page is 1 MB or 10,000 events and may be empty with a token; a token lasts 24 hours |
+| Request quota | `FilterLogEvents` per account: 25 a second in us-east-1; 5 in ap-northeast-3, ap-southeast-3, ca-west-1, eu-central-1, il-central-1; 10 elsewhere. Not adjustable |
+| Largest event | 1,024 KB; longer lines arrive cut (Falco's EKS plugin reports truncated lines) |
+| Heartbeat | Kubelet node-lease updates are not in the policy's `None` rules, so each node writes one every 10 seconds (inferred from the policy) |
+| Cost | Ingestion and storage of the audit log. `FilterLogEvents` is not billed per GB scanned (Logs Insights is) |
+
+### Read path
+
+| Chosen | Why | Rejected |
+|---|---|---|
+| `FilterLogEvents` on the log group, `logStreamNamePrefix=kube-apiserver-audit-` | One call spans every stream, rotated ones included. No extra AWS resource. It reads history, so a first run reports on past days | `GetLogEvents`: one stream per call. Logs Insights: billed per GB scanned. A subscription filter (Kinesis, Firehose, Lambda): pushes in arrival order and scales further, but the operator builds and pays for it |
+
+The collector spaces requests 500ms apart (2 a second), below the smallest quota, which every reader in the account shares. At 1 MB a page and two passes that carries about 1 MB of audit log a second (inferred). A cluster that writes more needs a push path, which is out of scope.
+
+### Data shapes added
+
+```
+Mode            file | webhook | eks, one per collector process
+Source ID       eks:<region>/<log group>     the prefix up to ":" is the platform; analysis reads platforms from Window.sources
+Record          {id, time, arrived, message}
+                id       eventId; sha256(stream, message) when absent
+                time     the record's timestamp, the only time FilterLogEvents filters and sorts on
+                arrived  ingestionTime
+Lateness        {settle 5m, late 1h, margin 2m}   saved in the cursor at the first start
+Position        {t, ids[]}    every record dated before t was read, and these ids dated t
+Cursor (eks)    {v: 1, lateness, lateFrom, head: Position, late: Position, quiet}
+                lateFrom = first start - late
+quiet           {next, heard{class: [minute]}, state{class: {since, live, open}}}   the silence detector, resumed with the cursor
+Gap             {from, to, class, msg}   in event time. class "" is the whole log; verb:get, verb:list, verb:watch one class
+                A gap stored as a string by earlier versions decodes as {msg}
+Window          += eventsTruncated
+                += seen{class: {first, last}}   any subject, any decision
+                += settled    every record dated before it was read (eks)
+Store           columns events_truncated, seen (JSON), settled_at, added by migration
+                MergeWindow joins touching gaps of the same class and msg, so a silence recorded in segments is one gap
+Metrics         kuberbacguard_source_requests_total{code}   ok, a throttling or server error code, transport, error
+                kuberbacguard_source_lag_seconds            the log's clock minus the head position
+Flags           --mode eks --eks-cluster <name> [--region] [--log-group /aws/eks/<name>/cluster]
+                --since 168h --settle 5m --late 1h --margin 2m --reset-cursor
+                --quiet-gap 10m --class-quiet-gap 6h --follow --poll-interval 30s
+                --cluster defaults to --eks-cluster
+```
+
+`--since` defaults to a week because the UI's default idle threshold is a week, so a cluster that already had audit logging on shows a week of usage at once. The flag names follow the existing ones: `--mode` rather than `--source`, and `--eks-cluster` because `--cluster` is already the name recorded with every access.
+
+### Reading a log that arrives late
+
+CloudWatch Logs sorts and filters by the record's own time, and a record can arrive after later records were read. A cursor that is one timestamp would pass it and never see it: a silent false `Unused`. Each record carries its lateness, `arrived - time`. Two passes read the same time order, and each record belongs to exactly one of them.
+
+| Pass | Reads up to | Emits a record when |
+|---|---|---|
+| head | `now - settle` | lateness ≤ `settle - margin`, or `time < lateFrom` |
+| late | `min(now - late, head.t - 1)` | every other record |
+
+| Property | How |
+|---|---|
+| Exactly once | Ownership depends only on the record and the saved lateness, so no record is in both passes. A record the head pass owns was searchable `margin` before the head pass read its range |
+| Bound | A record up to `late - margin` (58m) late is read. A later one may be missed; one past `late` never is read. The collector logs each new largest lateness past half the bound |
+| History once | Every record older than `lateFrom` had arrived before the first start, so the head pass takes all of them |
+| Resume | A pass resumes at its `Position`: it asks from `t` on and skips the saved `ids`. A retryable error asks for the same page again with the same token, so records sharing one timestamp across pages are never fetched in a loop |
+| `now` | The provider's clock: a probe search at start, then each page's HTTP `Date`, plus local time elapsed since. Local skew over 30s refuses to run |
+| Saved lateness | A start whose `--settle`, `--late` or `--margin` differ from the cursor's is refused. `--reset-cursor` switches: both passes restart at the older position, so up to `late` of requests may count twice, and none is skipped |
+| `--follow=false` | One round of both passes, then exit. Records that arrive late for the last `late` are read by the next run; until then `Window.settled` is before `Window.end` and the report says records after it may still arrive |
+| Order | The passes interleave, so events are not in global order. Nothing downstream needs order |
+| Errors | Throttling, 429, 5xx and transport errors back off (1s doubling to 1m) and move no cursor. A denied call, a missing log group or a bad parameter stops the collector |
+
+Rejected: an overlap window deduplicated by record ID (rereads every record once a poll, and an exact restart needs every ID of the overlap saved with each flush); one pass trailing by an hour (a new install shows nothing for an hour); for `--follow=false`, `lateFrom = upper bound` (Gemini #1): the head pass would own records it already passed, and those arriving later would be lost for good.
+
+### Gaps, coverage and confidence
+
+| Signal | Recorded when | Effect |
+|---|---|---|
+| Whole-log silence | No record emitted for `--quiet-gap` (10m), checked over minute buckets once both passes have read past them (`settled = min(head.t, late.t)`) | A Confidence line when the gap overlaps the analysed window |
+| Class silence | No `get`, `list` or `watch` for `--class-quiet-gap` (6h) of minutes in which the log had records | That verb's grants, and `*`, read `Unobservable` while the gap overlaps the analysed window |
+| `seen` | Per class, first and last event time | On EKS, a class never seen in the analysed window (absent, or last before its start) makes that verb `Unobservable` |
+| Truncated lines | Salvaged lines | Counted; a Confidence line gives the number |
+| `settled` | After each page | A Confidence line when before the window's end |
+
+- A silence of at least its threshold plus a minute is always found, one shorter than the threshold never. An ongoing silence is recorded in segments as both passes advance, and the store joins them.
+- Class silence counts only live minutes, so an outage of the whole log is one whole-log gap, not one per class.
+- A whole-log gap stays a Confidence line, as file mode's gaps do. Making every unused grant `Unobservable` after any hole would make the report useless on the first restart; the operator reads the line and widens the window. Class gaps change verdicts because they mean a kind of request is not delivered while the rest is (a policy or setting change), which no window widening fixes.
+- No idle gap at start (`IdleGap = 0`): the log keeps the records of the downtime, and the restart reads them. Only a silent log is a gap.
+- In the report, gaps are filtered to the analysed window, so the UI's idle threshold shows only the holes that matter to it.
+
+### Truncated lines
+
+The decoder skips `requestObject` and `responseObject` while it reads (a shadowing type), so a body is never held or stored. When CloudWatch cut a line, every whole top-level field before the cut is kept. If `user.username`, `verb` and `objectRef.resource` parse, the request counts as allowed, with annotation `kuberbacguard.io/truncated`, at the CloudWatch record's time when the cut took the timestamps. Truncated lines are the large ones (configmap, secret and CRD writes), so dropping them would make the same grants read `Unused` every run. The inference can credit a request the authorizer refused, which errs toward `Used`. A line that does not settle those three fields is malformed.
+
+### Observability on EKS
+
+The phase 1 table gains a platform. A row applies when the window has a source of that platform. The EKS rows are the `None` rules of the published policy.
+
+| Match | Why |
+|---|---|
+| Core `events`, every verb | `level: None` |
+| Non-resource URLs `/healthz*`, `/version`, `/swagger*`, also through a wildcard | `level: None` |
+| `system:kube-proxy` watch `endpoints`, `services`, `services/status` | `level: None` |
+| `kubelet` get `nodes`, `nodes/status`; `system:node:*` or group `system:nodes` the same | `level: None` |
+| `system:kube-controller-manager`, `system:kube-scheduler`, `system:serviceaccount:kube-system:endpoint-controller` get, update `endpoints` in `kube-system` | `level: None` |
+| `system:apiserver` get `namespaces`, `namespaces/status`, `namespaces/finalize` | `level: None` |
+| `system:kube-controller-manager` get, list in `metrics.k8s.io` | `level: None` |
+| Verb `get`, `list` or `watch` (or `*`) during a class gap, or never seen in the window | That class is not delivered |
+
+Users named `eks:*`, a prefix EKS reserves, join the system-identity exclusions.
+
+### Identity
+
+Subject names are stored as the API server authenticated them, because that is the name a binding must use. No AWS API is called to resolve a name.
+
+- The username comes from the access entry or `aws-auth`. Default for an IAM role: `arn:aws:sts::<account>:assumed-role/<role>/<session>`; for an IAM user `arn:aws:iam::<account>:user/<name>`. Groups are the entry's Kubernetes groups, so grants match through them.
+- A role's sessions are separate subjects. Folding sessions into their role is deferred, because it discards who did what.
+- EKS access policies allow requests without any RBAC grant. The rule stays "count `decision=allow`": a request an access policy allowed that an RBAC grant also covers reads `Used`, which errs toward keeping the grant.
+
+### Credentials, permissions and chart
+
+| In the cluster | On a laptop | Permission |
+|---|---|---|
+| EKS Pod Identity, or IRSA with the ServiceAccount annotation `eks.amazonaws.com/role-arn` | `AWS_PROFILE`, SSO profiles included | `logs:FilterLogEvents` on `arn:aws:logs:<region>:<account>:log-group:/aws/eks/<cluster>/cluster` (and its `:*` form) |
+
+The Kubernetes ClusterRole does not change. The AWS SDK runs with its retryer off; the source does its own backoff and request budget.
+
+```yaml
+mode: eks
+eks: {clusterName: "", region: "", logGroup: "", since: 168h, settle: 5m, late: 1h, margin: 2m,
+      quietGap: 10m, classQuietGap: 6h, pollInterval: 30s, affinity: {}, tolerations: [], nodeSelector: {}}
+serviceAccount: {name: "", annotations: {}}     # eks.amazonaws.com/role-arn for IRSA
+```
+
+`mode: eks` renders webhook mode's single-replica Recreate Deployment without the webhook port, Service and TLS Secret: non-root 65532, no `hostPath`, mounts only the PVC and `/tmp`, keeps the metrics Service and the optional UI. The chart refuses `mode: eks` without `eks.clusterName` and `eks.region`; the schema checks the durations.
+
+### Dependencies
+
+Measured on 14 Dec 2026, `linux/amd64`, `CGO_ENABLED=0`, `-trimpath -ldflags="-s -w"`, Go 1.27.1.
+
+| Variant | Binary | Added |
+|---|---|---|
+| Before phase 3 | 33.17 MiB | |
+| Estimate: `aws-sdk-go-v2/config` and its SigV4 signer, REST by hand | 35.44 MiB | 2.27 MiB |
+| Estimate: `aws-sdk-go-v2/config` and `service/cloudwatchlogs` | 35.72 MiB | 2.55 MiB |
+| Built (15 Dec 2026): `config` v1.34.0, `cloudwatchlogs` v1.94.0, and the phase 3 code | 35.85 MiB | 2.68 MiB (8.1%) |
+
+Chosen: the SDK's CloudWatch Logs client, since it costs 0.3 MiB over signing by hand and the credential chain (SSO, IRSA, Pod Identity) is the part worth having. Memory is bounded by one page (1 MB) and the decoder never holds a body; not measured.
+
+### The HTML report and the SubjectAccessReview follow-up
+
+The HTML report is dropped: the UI covers reading and drilling down, and Markdown covers the file for a ticket or pull request. The SubjectAccessReview follow-up stays under [later phases](#later-phases).
+
+### Verification
+
+- [x] Shared parts, against an in-memory log with a fake clock (`internal/source/cloud_test.go`): records at lateness 0, 1s, 3m−1ms, 3m, 3m+1ms, 10m, 57m and 58m, five sharing one timestamp across pages, and history older than `lateFrom`, each emitted once, one page or pages of two with empty pages between, searchable two minutes after arrival, throttled every other call (`TestCloudEmitsEachRecordOnce`). A record later than `late` is not. A restart from every commit point of the uninterrupted run gives the same counts, no drop, no double (`TestCloudRestartAtEveryCommit`). `--follow=false` leaves the last hour's late records to the next run, which reads them once (`TestCloudOneShotLeavesLateRecordsToTheNextRun`). A changed lateness is refused, `--reset-cursor` switches (`TestCloudRefusesAChangedLateness`). Skew over 30s is refused and the provider's clock is used (`TestCloudRefusesClockSkew`, `TestCloudUsesTheProvidersClock`). Fatal errors stop, the request budget holds, gaps are found at the threshold, an ongoing silence is recorded in segments, the cursor is versioned, lateness near the bound is logged.
+- [x] Store: legacy string gaps decode; the new columns migrate; touching gaps join (`internal/store/sqlite_test.go`).
+- [x] Decoder: a whole line, cuts at every point, malformed lines, the record time when the cut took the timestamps (`internal/audit/decode_test.go`).
+- [x] Analysis: a class gap mid-window makes unused `get` grants `Unobservable`, a gap before the analysed window does not, a class never seen or last seen before the window does; a file window is unaffected; the EKS `None` rows; `eks:*` hidden (`internal/analyze/eks_test.go`). Existing golden reports unchanged.
+- [x] CloudWatch Logs client against an `httptest` endpoint speaking the real protocol (`X-Amz-Target`, SigV4, `Date`): request shape, paging, error classes, throttling every third call, a missing log group (`internal/source/eks_test.go`).
+- [x] Through the collector and store: the `kind` fixture in CloudWatch envelopes, some late enough for the late pass, over two runs, gives the file source's usage and counts; a truncated line counts at the record's time (`internal/source/eks_collect_test.go`).
+- [x] The command: misplaced flags refused, no region refused, two one-shot runs through the real flags and AWS configuration with no gap and no idle gap (`cmd/kuberbacguard/collect_test.go`). Metrics (`TestSourceMetrics`).
+- [x] `make chart-check`: `mode: eks` is one non-root replica, mounts only the database and `/tmp`, serves only metrics, has no webhook Service, passes the flags, carries the IRSA annotation, keeps the list-only ClusterRole; no cluster name or region, or a bad duration, is refused.
+- [ ] Manual, on a real cluster: [docs/deploy.md](deploy.md#manual-capture-and-end-to-end-check-not-yet-run). `demo/excess` passes the phase 1 predicate from the laptop and from the chart with only the permission above. Record the lateness (median, 99th percentile, maximum), the heartbeat, truncation, the requests made and the cost here.
+
+### What a real capture must settle
+
+- The lateness distribution, and so whether the late pass ever fires and whether `settle` 5m and `margin` 2m are right.
+- That a record is searchable within `margin` of its `ingestionTime`, and that the HTTP `Date` header reaches the SDK's response metadata.
+- That every record has an `eventId`, unique across pages.
+- That an idle cluster with nodes writes a lease update every minute, so `--quiet-gap` 10m does not fire falsely.
+- How many lines arrive cut, where the cut falls, and that the shipper keeps the Event's field order.
+- Which IAM resource form `FilterLogEvents` is evaluated against.
+- The usernames EKS writes for IAM principals, and the `eks:*` identities to hide.
+- That the published `None` rules match the cluster's platform version.
+
+#### First real run (14 Dec 2026, EKS 1.35, a busy dev cluster, laptop collector)
+
+Audit logging was turned on for about 20 minutes, the demo/excess scenario ran in a throwaway namespace, then logging was turned off and the namespace deleted.
+
+| Check | Result |
+|---|---|
+| demo predicate (`demo_check`) | 11 of 11 pass |
+| Collector | 460,949 events in 4m39s, 80,872 counted, 261 denied, 0 malformed, 0 truncated, peak RSS 96 MiB |
+| `ingestionTime − timestamp` over 452,833 records | p50 0.07 s, p99 4.8 s, max 5.1 s: well inside `settle` 5m |
+| `eventId` | present on every record, no duplicates |
+| Whole JSON lines | all 452,833 parse |
+| Lease updates | about 122 a minute, so `--quiet-gap` 10m holds |
+| Backfill on enable | records stamped up to 76 minutes before logging was turned on arrived right after it (window began 19:56 for a 22:05 enable). The CloudWatch `timestamp` was ingestion time, not event time, so the passes still own them correctly; the window start reflects the Event times |
+| Unauthenticated traffic | 81% of records were `401` with an empty `user` from one misconfigured client; they are skipped, never counted |
+
+Still open: IAM resource form (the run used an admin profile), in-cluster run with IRSA, line truncation (none seen).
+
+### Out of scope for phase 3
+
+- AKS and GKE (deferred, see later phases), and push paths (subscription filter, Pub/Sub, Event Hubs).
+- Analysis of access granted on the cloud side (EKS access policies).
+- Turning on audit logging or creating the IAM role. The deploy docs give the commands.
+- Several clusters in one collector or one database, until phase 5.
+
+### Review record (3)
+
+Two reviews of the draft (Claude Opus 5.5, Gemini 4 Neon). The user scoped phase 3 to EKS; findings about AKS and GKE are carried to later phases.
+
+| Finding | Disposition |
+|---|---|
+| Opus 1: a changed `--settle` or `--late` silently drops or doubles records | Fixed. Lateness saved in a versioned cursor; a change is refused; `--reset-cursor` restarts both passes at the older position (doubles, never drops) |
+| Opus 2: `seen` records presence, not coverage | Fixed. `seen` is `{first, last}` per class; per-class silences are gaps in event time; both checked inside the analysed window |
+| Opus 3, Gemini 1 (clock): the local clock decides the head bound | Fixed. `now` is the provider's `Date` header; skew over 30s is refused |
+| Opus 4, Gemini 1 (margin): the 1-minute margin has no source | Fixed. `--margin` 2m, saved; the bound is stated as `late - margin`; the capture measures it |
+| Opus 5: every loss becomes a wall-clock string that analysis ignores | Fixed. Gaps are `{from, to, class, msg}` in event time; class gaps change verdicts; whole-log gaps stay Confidence lines, filtered to the analysed window (reason above) |
+| Opus 6: quiet gap per pass; leader leases are not logged | Fixed. Checked over the union of both passes once both passed; heartbeat is node leases (verified absent from the `None` rules); "no gap on an idle cluster" is a capture criterion |
+| Opus 8: truncation is biased toward large objects | Fixed. Counted when user, verb and resource parse |
+| Gemini 3: a truncated line loses its timestamps | Fixed. The CloudWatch record's time |
+| Opus 10: the idle gap fires on every cloud restart | Fixed. `IdleGap = 0` in eks mode; the integration and command tests assert no idle gap |
+| Opus 11: `--follow=false` misses the last hour's late records | Fixed. They stay in the cursor for the next run; `Window.settled` and a Confidence line say so |
+| Gemini 1 (follow): set `lateFrom = upper bound` for one-shot runs | Rejected. Records are not lost across one-shot runs, since the cursor keeps the late pass's position; the proposed fix would make the head pass own records it had already passed, losing the late ones for good |
+| Opus 13, Gemini 7: trim scope; drop the lateness histogram and provisional GKE classes | Accepted. No histogram (the capture measures lateness; the collector logs lateness near the bound); classes are `verb:get`, `verb:list`, `verb:watch` only |
+| Opus 14: cursor version, `--reset-cursor`, platform lookup, migration test, missing tests, `margin` value | Done, all listed tests exist |
+| Gemini 6 (EKS part): `FilterLogEvents` has no per-GB scan charge | Accepted. Open item dropped |
+| Draft: a late-pass record over half of `late` is a gap | Dropped. A record that was read proves no loss; it is a log line instead |
+| Opus 7, 9, 12; Gemini 2, 4, 5, 6 (GKE part) | AKS and GKE only. Carried to [later phases](#later-phases) |
+
+### Sources (phase 3)
+
+- EKS: [control plane logs](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html), [the audit policy](https://docs.aws.amazon.com/eks/latest/best-practices/auditing-and-logging.html), [access entries](https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html), [access policies](https://docs.aws.amazon.com/eks/latest/userguide/access-policies.html)
+- CloudWatch Logs: [FilterLogEvents](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_FilterLogEvents.html), [FilteredLogEvent](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_FilteredLogEvent.html), [GetLogEvents](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_GetLogEvents.html), [quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), [throttling](https://aws.amazon.com/premiumsupport/knowledge-center/cloudwatch-logs-throttling/), [actions, resources and condition keys](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html)
+- Falco's [k8saudit-eks](https://github.com/falcosecurity/plugins/blob/main/plugins/k8saudit-eks/README.md) plugin reads the same log
+
 ## Later phases
 
-- Phase 2 follow-up: optional audit policy rule at `level: Request` for `subjectaccessreviews` only, which makes kubelet checks (`nodes/*`) observable.
-- Phase 3: EKS CloudWatch, AKS `kube-audit` and GKE sources. HTML report.
+- Phase 2 follow-up: credit kubelet checks (`nodes/*`) from the bodies of SubjectAccessReviews. A self-managed cluster needs an audit policy rule at `level: Request` for `subjectaccessreviews` only. The EKS and GKE policies already log them with bodies (inferred from the policies).
+- Managed clusters, deferred from phase 3: push paths for large clusters, folding EKS role sessions into their role, crediting a Google Group on GKE from the group named in the `authorization.k8s.io/reason` label, and a UI export in place of the dropped HTML report.
+- **AKS** (designed in the phase 3 draft, deferred). Read the diagnostic setting `kube-audit` from a storage account, container `insights-logs-kube-audit`, one append blob per hour at `resourceId=<CLUSTER RESOURCE ID>/y=/m=/d=/h=/m=00/PT1H.json`, with List Blobs and ranged Get Blob; `properties.log` holds the Event JSON, so the decoder and the file source's byte-offset cursor apply. Not the `AKSAudit` table: it has no impersonated user, so an impersonated subject's grant would read `Unused`. Not `kube-audit-admin`: it drops `get` and `list` (refuse to start when only that container exists). Not Log Analytics, where Microsoft warns of "substantial cost" for `kube-audit`. Delivery "usually 3 to 10 minutes", "not completely lossless". The policy is not published, so a capture's probe finds the observability rows. Usernames are Entra UPNs, or object IDs for other tenants; groups are Entra object IDs. Credentials: Entra Workload ID (`azure.workload.identity/client-id`, pod label `azure.workload.identity/use: "true"`), role `Storage Blob Data Reader` on the container. `azidentity` with REST adds 1.26 MiB (`azblob` 4.44). Review fixes to carry: keep a blob open until 24 hours after its `Last-Modified`, not by the hour in its path, which is the generation time (Opus 7); uppercase the resource ID in the prefix, list by day, and keep a watermark so `--since 168h` and outages over 24 hours are read or recorded as gaps (Gemini 2); a shrunken blob reread from the start may double-count, which is safe (Opus 12).
+- **GKE** (designed in the phase 3 draft, deferred). Cloud Logging `entries.list` over REST, `resource.type="k8s_cluster"`: creates, updates and deletes in `cloudaudit.googleapis.com%2Factivity` (400 days), reads and status updates in `%2Fdata_access` (30 days), which is off by default and needs `ADMIN_READ`, `DATA_READ` and `DATA_WRITE` on. The record is a `LogEntry` with an `AuditLog`, so a pure mapper rebuilds the Event: verb from the last segment of `methodName`; object from `resourceName` parsed by `RequestInfoFactory` fed a synthetic `GET`, since a create's `resourceName` includes the object name (Gemini 6); user from `principalEmail`; groups derived from the username for both the user and the impersonated user (Gemini 5); impersonation from `authoritySelector`; stage from `operation.first`/`last`; decision from the label or `authorizationInfo[].granted`; bodies left out by the `fields` mask. Entries carry no groups, so Group-bound grants read `Unobservable`. Read in one pass over `receiveTimestamp` windows instead of two passes over `timestamp` (Gemini 4, Opus 9), `pageSize` 1000 (Gemini 6), within 60 requests a minute. `gke:*` coverage classes need a `RecordSeen` callback (Gemini 5), added only once a capture proves `permissionType` (Opus 13, Gemini 7). Credentials: Workload Identity Federation, `roles/logging.privateLogViewer`. REST with `x/oauth2/google` adds 0.19 MiB. Sources: [GKE audit logging](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging), [the GKE policy](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/audit-policy), [entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list), [AKS resource logs and the blob path](https://learn.microsoft.com/en-us/azure/azure-monitor/platform/resource-logs), [the AKSAudit table](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aksaudit), Falco's [k8saudit-gke](https://github.com/falcosecurity/plugins/blob/main/plugins/k8saudit-gke/pkg/k8sauditgke/convert.go) and [k8saudit-aks](https://github.com/falcosecurity/plugins/blob/main/shared/go/azure/eventhub/processor.go).
 - Phase 4: dangerous-permission catalogue as a data table (`secrets get/list/watch`, `pods/exec`, `pods/attach`, `nodes/proxy`, `escalate`, `bind`, `impersonate`, `serviceaccounts/token create`, `*` on `*`, workload create in `kube-system`, webhook configuration write, CSR approve). Each finding gets a risk score. Risky and unused is the first thing to remove.
 - Phase 5: generate least-privilege Role YAML and a diff against the current role. Multi-cluster store in Postgres.
 - Web UI, deferred from the review of the built UI: last-use time per permission in the view (needs a schema change to keep it per permission); interning the repeated strings of the view JSON; fewer allocations in the analyze hot loop, and listing the Kubernetes resources in parallel.

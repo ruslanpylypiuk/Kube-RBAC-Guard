@@ -10,6 +10,7 @@
 ✅ Built on audit logs          ✅ Read-only, no cluster writes    ✅ Single static binary
 ✅ File or webhook collection   ✅ Helm chart + Prometheus         ✅ Narrower-rule suggestions
 ✅ kind, k3s, kubeadm           ✅ JSON and Markdown reports       ✅ Never guesses "Unused"
+✅ EKS audit log from CloudWatch Logs, read-only (not yet run on a real cluster)
 </pre>
 
 ---
@@ -220,12 +221,13 @@ kuberbacguard report --cluster prod --db rbac.db --include-system
 
 ## Run it in your cluster
 
-The Helm chart runs the collector in one of two modes:
+The Helm chart runs the collector in one of three modes:
 
 | Mode | Runs as | Use when |
 |---|---|---|
 | `file` | DaemonSet on control-plane nodes, reading the audit log through a read-only `hostPath` | One API server whose flags you control (k3s, kubeadm) |
 | `webhook` | Deployment behind a Service. The API server's audit webhook posts to it over TLS, and each batch is acknowledged only after it is committed | Several API servers, or no access to the log files |
+| `eks` | Deployment reading the cluster's audit log from CloudWatch Logs with `logs:FilterLogEvents` only, through IRSA or EKS Pod Identity. A first start reads the last 7 days | EKS. [Set it up](docs/deploy.md#eks) |
 
 ```bash
 # 1) Build and push the image
@@ -243,7 +245,7 @@ kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
   --db /data/kuberbacguard.db --cluster prod --format markdown > report.md
 ```
 
-Webhook mode needs a serving certificate and a webhook kubeconfig on each API server. [Read the deployment guide](docs/deploy.md)
+Webhook mode needs a serving certificate and a webhook kubeconfig on each API server. EKS mode needs control-plane `audit` logging turned on and one IAM permission. [Read the deployment guide](docs/deploy.md)
 
 <img src="docs/images/web-ui.png" alt="The web UI: a workload is pinned, its access chain shows each rule's verbs as used with request counts or never used (highlighted yellow), and the side panel shows the rule grid and the narrowed rule as YAML." width="100%">
 
@@ -273,6 +275,7 @@ The chart's main values, with their defaults:
 
 ```yaml
 # file: DaemonSet tailing the audit log. webhook: Deployment receiving the audit webhook.
+# eks: Deployment reading the EKS audit log from CloudWatch Logs.
 mode: file
 
 # Cluster name recorded with every access. Pass the same name to `report`.
@@ -295,6 +298,20 @@ webhook:
   maxConcurrentBatches: 4
   tls:
     secretName: ""
+
+eks:
+  clusterName: ""
+  region: ""
+  # History read at the first start, and the two read passes for records
+  # that reach CloudWatch Logs late. The passes are saved in the cursor.
+  since: 168h
+  settle: 5m
+  late: 1h
+  margin: 2m
+
+# IRSA: eks.amazonaws.com/role-arn. EKS Pod Identity needs none.
+serviceAccount:
+  annotations: {}
 
 # An empty peer list admits nobody to that port.
 networkPolicy:
@@ -340,9 +357,9 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 | Cluster | Audit source | Status |
 |---|---|---|
 | kind, k3s, k3d, kubeadm | Log file or webhook | ✅ Tested |
-| EKS | CloudWatch Logs | Planned |
-| AKS | Diagnostic setting `kube-audit` (not `kube-audit-admin`, which omits reads) | Planned |
-| GKE | Cloud Logging | Planned |
+| EKS | CloudWatch Logs `/aws/eks/<cluster>/cluster` | Built, tested against a fake of the API. Not yet run on a real cluster |
+| AKS | Diagnostic setting `kube-audit` (not `kube-audit-admin`, which omits reads) | Later |
+| GKE | Cloud Logging, with Data Access logs on | Later |
 
 &nbsp;
 
@@ -351,7 +368,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 1.** Audit log collection, rule matching, verdicts, narrowing suggestions, JSON and Markdown reports
 - [x] **Phase 2.** In-cluster collection in file and webhook mode, Helm chart, Prometheus metrics
 - [ ] **Phase 2b.** Read-only web UI: `serve` with sign-in and the view API (built), the map front end (in progress)
-- [ ] **Phase 3.** EKS, AKS and GKE log sources, HTML report, published container image
+- [ ] **Phase 3.** EKS log source from CloudWatch Logs (built, awaiting a run on a real cluster), published container image. AKS and GKE later
 - [ ] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first
 - [ ] **Phase 5.** Generated least-privilege Roles, Postgres store, multi-cluster view
 
@@ -363,7 +380,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 |---|---|
 | [Architecture](docs/architecture.md) | Modules, state ownership, extension points |
 | [Plan and review record](docs/plan.md) | Data shapes, phases, adversarial review findings |
-| [Deployment](docs/deploy.md) | File and webhook mode setup, TLS, NetworkPolicy, the web UI and its sign-in modes, measured memory |
+| [Deployment](docs/deploy.md) | File, webhook and EKS mode setup, TLS, the EKS IAM policy, NetworkPolicy, the web UI and its sign-in modes, measured memory |
 
 &nbsp;
 

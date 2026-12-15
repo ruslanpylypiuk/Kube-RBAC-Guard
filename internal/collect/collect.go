@@ -98,12 +98,28 @@ func New(cfg Config, store Store) *Collector {
 	return &Collector{cfg: cfg, store: store}
 }
 
-// RecordGap notes a stretch of the log the source could not read.
-func (c *Collector) RecordGap(msg string) {
+// RecordGap notes a stretch of the log the source could not read. A source
+// that knows only that something is missing leaves From and To zero: the gap
+// then runs from the last event read to now.
+func (c *Collector) RecordGap(g rbac.Gap) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cfg.Logf("gap: %s", msg)
-	c.delta.Gaps = append(c.delta.Gaps, time.Now().UTC().Format(time.RFC3339)+": "+msg)
+	if g.From.IsZero() && g.To.IsZero() {
+		g.From, g.To = c.lastEvent, time.Now().UTC()
+	}
+	c.cfg.Logf("gap from %s to %s %s: %s", stamp(g.From), stamp(g.To), g.Class, g.Msg)
+	c.delta.Gaps = append(c.delta.Gaps, g)
+	c.dirty = true
+}
+
+// Advance saves a source position that emitted no event, such as the end of
+// records the source read and skipped, with the time before which the source
+// has read every record (zero when it reads in order).
+func (c *Collector) Advance(cursor rbac.Cursor, settled time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cursor = cursor
+	c.delta.Settled = latest(c.delta.Settled, settled.UTC())
 	c.dirty = true
 }
 
@@ -166,8 +182,8 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	c.mu.Unlock()
 
 	if idle := time.Since(stored.End); c.cfg.IdleGap > 0 && !stored.End.IsZero() && idle > c.cfg.IdleGap {
-		c.RecordGap(fmt.Sprintf("no events were received for %s before this start (last event %s); deliveries the sender gave up on in that time are missing",
-			idle.Round(time.Second), stored.End.Format(time.RFC3339)))
+		c.RecordGap(rbac.Gap{From: stored.End, To: time.Now().UTC(), Msg: fmt.Sprintf(
+			"no events were received for %s before this start; deliveries the sender gave up on in that time are missing", idle.Round(time.Second))})
 	}
 	c.refreshSnapshot(ctx)
 
@@ -229,6 +245,16 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 		c.delta.Start = earliest(c.delta.Start, at)
 		c.delta.End = latest(c.delta.End, at)
 		c.lastEvent = latest(c.lastEvent, at)
+		if class := rbac.ClassOf(ev.Verb); class != "" {
+			s, ok := c.delta.Seen[class]
+			if !ok {
+				s.First = at
+			}
+			c.delta.Seen[class] = rbac.Span{First: earliest(s.First, at), Last: latest(s.Last, at)}
+		}
+	}
+	if ev.Annotations[audit.TruncatedAnnotation] != "" {
+		c.delta.EventsTruncated++
 	}
 	outcome, accesses := c.normalizer.Normalize(ev)
 	switch outcome {
@@ -308,7 +334,7 @@ func (c *Collector) Flush(ctx context.Context) error {
 }
 
 func (c *Collector) resetDelta() {
-	c.delta = rbac.Window{Cluster: c.cfg.Cluster, Sources: []string{c.cfg.SourceID}}
+	c.delta = rbac.Window{Cluster: c.cfg.Cluster, Sources: []string{c.cfg.SourceID}, Seen: map[string]rbac.Span{}}
 }
 
 func (c *Collector) keepName(apiGroup, resource, subresource string) bool {
@@ -353,6 +379,13 @@ func (c *Collector) rebuildPatterns() {
 	slices.SortFunc(c.patterns, func(a, b rbac.NamedResource) int {
 		return cmp.Or(cmp.Compare(a.APIGroup, b.APIGroup), cmp.Compare(a.Resource, b.Resource))
 	})
+}
+
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return "(unknown)"
+	}
+	return t.Format(time.RFC3339)
 }
 
 func earliest(a, b time.Time) time.Time {

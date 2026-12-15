@@ -1,7 +1,9 @@
-{{- if eq .Values.mode "webhook" }}
+{{- if has .Values.mode (list "webhook" "eks") }}
+{{- $m := index .Values .Values.mode }}
 # A single replica: SQLite has one writer. High availability needs a shared
 # store (phase 5). Recreate keeps two pods from opening the database at once;
-# the API server retries batches sent while the pod restarts.
+# the API server retries webhook batches sent while the pod restarts, and in
+# eks mode the cursor resumes the log where the last flush left it.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,15 +45,15 @@ spec:
         {{- include "kuberbacguard.containers" . | nindent 8 }}
       volumes:
         {{- include "kuberbacguard.volumes" . | nindent 8 }}
-      {{- with .Values.webhook.nodeSelector }}
+      {{- with $m.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.webhook.affinity }}
+      {{- with $m.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.webhook.tolerations }}
+      {{- with $m.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
