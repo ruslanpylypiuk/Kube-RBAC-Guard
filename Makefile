@@ -4,6 +4,10 @@ IMAGE ?= kuberbacguard:dev
 
 .PHONY: build test vet e2e kind-up kind-down image chart-check
 
+GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+ACTIONLINT ?= go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
 build:
 	go build -o $(BIN) ./cmd/kuberbacguard
 
@@ -18,6 +22,41 @@ image:
 
 chart-check:
 	./hack/chart-check.sh
+
+# lint needs helm and shellcheck on PATH; the Go tools run at pinned versions.
+.PHONY: lint lint-go lint-tidy lint-shell lint-actions lint-chart vulncheck
+
+lint: lint-go lint-tidy lint-shell lint-actions lint-chart
+
+lint-go:
+	@test -z "$$(gofmt -l .)" || { echo "gofmt needed:"; gofmt -l .; exit 1; }
+	$(GOLANGCI_LINT) run ./...
+
+lint-tidy:
+	go mod tidy -diff
+
+lint-shell:
+	shellcheck $$(find hack -name '*.sh')
+
+lint-actions:
+	$(ACTIONLINT)
+
+lint-chart:
+	./hack/kubeconform.sh
+
+vulncheck:
+	$(GOVULNCHECK) ./...
+
+.PHONY: cover fuzz
+
+# CI fails below the floor set in .github/workflows/ci.yaml.
+cover:
+	go test -coverprofile=cover.out ./...
+	go tool cover -func=cover.out | tail -1
+
+FUZZTIME ?= 30s
+fuzz:
+	FUZZTIME=$(FUZZTIME) ./hack/fuzz.sh
 
 kind-up:
 	mkdir -p .kind-audit
