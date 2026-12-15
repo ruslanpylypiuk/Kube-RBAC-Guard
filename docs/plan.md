@@ -696,7 +696,7 @@ Levels: a ClusterRoleBinding uses `Cluster`, a RoleBinding in `kube-system` `Kub
 
 ### Catalogue
 
-Levels are cluster-wide / `kube-system` / one other namespace; `-` is none.
+Levels are cluster-wide / `kube-system` / one other namespace; `-` is none. The order of the table breaks ties between entries of one level.
 
 | ID | Permission | Levels | What it gives |
 |---|---|---|---|
@@ -706,13 +706,14 @@ Levels are cluster-wide / `kube-system` / one other namespace; `-` is none.
 | `mint-tokens` | create `serviceaccounts/token` | C / C / H | A token for any ServiceAccount in reach |
 | `impersonate` (named) | impersonate `users`, `groups` | C / - / - | Act as anyone, `system:masters` included |
 | | impersonate `serviceaccounts` | C / C / H | Act as any ServiceAccount in reach |
-| | impersonate `uids`, `userextras` (`authentication.k8s.io`) | M / - / - | Needed beside the others |
-| | `impersonate:user-info`, `impersonate:serviceaccount`, `impersonate:arbitrary-node` on the same resources and `nodes` | H, as above elsewhere, one lower | Constrained impersonation, limited by `impersonate-on:*` |
+| | impersonate `uids`, `userextras/<any key>` (`authentication.k8s.io`) | M / - / - | Needed beside the others |
+| | `impersonate:user-info` on `users`, `groups`; `impersonate:arbitrary-node` on `nodes` (`authentication.k8s.io`) | H / - / - | Constrained impersonation, limited by `impersonate-on:*`: one level lower, so on `uids` and `userextras` it is none. The API server checks it in `authentication.k8s.io`, not in the core group as the plain verb |
+| | `impersonate:serviceaccount` on `serviceaccounts` (`authentication.k8s.io`) | H / H / M | |
 | `escalate-roles` (named) | escalate `clusterroles` | C / - / - | Write a role with more than one holds |
 | | escalate `roles` | C / C / H | |
 | `bind-roles` (named) | bind `clusterroles` | C / C / H | Bind a role one does not hold. In one namespace it gives `cluster-admin` there |
 | | bind `roles` | C / C / H | |
-| `kubelet-api` | any verb on `nodes/proxy` | C / - / - | Run commands in any pod through the kubelet, skipping admission and audit |
+| `kubelet-api` | any verb on `nodes/proxy` that a proxied request can have: get, create, update, patch, delete | C / - / - | Run commands in any pod through the kubelet, skipping admission and audit |
 | `exec-pods` | create, get `pods/exec`, `pods/attach` | C / C / H | Run commands in running pods. From 1.35 `get` alone is not enough by default |
 | | update, patch `pods/ephemeralcontainers` | C / C / H | |
 | `create-workloads` | create `pods`; create, update, patch `deployments`, `daemonsets`, `statefulsets`, `replicasets` (`apps`), `replicationcontrollers`, `jobs`, `cronjobs` (`batch`) | C / C / H | Run code as any ServiceAccount of the namespace and mount its Secrets |
@@ -724,7 +725,7 @@ Levels are cluster-wide / `kube-system` / one other namespace; `-` is none.
 | `persistent-volumes` | create `persistentvolumes` | H / - / - | Mount a node's files through hostPath |
 | `steer-pods` | update, patch `nodes` | M / - / - | Draw pods to a chosen node by labels and taints |
 | `pod-security-labels` | update, patch `namespaces` | M / M / M | Turn Pod Security off |
-| `reach-pods` | create, get `pods/portforward`; any verb on `pods/proxy`, `services/proxy` | M / M / M | Reach unauthenticated endpoints past network policy |
+| `reach-pods` | create, get `pods/portforward`; the same verbs on `pods/proxy`, `services/proxy` | M / M / M | Reach unauthenticated endpoints past network policy |
 | `cluster-config` (named) | update, patch `configmaps` | H / H / - | `aws-auth` on EKS maps cloud identities to cluster groups; also CoreDNS |
 
 Left out on purpose: writing bindings (the API server only lets one spread what one holds), and `create secrets` (useless without a read, which is listed).

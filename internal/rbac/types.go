@@ -299,16 +299,25 @@ func (v *Verdict) UnmarshalText(b []byte) error {
 	return fmt.Errorf("unknown verdict %q", b)
 }
 
-// Action is a closed enum of role edits a suggestion can propose.
+// Action is a closed enum. RemoveRule and NarrowRule are the role edits a
+// Suggestion proposes; the others are the safe actions of a RiskRow.
 type Action uint8
 
 const (
 	actionInvalid Action = iota
 	RemoveRule
 	NarrowRule
+	// RemoveSubject takes the subject out of the binding, or deletes the
+	// binding when it has no other subject.
+	RemoveSubject
+	// EditRole takes the permissions out of the roles in RiskRow.Targets.
+	EditRole
+	// SeparateRole gives the subject its own role without the permissions,
+	// because others need the shared one or an edit to it would not last.
+	SeparateRole
 )
 
-var actionNames = [...]string{"", "RemoveRule", "NarrowRule"}
+var actionNames = [...]string{"", "RemoveRule", "NarrowRule", "RemoveSubject", "EditRole", "SeparateRole"}
 
 func (a Action) String() string {
 	if int(a) < len(actionNames) {
@@ -343,6 +352,91 @@ type Suggestion struct {
 	Note    string              `json:"note,omitempty"`
 }
 
+// RiskLevel is a closed enum, ordered. The zero value is no risk and refuses
+// to marshal.
+type RiskLevel uint8
+
+const (
+	riskNone RiskLevel = iota
+	Medium
+	High
+	Critical
+)
+
+var riskLevelNames = [...]string{"", "Medium", "High", "Critical"}
+
+func (l RiskLevel) String() string {
+	if int(l) < len(riskLevelNames) {
+		return riskLevelNames[l]
+	}
+	return ""
+}
+
+func (l RiskLevel) MarshalText() ([]byte, error) {
+	if l == riskNone || int(l) >= len(riskLevelNames) {
+		return nil, fmt.Errorf("invalid risk level %d", l)
+	}
+	return []byte(riskLevelNames[l]), nil
+}
+
+func (l *RiskLevel) UnmarshalText(b []byte) error {
+	for i, n := range riskLevelNames {
+		if i > 0 && n == string(b) {
+			*l = RiskLevel(i)
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown risk level %q", b)
+}
+
+// Risk is a catalogue entry that a permission reaches, at the level it has
+// where the permission is granted.
+type Risk struct {
+	Level RiskLevel `json:"level"`
+	ID    string    `json:"id"`
+}
+
+// RiskRow is the dangerous permissions one grant has in one list of Risks.
+type RiskRow struct {
+	Subject Subject `json:"subject"`
+	GrantRef
+	// Level is the highest of IDs, the catalogue entries the row is about,
+	// most dangerous first.
+	Level       RiskLevel    `json:"level"`
+	IDs         []string     `json:"ids"`
+	Permissions []Permission `json:"permissions"`
+	// Action is safe for every grant that shares the rule. A row under
+	// Review has none.
+	Action Action `json:"action,omitzero"`
+	// Targets are the rules an EditRole changes.
+	Targets []RuleRef `json:"targets,omitempty"`
+	// Everyone is set when the subject stands for everyone, such as
+	// system:authenticated.
+	Everyone bool `json:"everyone,omitempty"`
+	// Why says why a row under Review needs a person.
+	Why string `json:"why,omitempty"`
+}
+
+// Risks lists the dangerous permissions, most dangerous first. They are
+// computed from the verdicts and change none.
+type Risks struct {
+	// Remove holds permissions that were never used.
+	Remove []RiskRow `json:"remove"`
+	// Narrow holds wildcards that reach dangers never used through them.
+	Narrow []RiskRow `json:"narrow"`
+	// Review holds dangers whose use the log cannot show, and all that
+	// everyone holds.
+	Review []RiskRow `json:"review"`
+	// Hidden, Managed and Excepted count the rows left out: the subject is a
+	// hidden control-plane identity, Kubernetes manages both the binding and
+	// the role, or an exception keeps the permissions.
+	Hidden   int `json:"hidden"`
+	Managed  int `json:"managed"`
+	Excepted int `json:"excepted"`
+	// Catalogue says what each entry named in the report gives an attacker.
+	Catalogue map[string]string `json:"catalogue"`
+}
+
 // Permission is one (verb, apiGroup, resource) or (verb, nonResourceURL)
 // tuple of a rule's cross product, with its own verdict.
 type Permission struct {
@@ -355,6 +449,9 @@ type Permission struct {
 	Reason         string  `json:"reason,omitempty"`
 	// Exception is the ID of the exception that keeps an Excepted permission.
 	Exception string `json:"exception,omitempty"`
+	// Risk is the most dangerous catalogue entry the permission reaches,
+	// whatever its verdict.
+	Risk Risk `json:"risk,omitzero"`
 }
 
 type Finding struct {
