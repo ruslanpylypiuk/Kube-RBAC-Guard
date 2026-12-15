@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -58,6 +59,17 @@ var impliedChecks = []struct {
 	{"get", "", "pods", "exec", "create"},
 	{"get", "", "pods", "attach", "create"},
 	{"get", "", "pods", "portforward", "create"},
+}
+
+// createdObject reports whether a patch or update may have created its
+// object. Server-side apply, and an update of a type that allows it, create a
+// missing object after a second check for `create`, which is never logged.
+// Code 201 is the only trace; an event that lost its code may have been one.
+func createdObject(ev *auditv1.Event) bool {
+	if ev.Verb != "patch" && ev.Verb != "update" {
+		return false
+	}
+	return ev.ResponseStatus == nil || ev.ResponseStatus.Code == 0 || ev.ResponseStatus.Code == http.StatusCreated
 }
 
 // ParseUser maps an authenticated username to a subject:
@@ -115,6 +127,11 @@ func Accesses(cluster string, ev *auditv1.Event, keepName KeepNameFunc) []Access
 				out = append(out, Access{Key: implied, Groups: groups, Time: at})
 			}
 		}
+		if request.NonResourceURL == "" && createdObject(ev) {
+			implied := request
+			implied.Verb = "create"
+			out = append(out, Access{Key: implied, Groups: groups, Time: at})
+		}
 	}
 	if ev.ImpersonatedUser != nil {
 		out = append(out, impersonation(cluster, ev, request, keepName, at)...)
@@ -142,28 +159,33 @@ func requestKey(cluster string, subject rbac.Subject, ev *auditv1.Event, keepNam
 func impersonation(cluster string, ev *auditv1.Event, request rbac.AccessKey, keepName KeepNameFunc, at time.Time) []Access {
 	impersonator := ParseUser(ev.User.Username)
 	target := ev.ImpersonatedUser
-	verbs := []string{"impersonate"}
 	constraint := ""
-	if ev.AuthenticationMetadata != nil {
+	if ev.AuthenticationMetadata != nil && strings.HasPrefix(ev.AuthenticationMetadata.ImpersonationConstraint, "impersonate:") {
 		constraint = ev.AuthenticationMetadata.ImpersonationConstraint
-	}
-	if strings.HasPrefix(constraint, "impersonate:") {
-		verbs = append(verbs, constraint)
 	}
 
 	var keys []rbac.AccessKey
+	check := func(verb, apiGroup, resource, subresource, namespace, name string) {
+		k := rbac.AccessKey{Cluster: cluster, Subject: impersonator, Verb: verb, APIGroup: apiGroup,
+			Resource: resource, Subresource: subresource, Namespace: namespace}
+		if keepName(apiGroup, resource, subresource) {
+			k.Name = name
+		}
+		keys = append(keys, k)
+	}
+	// attr credits both verbs. Only the constraint is checked when there is
+	// one, and always in authentication.k8s.io.
 	attr := func(apiGroup, resource, subresource, namespace, name string) {
-		for _, verb := range verbs {
-			k := rbac.AccessKey{Cluster: cluster, Subject: impersonator, Verb: verb, APIGroup: apiGroup,
-				Resource: resource, Subresource: subresource, Namespace: namespace}
-			if keepName(apiGroup, resource, subresource) {
-				k.Name = name
-			}
-			keys = append(keys, k)
+		check("impersonate", apiGroup, resource, subresource, namespace, name)
+		if constraint != "" {
+			check(constraint, authnGroup, resource, subresource, namespace, name)
 		}
 	}
 	if s := ParseUser(target.Username); s.Kind == rbac.KindServiceAccount {
 		attr("", "serviceaccounts", "", s.Namespace, s.Name)
+	} else if node, ok := strings.CutPrefix(target.Username, "system:node:"); ok && constraint != "" {
+		check("impersonate", "", "users", "", "", target.Username)
+		check(constraint, authnGroup, "nodes", "", "", node)
 	} else {
 		attr("", "users", "", "", target.Username)
 	}

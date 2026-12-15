@@ -344,6 +344,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 | Case | What the audit log shows | What KubeRBACGuard does |
 |---|---|---|
 | `kubectl exec` | Only `get pods/exec`, though `create` is also checked | Counts the implied `create` as used |
+| Server-side apply of a new object | Only `patch`, though `create` is also checked | Counts the implied `create` as used |
 | Impersonation (`--as`) | The impersonator as the user | Credits the impersonated user, and the impersonator's `impersonate` grant separately |
 | `bind`, `escalate`, `approve`, `sign`, `use` | Never logged as request verbs | Unobservable |
 | Kubelet endpoints (`nodes/metrics`, `nodes/log`, ...) | A SubjectAccessReview with no body | Unobservable |

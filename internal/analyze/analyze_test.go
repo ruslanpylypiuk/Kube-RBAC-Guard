@@ -275,3 +275,12 @@ func TestExcludedControlPlaneSubjects(t *testing.T) {
 		}
 	}
 }
+
+// The API server checks constrained impersonation in authentication.k8s.io.
+func TestWildcardOverConstrainedImpersonationIsUnobservable(t *testing.T) {
+	for _, resource := range []string{"users", "groups", "serviceaccounts", "nodes"} {
+		if len(tupleReasons("*", "authentication.k8s.io", resource)) == 0 {
+			t.Errorf("* on %s.authentication.k8s.io has no reason", resource)
+		}
+	}
+}

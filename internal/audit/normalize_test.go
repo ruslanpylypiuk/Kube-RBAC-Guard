@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
@@ -181,13 +182,13 @@ func TestImpersonationSplit(t *testing.T) {
 		// kubernetes-admin needed impersonate on each impersonated attribute; the
 		// API server used constrained impersonation, so that verb is credited too.
 		"User:kubernetes-admin impersonate /serviceaccounts ns=kbg-probe",
-		"User:kubernetes-admin impersonate:serviceaccount /serviceaccounts ns=kbg-probe",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/serviceaccounts ns=kbg-probe",
 		"User:kubernetes-admin impersonate /groups ns=",
-		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/groups ns=",
 		"User:kubernetes-admin impersonate /groups ns=",
-		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/groups ns=",
 		"User:kubernetes-admin impersonate /groups ns=",
-		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/groups ns=",
 		"User:kubernetes-admin impersonate-on:serviceaccount:list /pods ns=kbg-probe",
 	}
 	if !slices.Equal(got, want) {
@@ -227,6 +228,27 @@ func TestImpersonationSplit(t *testing.T) {
 	}
 	if o != Denied || !slices.Equal(got, want) {
 		t.Fatalf("got %v\n%s\nwant Denied\n%s", o, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Constrained impersonation of a node is checked on nodes, by node name.
+func TestConstrainedNodeImpersonation(t *testing.T) {
+	ev := &auditv1.Event{
+		Stage: auditv1.StageResponseComplete, Verb: "get", User: userInfo("ops"),
+		ImpersonatedUser:       impersonated("system:node:n1", "", nil),
+		AuthenticationMetadata: &auditv1.AuthenticationMetadata{ImpersonationConstraint: "impersonate:arbitrary-node"},
+		ObjectRef:              &auditv1.ObjectReference{Resource: "pods", Namespace: "a"},
+		Annotations:            map[string]string{decisionAnnotation: decisionAllow},
+	}
+	want := []string{
+		"User:system:node:n1 get /pods ns=a",
+		"User:ops impersonate /users ns= name=system:node:n1",
+		"User:ops impersonate:arbitrary-node authentication.k8s.io/nodes ns= name=n1",
+		"User:ops impersonate-on:arbitrary-node:get /pods ns=a",
+	}
+	keep := func(_, r, _ string) bool { return r == "users" || r == "nodes" }
+	if got := keys(Accesses("kind", ev, keep)); !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -329,5 +351,40 @@ func TestFixtureRun(t *testing.T) {
 	}
 	if outcomes[Counted] != 8 || outcomes[Duplicate] != 2 || outcomes[Denied] != 1 {
 		t.Errorf("outcomes = %v", outcomes)
+	}
+}
+
+// A server-side apply that created a ConfigMap, logged by k3s v1.37. It is
+// the request's only event: the second check, for create, left no trace.
+const appliedEvent = `{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"Metadata","auditID":"31d83fcb-5b8e-456e-a72c-d4ea8ad3ac8c","stage":"ResponseComplete","requestURI":"/api/v1/namespaces/demo/configmaps/applied?fieldManager=kubectl&fieldValidation=Strict&force=false","verb":"patch","user":{"username":"system:serviceaccount:demo:excess","groups":["system:serviceaccounts","system:serviceaccounts:demo","system:authenticated"]},"objectRef":{"resource":"configmaps","namespace":"demo","name":"applied","apiVersion":"v1"},"responseStatus":{"metadata":{},"code":201},"requestReceivedTimestamp":"2026-12-15T20:36:31.432660Z","stageTimestamp":"2026-12-15T20:36:31.442522Z","annotations":{"authorization.k8s.io/decision":"allow"}}`
+
+func TestPatchOrUpdateThatCreatesCountsAsCreate(t *testing.T) {
+	const on = "ServiceAccount:demo/excess %s /configmaps ns=demo"
+	for name, c := range map[string]struct {
+		change func(*auditv1.Event)
+		want   []string
+	}{
+		"apply of a new object":    {func(*auditv1.Event) {}, []string{"patch", "create"}},
+		"update of a new object":   {func(e *auditv1.Event) { e.Verb = "update" }, []string{"update", "create"}},
+		"patch of an existing one": {func(e *auditv1.Event) { e.ResponseStatus = statusCode(200) }, []string{"patch"}},
+		"patch of a missing one":   {func(e *auditv1.Event) { e.ResponseStatus = statusCode(404) }, []string{"patch"}},
+		"code lost with the line":  {func(e *auditv1.Event) { e.ResponseStatus = nil }, []string{"patch", "create"}},
+		"denied":                   {func(e *auditv1.Event) { e.Annotations[decisionAnnotation] = decisionForbid }, nil},
+		"plain create":             {func(e *auditv1.Event) { e.Verb = "create" }, []string{"create"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev, outcome := Decode([]byte(appliedEvent), time.Time{})
+			if outcome != Whole {
+				t.Fatalf("decoded as %v", outcome)
+			}
+			c.change(ev)
+			var want []string
+			for _, verb := range c.want {
+				want = append(want, strings.Replace(on, "%s", verb, 1))
+			}
+			if got := keys(Accesses("k3s", ev, nil)); !slices.Equal(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
 	}
 }
