@@ -175,7 +175,7 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 #results .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #results .meta { margin-left: auto; color: var(--muted); white-space: nowrap; font-size: 12px; }
 #results .none { color: var(--muted); cursor: default; }
-#results .head, .popover-head { margin: 2px 0 2px; padding: 4px 9px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; cursor: default; }
+#results .head, .popover-head { margin: 2px 0 2px; padding: 4px 9px; color: var(--ink); font-size: 13px; font-weight: 600; cursor: default; }
 #results .unhide { color: var(--accent); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 3px; }
 
 /* the dangerous permissions, the removal candidates and the exceptions: buttons in the header opening a list */
@@ -205,25 +205,29 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 .popover small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popover .unhide button { color: var(--accent); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 3px; }
 .popover.wide { width: 470px; }
-#riskList section + section { margin-top: 6px; border-top: 1px solid var(--line); }
-#riskList h3 { margin: 0; padding: 10px 9px 0; font-size: 13px; font-weight: 650; }
-#riskList h3 span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-#riskList p:not(.popover-head, .unhide) { margin: 0; padding: 1px 9px 5px; color: var(--muted); font-size: 12px; text-wrap: pretty; }
-#riskList p.short { padding-block: 3px 8px; border-bottom: 1px solid var(--line); }
-#riskList p.short b { color: var(--ink); }
-#riskList p.left-out { margin-top: 3px; padding-block: 8px 5px; border-top: 1px solid var(--line); }
-#riskList p.unhide { margin: 0; }
-#riskList li button { align-items: flex-start; }
-#riskList li svg.k { margin-top: 2px; }
-#riskList li button > span { flex: 1; }
-#riskList code { color: var(--ink); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
-#riskList small.do { color: var(--ink); }
-.level {
-  flex: none; height: 20px; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px;
-  color: var(--muted); font-size: 11.5px; font-style: normal; font-weight: 600; line-height: 18px;
+#riskList { width: 500px; padding: 0; }
+#riskList .popover-head { margin: 0; padding: 13px 16px 0; }
+#riskList p:not(.popover-head, .short) { margin: 0; padding: 0 16px; color: var(--muted); font-size: 12px; text-wrap: pretty; }
+#riskList p.short { margin: 0; padding: 3px 16px 0; color: var(--unused-ink); font-size: 12px; text-wrap: pretty; }
+#riskList section { margin-top: 12px; padding-block: 11px 4px; border-top: 1px solid var(--line); }
+#riskList h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 16px 4px; font-size: 12px; font-weight: 600; }
+#riskList h3 span { color: var(--muted); font-weight: 400; }
+#riskList h4 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 16px 3px; font-size: 13px; font-weight: 600; }
+#riskList h4 b { flex: 0 1 auto; }
+#riskList h4 span { flex: 1 1 0; min-width: 72px; overflow: hidden; color: var(--faint); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+#riskList li button {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 14px; align-items: baseline;
+  padding: 6px 16px 7px 40px; border-radius: 0;
 }
-.level.High { border-color: var(--unused); color: var(--unused-ink); }
-.level.Critical { border-color: transparent; background: var(--unused-fill); color: var(--unused-ink); }
+#riskList code { color: var(--ink); font: 500 12.5px/1.5 var(--mono); overflow-wrap: anywhere; }
+#riskList small { grid-column: 1 / -1; }
+#riskList small.do { color: var(--ink); }
+#riskList .foot-row { display: flex; justify-content: space-between; gap: 16px; margin-top: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--line); color: var(--faint); font-size: 12px; }
+#riskList .foot-row button { flex: none; width: auto; padding: 0; border-radius: 3px; color: var(--accent); }
+#riskList .foot-row button:hover, #riskList .foot-row button:focus-visible { background: none; text-decoration: underline; text-underline-offset: 3px; }
+.level { color: var(--muted); font-size: 12px; font-style: normal; font-weight: 500; }
+.level.High { color: var(--unused-ink); }
+.level.Critical { color: var(--danger-ink); font-weight: 650; }
 #excList li { display: flex; flex-wrap: wrap; align-items: flex-start; }
 #excList .go { flex: 1; min-width: 0; align-items: flex-start; }
 #excList .go svg.k { margin-top: 2px; }
@@ -667,7 +671,6 @@ body.pinned #toasts { right: min(var(--panel-w), 100vw); }
 .exceptions li > div { flex: 1; min-width: 0; }
 .exceptions b { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .exceptions span, .exceptions small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.foot { margin: 28px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; max-width: 62ch; text-wrap: pretty; }
 
 /* the header drops its labels as it narrows, that of the dangerous permissions last; a pinned panel takes a third of it */
 @media (max-width: 2000px) { body.pinned .excs .count-label { display: none; } body.pinned .excs b::before, body.pinned .excs b::after { content: none; } }

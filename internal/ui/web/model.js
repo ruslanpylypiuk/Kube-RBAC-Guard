@@ -113,17 +113,25 @@ export function reasonsText(why, max = 2) {
   const all = why.split('; ');
   return all.length > max ? `${all.slice(0, max).join('; ')}; +${all.length - max} more` : why;
 }
-/* The safe action of a row. A wildcard is partly in use: only its dangers go, once the uses the log cannot show are
-   ruled out. */
-export function actionText(row, wildcard) {
-  const check = row.why ? ` First rule out uses the audit log cannot show: ${reasonsText(row.why, 1)}.` : '';
+/* The safe action of a row: what to do, and the note that explains it. A wildcard is partly in use: only its dangers go,
+   once the uses the log cannot show are ruled out. */
+export function actionOf(row, wildcard) {
   const ref = o => `${o.kind} ${o.namespace ? o.namespace + '/' : ''}${o.name}`;
-  if (row.action === 'RemoveSubject') return `Take the identity out of ${ref(row.binding)}, or delete the binding if it has no other subject.`;
+  if (row.action === 'RemoveSubject') return { text: `Take it out of ${ref(row.binding)}`, note: 'Delete the binding if it has no other subject.' };
+  const check = row.why ? ', after checking for uses the log misses' : '', missed = row.why ? ` The log cannot show: ${reasonsText(row.why, 1)}.` : '';
   if (row.action === 'EditRole') {
     const where = row.targets.map(t => `${ref(t.role)}, rule ${t.ruleIndex}`).join('; ');
-    return wildcard ? `Replace the wildcard in ${where} with what the identity uses. No other identity needs it there.${check}` : `Drop it from ${where}. No other identity needs it there.`;
+    return { text: (wildcard ? `Replace the wildcard in ${where}` : `Remove from ${where}`) + check,
+      note: (wildcard ? 'List only what the identity uses. ' : '') + 'No other identity needs it there.' + missed };
   }
-  return `Give the identity its own role ${wildcard ? 'with only what it uses' : 'without it'}. ${ref(row.role)} stays as it is: others need it, or an edit would not last.${check}`;
+  return { text: `Give it its own role ${wildcard ? 'with only what it uses' : 'without this'}` + check,
+    note: `${ref(row.role)} stays as it is: others need it, or an edit would not last.${missed}` };
+}
+/* The rows of each identity together, identities in the order of their first row. */
+export function byIdentity(rows) {
+  const groups = new Map();
+  for (const r of rows) groups.set(r.node.id, [...(groups.get(r.node.id) || []), r]);
+  return [...groups.values()];
 }
 export const permName = p => p.nonResourceURL || p.resource + (p.apiGroup ? '.' + p.apiGroup : '');
 /* "get, list secrets; create pods; +2 more" */
