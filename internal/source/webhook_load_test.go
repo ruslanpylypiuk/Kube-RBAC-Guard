@@ -145,7 +145,7 @@ func TestWebhookPeakMemoryAtLimits(t *testing.T) {
 		reqs := make([]*http.Request, defaultMaxConcurrent)
 		for i := range reqs {
 			// Distinct bodies, so the dedupe set cannot skip the decoding.
-			body := bytes.Replace(shape.body, []byte(`"auditID":"`), fmt.Appendf(nil, `"auditID":"%d`, i), -1)
+			body := bytes.ReplaceAll(shape.body, []byte(`"auditID":"`), fmt.Appendf(nil, `"auditID":"%d`, i))
 			reqs[i] = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 		}
 		runtime.GC()

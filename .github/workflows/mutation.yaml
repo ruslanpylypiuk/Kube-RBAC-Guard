@@ -1,0 +1,44 @@
+name: mutation
+on:
+  schedule:
+    - cron: "0 4 * * 1" # Mondays 04:00 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gremlins:
+    runs-on: ubuntu-latest
+    # Reports a score; surviving mutants never fail the build.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [internal/analyze, internal/audit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gremlins
+        env:
+          PKG: ${{ matrix.package }}
+        run: |
+          go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.9.0 unleash --workers 2 \
+            --output gremlins.json "./$PKG" | tee gremlins.txt
+          {
+            echo "### Mutation testing: $PKG"
+            echo '```'
+            grep -E '^(Killed|Timed out|Test efficacy|Mutator coverage)' gremlins.txt
+            echo '```'
+            echo '<details><summary>Surviving mutants</summary>'
+            echo
+            echo '```'
+            grep -E '^ +LIVED' gremlins.txt || echo none
+            echo '```'
+            echo '</details>'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gremlins-${{ strategy.job-index }}
+          path: gremlins.*

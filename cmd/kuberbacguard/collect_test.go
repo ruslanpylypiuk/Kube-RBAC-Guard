@@ -118,7 +118,7 @@ func (f *fakeLogs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-	json.NewEncoder(w).Encode(map[string]any{"events": out})
+	_ = json.NewEncoder(w).Encode(map[string]any{"events": out})
 }
 
 // Two one-shot runs read the heartbeat and the gets through the real flags,

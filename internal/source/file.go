@@ -236,7 +236,7 @@ func (f *File) candidates() ([]candidate, error) {
 }
 
 func (f *File) open(path string, offset int64) (*openFile, error) {
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // G304: the --audit-log flag or a rotated file listed from its directory
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +279,9 @@ func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 	var pos Position
 	if err := json.Unmarshal(from.Position, &pos); err != nil {
 		return nil, fmt.Errorf("decode file cursor: %w", err)
+	}
+	if pos.Offset < 0 {
+		return nil, fmt.Errorf("decode file cursor: negative offset %d", pos.Offset)
 	}
 	cands, err := f.candidates()
 	if err != nil {

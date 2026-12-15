@@ -163,7 +163,9 @@ func start(addr string, h http.Handler) (net.Addr, func(), error) {
 	return ln.Addr(), func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(ctx)
+		if err := srv.Shutdown(ctx); err != nil {
+			srv.Close()
+		}
 	}, nil
 }
 
@@ -178,7 +180,7 @@ func list(s string) []string {
 }
 
 func readKey(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the path is an operator-supplied flag
 	if err != nil {
 		return nil, err
 	}

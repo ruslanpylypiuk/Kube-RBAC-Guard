@@ -40,22 +40,22 @@ func TestRuleAllowsUpstream(t *testing.T) {
 		{
 			name:   "star verb, exact match other",
 			rule:   rbacv1.PolicyRule{Verbs: []string{"*"}, APIGroups: []string{"group1"}, Resources: []string{"resource1"}},
-			checks: cross(func(v, g, r string) bool { return g == "group1" && r == "resource1" }),
+			checks: cross(func(_, g, r string) bool { return g == "group1" && r == "resource1" }),
 		},
 		{
 			name:   "star group, exact match other",
 			rule:   rbacv1.PolicyRule{Verbs: []string{"verb1"}, APIGroups: []string{"*"}, Resources: []string{"resource1"}},
-			checks: cross(func(v, g, r string) bool { return v == "verb1" && r == "resource1" }),
+			checks: cross(func(v, _, r string) bool { return v == "verb1" && r == "resource1" }),
 		},
 		{
 			name:   "star resource, exact match other",
 			rule:   rbacv1.PolicyRule{Verbs: []string{"verb1"}, APIGroups: []string{"group1"}, Resources: []string{"*"}},
-			checks: cross(func(v, g, r string) bool { return v == "verb1" && g == "group1" }),
+			checks: cross(func(v, g, _ string) bool { return v == "verb1" && g == "group1" }),
 		},
 		{
 			name:   "tuple expansion",
 			rule:   rbacv1.PolicyRule{Verbs: []string{"verb1", "verb2"}, APIGroups: []string{"group1", "group2"}, Resources: []string{"resource1", "resource2"}},
-			checks: cross(func(v, g, r string) bool { return true }),
+			checks: cross(func(_, _, _ string) bool { return true }),
 		},
 		{
 			name: "subresource expansion",

@@ -7,3 +7,4 @@
 bin/
 node_modules/
 .k3s-ui/
+cover.out
