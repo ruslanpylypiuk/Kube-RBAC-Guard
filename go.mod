@@ -1,6 +1,6 @@
 module github.com/ruslanpylypiuk/Kube-RBAC-Guard
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.50.0
