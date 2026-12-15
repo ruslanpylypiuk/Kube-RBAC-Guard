@@ -459,7 +459,11 @@
                   "apiGroup": "apps",
                   "resource": "*",
                   "verdict": "Used",
-                  "count": 3
+                  "count": 3,
+                  "risk": {
+                    "level": "Critical",
+                    "id": "create-workloads"
+                  }
                 }
               ],
               "suggestion": {
@@ -574,7 +578,11 @@
                   "apiGroup": "",
                   "resource": "pods",
                   "verdict": "Unused",
-                  "count": 0
+                  "count": 0,
+                  "risk": {
+                    "level": "High",
+                    "id": "create-workloads"
+                  }
                 },
                 {
                   "verb": "delete",
@@ -634,7 +642,11 @@
                   "apiGroup": "",
                   "resource": "secrets",
                   "verdict": "Unused",
-                  "count": 0
+                  "count": 0,
+                  "risk": {
+                    "level": "High",
+                    "id": "read-secrets"
+                  }
                 }
               ],
               "suggestion": {
@@ -677,14 +689,22 @@
                   "apiGroup": "",
                   "resource": "pods/exec",
                   "verdict": "Used",
-                  "count": 1
+                  "count": 1,
+                  "risk": {
+                    "level": "High",
+                    "id": "exec-pods"
+                  }
                 },
                 {
                   "verb": "create",
                   "apiGroup": "",
                   "resource": "pods/exec",
                   "verdict": "Used",
-                  "count": 1
+                  "count": 1,
+                  "risk": {
+                    "level": "High",
+                    "id": "exec-pods"
+                  }
                 }
               ]
             }
@@ -780,7 +800,11 @@
                   "resource": "secrets",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked"
+                  "reason": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked",
+                  "risk": {
+                    "level": "Medium",
+                    "id": "read-secrets"
+                  }
                 }
               ],
               "reason": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked"
@@ -1172,7 +1196,11 @@
                   "resource": "clusterroles",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "verb bind is checked when a binding is written, never logged as a request verb"
+                  "reason": "verb bind is checked when a binding is written, never logged as a request verb",
+                  "risk": {
+                    "level": "Critical",
+                    "id": "bind-roles"
+                  }
                 },
                 {
                   "verb": "escalate",
@@ -1180,7 +1208,11 @@
                   "resource": "clusterroles",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "verb escalate is checked when a role is written, never logged as a request verb"
+                  "reason": "verb escalate is checked when a role is written, never logged as a request verb",
+                  "risk": {
+                    "level": "Critical",
+                    "id": "escalate-roles"
+                  }
                 }
               ],
               "reason": "verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb"
@@ -1218,7 +1250,11 @@
                   "resource": "clusterroles",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "verb * includes bind, checked when a binding is written, never logged as a request verb; verb * includes escalate, checked when a role is written, never logged as a request verb"
+                  "reason": "verb * includes bind, checked when a binding is written, never logged as a request verb; verb * includes escalate, checked when a role is written, never logged as a request verb",
+                  "risk": {
+                    "level": "Critical",
+                    "id": "escalate-roles"
+                  }
                 }
               ],
               "suggestion": {

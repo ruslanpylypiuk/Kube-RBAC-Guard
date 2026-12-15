@@ -1,0 +1,232 @@
+package analyze
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/risk"
+)
+
+// danger is what one tuple reaches in the risk catalogue.
+type danger struct {
+	reached []rbac.Risk // most dangerous first
+	never   []rbac.Risk // of those, never exercised, and the log would have shown it
+	unknown []rbac.Risk // of those, not seen, and the log might not show it
+	blind   []string    // why not, for unknown
+}
+
+// dangers looks up each tuple of st. Whether the log would have shown an
+// entry is asked of the entry's own requests: a wildcard is unobservable as a
+// whole although it reaches requests that are always logged.
+func dangers(st *grantState, blind func(tuple) []string) []danger {
+	out := make([]danger, len(st.tuples))
+	for ti, t := range st.tuples {
+		d := &out[ti]
+		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
+		for _, m := range risk.Reached(p, st.grant.Binding, len(st.grant.Rule.ResourceNames) > 0) {
+			d.reached = append(d.reached, m.Risk)
+			never, unknown := false, false
+			var why []string
+			for _, part := range m.Parts {
+				if exercised(part, st.uses[ti].seen) {
+					continue
+				}
+				spots := blindPart(part, blind)
+				never = never || len(spots) == 0
+				unknown = unknown || len(spots) > 0
+				why = append(why, spots...)
+			}
+			switch {
+			case never:
+				d.never = append(d.never, m.Risk)
+			case unknown:
+				d.unknown = append(d.unknown, m.Risk)
+				d.blind = append(d.blind, why...)
+			}
+		}
+	}
+	return out
+}
+
+func exercised(part []risk.Request, seen map[concrete]bool) bool {
+	for c := range seen {
+		if c.url == "" && risk.Exercised(part, c.verb, c.apiGroup, c.resource) {
+			return true
+		}
+	}
+	return false
+}
+
+// blindPart explains why the log may not show some request of part.
+func blindPart(part []risk.Request, blind func(tuple) []string) []string {
+	var out []string
+	for _, r := range part {
+		out = append(out, blind(tuple{verb: r.Verb, apiGroup: r.APIGroup, resource: r.Resource})...)
+	}
+	return out
+}
+
+type holding struct {
+	binding rbac.ObjectRef
+	subject rbac.Subject
+}
+
+// risks builds at most one row per grant and list.
+func risks(states []*grantState, locations []location, groupsOf map[string][]string, bootstrap map[rbac.ObjectRef]bool, opts Options) rbac.Risks {
+	// kept holds the subjects that need something of a binding.
+	kept := map[holding]bool{}
+	for _, st := range states {
+		if st.verdict != rbac.Unused {
+			kept[holding{st.grant.Binding, st.grant.Subject}] = true
+		}
+	}
+	shared := make([]location, len(states))
+	for _, l := range locations {
+		for _, gi := range l.grants {
+			shared[gi] = l
+		}
+	}
+
+	var out rbac.Risks
+	for gi, st := range states {
+		g, who := st.grant, everyone(st.grant.Subject)
+		blank := rbac.RiskRow{Subject: g.Subject, GrantRef: g.Ref(), Everyone: who != ""}
+		remove, narrow, review := rowOf(blank), rowOf(blank), rowOf(blank)
+		excepted := 0
+		for ti, d := range st.dangers {
+			p := st.permissions[ti]
+			switch p.Verdict {
+			case rbac.Excepted:
+				if len(d.reached) > 0 {
+					excepted = 1
+				}
+				continue
+			case rbac.Unused:
+				remove.add(ti, p, d.never, nil)
+			default:
+				narrow.add(ti, p, d.never, nil)
+			}
+			if who != "" {
+				review.add(ti, p, d.reached, append([]string{"held by " + who}, d.blind...))
+			} else {
+				review.add(ti, p, d.unknown, d.blind)
+			}
+		}
+
+		n := excepted
+		for _, r := range []*row{remove, narrow, review} {
+			if len(r.risks) > 0 {
+				n++
+			}
+		}
+		switch system := excluded(g.Subject, groupsOf[g.Subject.Username()]); {
+		case system && who == "" && !opts.IncludeSystem:
+			out.Hidden += n
+			continue
+		case bootstrap[g.Binding] && bootstrap[g.Role]:
+			out.Managed += n
+			continue
+		}
+		out.Excepted += excepted
+		for _, r := range []*row{remove, narrow} {
+			if len(r.risks) > 0 {
+				r.Action, r.Targets = safeAction(states, gi, r.tuples, shared[gi], kept, bootstrap)
+			}
+		}
+		out.Remove = remove.appendTo(out.Remove)
+		out.Narrow = narrow.appendTo(out.Narrow)
+		out.Review = review.appendTo(out.Review)
+	}
+	for _, list := range [][]rbac.RiskRow{out.Remove, out.Narrow, out.Review} {
+		slices.SortFunc(list, func(a, b rbac.RiskRow) int {
+			return cmp.Or(
+				cmp.Compare(b.Level, a.Level),
+				rbac.CompareSubjects(a.Subject, b.Subject),
+				risk.Compare(rbac.Risk{Level: a.Level, ID: a.IDs[0]}, rbac.Risk{Level: b.Level, ID: b.IDs[0]}),
+				compareGrantRefs(a.GrantRef, b.GrantRef),
+			)
+		})
+	}
+	return out
+}
+
+// safeAction is what can be done about tuples of grant gi without breaking
+// any other grant of the rule l. A grant that uses a permission, excepts it or
+// cannot vouch for it keeps it in the shared role.
+func safeAction(states []*grantState, gi int, tuples []int, l location, kept map[holding]bool, bootstrap map[rbac.ObjectRef]bool) (rbac.Action, []rbac.RuleRef) {
+	g := states[gi].grant
+	if !kept[holding{g.Binding, g.Subject}] && !bootstrap[g.Binding] {
+		return rbac.RemoveSubject, nil
+	}
+	needed := slices.ContainsFunc(l.grants, func(o int) bool {
+		return o != gi && slices.ContainsFunc(tuples, func(ti int) bool { return states[o].permissions[ti].Verdict != rbac.Unused })
+	})
+	managed := slices.ContainsFunc(l.targets, func(t rbac.RuleRef) bool { return bootstrap[t.Role] })
+	if needed || managed || len(l.targets) == 0 {
+		return rbac.SeparateRole, nil
+	}
+	return rbac.EditRole, l.targets
+}
+
+// row collects one grant's permissions for one list.
+type row struct {
+	rbac.RiskRow
+	tuples []int
+	risks  []rbac.Risk
+	why    []string
+}
+
+func rowOf(blank rbac.RiskRow) *row { return &row{RiskRow: blank} }
+
+func (r *row) add(ti int, p rbac.Permission, risks []rbac.Risk, why []string) {
+	if len(risks) == 0 {
+		return
+	}
+	// The row says why; a wildcard's own reasons would only repeat per row.
+	p.Reason = ""
+	r.Permissions = append(r.Permissions, p)
+	r.tuples = append(r.tuples, ti)
+	r.risks = append(r.risks, risks...)
+	for _, w := range why {
+		if !slices.Contains(r.why, w) {
+			r.why = append(r.why, w)
+		}
+	}
+}
+
+func (r *row) appendTo(list []rbac.RiskRow) []rbac.RiskRow {
+	if len(r.risks) == 0 {
+		return list
+	}
+	slices.SortFunc(r.risks, risk.Compare)
+	r.Level = r.risks[0].Level
+	for _, k := range r.risks {
+		if !slices.Contains(r.IDs, k.ID) {
+			r.IDs = append(r.IDs, k.ID)
+		}
+	}
+	r.Why = strings.Join(r.why, "; ")
+	return append(list, r.RiskRow)
+}
+
+// describe returns the catalogue sentences of the entries res names.
+func describe(res Result) map[string]string {
+	out := map[string]string{}
+	for _, f := range res.Findings {
+		for _, p := range f.Permissions {
+			if p.Risk.ID != "" {
+				out[p.Risk.ID] = risk.Why(p.Risk.ID)
+			}
+		}
+	}
+	for _, list := range [][]rbac.RiskRow{res.Risks.Remove, res.Risks.Narrow, res.Risks.Review} {
+		for _, r := range list {
+			for _, id := range r.IDs {
+				out[id] = risk.Why(id)
+			}
+		}
+	}
+	return out
+}

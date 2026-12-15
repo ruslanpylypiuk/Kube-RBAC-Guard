@@ -660,19 +660,21 @@ A permission is one tuple of a rule, and may hold `*`. A catalogue entry is *rea
 |---|---|---|
 | `remove` "Remove first" | it reaches an entry and reads `Unused` | the safe action, below |
 | `narrow` "Narrow first" | it holds `*`, reads `Used` or `Unobservable`, and reaches an entry it never exercised, whose requests the log would have shown | which dangers were never used, and the safe action |
-| `review` "Review by hand" | it reaches an entry whose requests the log cannot show (`bind`, `escalate`, `nodes/proxy`, a silent class), so use is unknown; or a broad group holds it, whatever the verdict | why the log cannot tell. Never an action |
+| `review` "Review by hand" | it reaches an entry some of whose requests the log cannot show (`bind`, `escalate`, `nodes/proxy`, a silent class), so use is unknown; or a broad group holds it, whatever the verdict | why the log cannot tell. Never an action |
 
-So an idle `cluster-admin`, which reads `Unobservable` because `*` includes `bind`, is under "Narrow first", and so is one that made a single `get pods`. A permission reaching `full-control` is reported as that entry alone, not as all of them. Lists work per permission, so an unused `get secrets` inside a Used or Redundant rule is listed.
+Whether the log would have shown an entry is asked of each of the entry's requests that the permission allows, never of the wildcard itself. One that would not show sends the entry to "Review by hand", also when the permission reads `Unused`: `*` on `pods/exec` while `get` is silent may have been used through `get`. A wildcard can so be in two lists, with different entries, and a broad group's unused permission is both under "Remove first", with its action, and under "Review by hand".
 
-One row per grant and list: the permissions it covers, the highest level, the entry IDs. Rows sort by level, then subject.
+So an idle `cluster-admin`, which reads `Unobservable` because `*` includes `bind`, is under "Narrow first", and so is one that made a single `get pods`. A permission reaching `full-control` is reported as that entry alone, not as all of them, and is under "Narrow first" while any entry inside it was never exercised and would have shown. Lists work per permission, so an unused `get secrets` inside a Used or Redundant rule is listed.
+
+One row per grant and list: the permissions it covers, the highest level, the entry IDs. Rows sort by level, then subject, then the catalogue's order, so an unused `get secrets` comes before an unused `create pods` of the same subject.
 
 ### The safe action
 
-Decided per permission over every grant that shares the rule, through aggregation too, never from the subject's own grant alone:
+Decided per permission over every grant that shares the rule, through aggregation too, never from the subject's own grant alone. A row has one action, safe for all its permissions:
 
 | Action | When |
 |---|---|
-| `RemoveSubject`: take the subject out of the binding, or delete the binding when it is the only subject | every permission the binding gives the subject reads `Unused` |
+| `RemoveSubject`: take the subject out of the binding, or delete the binding when it is the only subject | every permission the binding gives the subject reads `Unused`, and Kubernetes does not manage the binding, which it would restore |
 | `EditRole`: edit the role, or the child roles an aggregated role copies from | no other grant of that rule uses, excepts or cannot vouch for the permission, and Kubernetes does not manage the target |
 | `SeparateRole`: give this subject its own role without it | otherwise |
 
@@ -688,7 +690,7 @@ Permission  gains risk {level, id}              omitted when none
 Report      gains risks {
   remove[], narrow[], review[]   {subject, binding, role, ruleIndex, level, ids[], permissions[], action?, targets[]?, everyone?, why?}
   hidden, managed, excepted      counts of rows left out, by reason
-  catalogue {id: why}            only the IDs used
+  catalogue {id: why}            only the IDs used, in the lists and on permissions
 }
 ```
 
@@ -734,7 +736,7 @@ Left out on purpose: writing bindings (the API server only lets one spread what 
 
 `system:anonymous`, `system:unauthenticated`, `system:authenticated`, `system:serviceaccounts` and `system:serviceaccounts:<namespace>` are broad groups: a risky permission given to one is tagged `everyone`, is never hidden with the control plane, and is listed under "Review by hand" even when used.
 
-A row is left out, and counted, when its subject is a hidden control-plane identity, when Kubernetes manages both the binding and the role, or when an exception covers it. The counts are always printed, also when the lists are empty, so an empty list is not read as "nothing dangerous".
+A row is left out, and counted, when its subject is a hidden control-plane identity, when Kubernetes manages both the binding and the role, or when an exception covers it. A permission an exception covers reads `Excepted`; a grant with one or more of them counts once, whether or not other permissions of it are listed. The counts are always printed, also when the lists are empty, so an empty list is not read as "nothing dangerous".
 
 ### Output
 
