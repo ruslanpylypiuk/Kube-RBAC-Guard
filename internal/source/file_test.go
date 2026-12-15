@@ -186,7 +186,9 @@ func TestLostPositionIsAGap(t *testing.T) {
 
 	// Same inode, different content: the file was replaced in place.
 	var pos Position
-	json.Unmarshal(r.cursor.Position, &pos)
+	if err := json.Unmarshal(r.cursor.Position, &pos); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(evs("z", 3)), 0o600); err != nil {
 		t.Fatal(err)
 	}

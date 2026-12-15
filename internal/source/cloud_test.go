@@ -391,8 +391,8 @@ func TestCloudRequestBudget(t *testing.T) {
 	if err := c.Run(context.Background(), rbac.Cursor{}, r.emit(f)); err != nil {
 		t.Fatal(err)
 	}
-	if took, min := time.Since(began), time.Duration(f.calls-1)*c.MinInterval; f.calls < 10 || took < min {
-		t.Fatalf("%d calls in %s, want at least %s", f.calls, took, min)
+	if took, least := time.Since(began), time.Duration(f.calls-1)*c.MinInterval; f.calls < 10 || took < least {
+		t.Fatalf("%d calls in %s, want at least %s", f.calls, took, least)
 	}
 }
 

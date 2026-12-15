@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var ok = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("app")) })
+var ok = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("app")) })
 
 func serve(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -112,7 +112,7 @@ func TestProxyTrustsHeaderOnlyFromTrustedSources(t *testing.T) {
 func TestModesNameTheUser(t *testing.T) {
 	who := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := User(r)
-		w.Write([]byte(u))
+		_, _ = w.Write([]byte(u))
 	})
 	check := func(mode string, h http.Handler, r *http.Request, want string) {
 		t.Helper()

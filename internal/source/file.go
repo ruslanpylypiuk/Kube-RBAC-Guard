@@ -236,7 +236,7 @@ func (f *File) candidates() ([]candidate, error) {
 }
 
 func (f *File) open(path string, offset int64) (*openFile, error) {
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // G304: the --audit-log flag or a rotated file listed from its directory
 	if err != nil {
 		return nil, err
 	}

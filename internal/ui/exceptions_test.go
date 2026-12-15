@@ -134,7 +134,9 @@ func TestExceptionsThroughTheAPI(t *testing.T) {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
 	var week rbac.Exception
-	json.Unmarshal(w.Body.Bytes(), &week)
+	if err := json.Unmarshal(w.Body.Bytes(), &week); err != nil {
+		t.Fatal(err)
+	}
 	if week.CreatedBy != "local" || week.Reason != "monthly backup" || !week.CreatedAt.Equal(t0) ||
 		!week.Until.Equal(t0.Add(7*24*time.Hour)) || week.ID == "" || week.Cluster != "kind" {
 		t.Fatalf("created %+v", week)
@@ -246,7 +248,7 @@ func TestExceptionWritesAreGuarded(t *testing.T) {
 	}
 	w := send(hb, "POST", "/api/v1/exceptions", deletePods, "Authorization", "Basic "+basicCreds("alice", "pw"))
 	var e rbac.Exception
-	if json.Unmarshal(w.Body.Bytes(), &e); w.Code != http.StatusCreated || e.CreatedBy != "alice" {
+	if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil || w.Code != http.StatusCreated || e.CreatedBy != "alice" {
 		t.Errorf("as alice: %d %+v", w.Code, e)
 	}
 	// A mode that names nobody cannot write either.
