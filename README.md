@@ -260,6 +260,10 @@ Webhook mode needs a serving certificate and a webhook kubeconfig on each API se
 ```bash
 make test                  # unit tests
 make chart-check           # helm lint and template assertions
+make lint                  # golangci-lint, gofmt, go mod tidy, shellcheck, actionlint, kubeconform (needs helm and shellcheck)
+make vulncheck             # govulncheck on the code paths the binary reaches
+make cover                 # unit tests with total coverage; CI fails below the floor in ci.yaml
+make fuzz                  # each fuzz target for 30s (FUZZTIME=...)
 make e2e-k3s               # grant, use some, collect, assert the report
 make e2e-k3s-ui            # the same, then serve the database and check the UI's view against the report
 make e2e-k3s-incluster     # the same with the chart installed, in file mode with the UI and in webhook mode
