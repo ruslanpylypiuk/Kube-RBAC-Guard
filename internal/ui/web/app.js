@@ -253,9 +253,9 @@ function pin(id, focus = false) {
   held = false;
   const was = st.pin, node = id && M.byId.get(id);
   if (node && node.system && st.hideSystem) setHideSystem(false);
-  // a node inside a collapsed namespace: open the namespace first
-  if (id && !L.pos.has(id) && M.byId.has(id)) {
-    st.ns = M.byId.get(id).ns;
+  // no map yet, or a node inside a collapsed namespace: draw the map around it first
+  if (node && !(L && L.pos.has(id))) {
+    st.ns = node.ns;
     st.pin = id;
     st.cam = null;
     redraw();
