@@ -106,6 +106,17 @@ func TestRisks(t *testing.T) {
 			want:  []string{"narrow b Critical read-secrets [* secrets] EditRole r"},
 		},
 		{
+			name: "a wildcard whose rule another subject needs for another resource", roles: []rbacv1.ClusterRole{clusterRole("r", rule("*", "", "secrets,configmaps"))},
+			crbs:  []rbacv1.ClusterRoleBinding{crb("b", "r", toApp), crb("b2", "r", toOther)},
+			usage: []rbac.Usage{use(app, "create", "", "secrets", "demo"), use(other, "get", "", "configmaps", "demo")},
+			want: []string{
+				"remove b2 Critical read-secrets [* secrets] SeparateRole",
+				"remove b High cluster-config [* configmaps] SeparateRole",
+				"narrow b Critical read-secrets [* secrets] SeparateRole",
+				"narrow b2 High cluster-config [* configmaps] SeparateRole",
+			},
+		},
+		{
 			name: "a wildcard used for the danger", roles: []rbacv1.ClusterRole{clusterRole("r", rule("*", "", "secrets"))},
 			crbs:  []rbacv1.ClusterRoleBinding{crb("b", "r", toApp)},
 			usage: []rbac.Usage{use(app, "list", "", "secrets", "demo")},
