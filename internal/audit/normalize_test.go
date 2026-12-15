@@ -182,13 +182,13 @@ func TestImpersonationSplit(t *testing.T) {
 		// kubernetes-admin needed impersonate on each impersonated attribute; the
 		// API server used constrained impersonation, so that verb is credited too.
 		"User:kubernetes-admin impersonate /serviceaccounts ns=kbg-probe",
-		"User:kubernetes-admin impersonate:serviceaccount /serviceaccounts ns=kbg-probe",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/serviceaccounts ns=kbg-probe",
 		"User:kubernetes-admin impersonate /groups ns=",
-		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/groups ns=",
 		"User:kubernetes-admin impersonate /groups ns=",
-		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/groups ns=",
 		"User:kubernetes-admin impersonate /groups ns=",
-		"User:kubernetes-admin impersonate:serviceaccount /groups ns=",
+		"User:kubernetes-admin impersonate:serviceaccount authentication.k8s.io/groups ns=",
 		"User:kubernetes-admin impersonate-on:serviceaccount:list /pods ns=kbg-probe",
 	}
 	if !slices.Equal(got, want) {
@@ -228,6 +228,27 @@ func TestImpersonationSplit(t *testing.T) {
 	}
 	if o != Denied || !slices.Equal(got, want) {
 		t.Fatalf("got %v\n%s\nwant Denied\n%s", o, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Constrained impersonation of a node is checked on nodes, by node name.
+func TestConstrainedNodeImpersonation(t *testing.T) {
+	ev := &auditv1.Event{
+		Stage: auditv1.StageResponseComplete, Verb: "get", User: userInfo("ops"),
+		ImpersonatedUser:       impersonated("system:node:n1", "", nil),
+		AuthenticationMetadata: &auditv1.AuthenticationMetadata{ImpersonationConstraint: "impersonate:arbitrary-node"},
+		ObjectRef:              &auditv1.ObjectReference{Resource: "pods", Namespace: "a"},
+		Annotations:            map[string]string{decisionAnnotation: decisionAllow},
+	}
+	want := []string{
+		"User:system:node:n1 get /pods ns=a",
+		"User:ops impersonate /users ns= name=system:node:n1",
+		"User:ops impersonate:arbitrary-node authentication.k8s.io/nodes ns= name=n1",
+		"User:ops impersonate-on:arbitrary-node:get /pods ns=a",
+	}
+	keep := func(_, r, _ string) bool { return r == "users" || r == "nodes" }
+	if got := keys(Accesses("kind", ev, keep)); !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

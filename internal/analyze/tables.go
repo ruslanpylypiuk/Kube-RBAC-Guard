@@ -10,6 +10,8 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
+const authnGroup = "authentication.k8s.io"
+
 type groupResource struct{ APIGroup, Resource string }
 
 // unobservableVerbs are checked inside another request and never logged as a
@@ -31,7 +33,7 @@ var unobservableVerbs = []struct {
 	// Constrained impersonation is credited from the event's impersonationConstraint
 	// when it happens, so a `*` verb does not hide it; a literal verb stays unobservable.
 	{"impersonate-on:", nil, "checked inside an impersonated request, never logged as a request verb"},
-	{"impersonate:", []groupResource{{"", "users"}, {"", "groups"}, {"", "serviceaccounts"}, {"", "nodes"}, {"authentication.k8s.io", "uids"}, {"authentication.k8s.io", "userextras"}}, "constrained impersonation check, never logged as a request verb"},
+	{"impersonate:", []groupResource{{"", "users"}, {"", "groups"}, {"", "serviceaccounts"}, {"", "nodes"}, {authnGroup, "users"}, {authnGroup, "groups"}, {authnGroup, "serviceaccounts"}, {authnGroup, "nodes"}, {authnGroup, "uids"}, {authnGroup, "userextras"}}, "constrained impersonation check, never logged as a request verb"},
 }
 
 // unobservableResources are checked by the kubelet with a SubjectAccessReview

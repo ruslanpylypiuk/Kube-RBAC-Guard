@@ -159,28 +159,33 @@ func requestKey(cluster string, subject rbac.Subject, ev *auditv1.Event, keepNam
 func impersonation(cluster string, ev *auditv1.Event, request rbac.AccessKey, keepName KeepNameFunc, at time.Time) []Access {
 	impersonator := ParseUser(ev.User.Username)
 	target := ev.ImpersonatedUser
-	verbs := []string{"impersonate"}
 	constraint := ""
-	if ev.AuthenticationMetadata != nil {
+	if ev.AuthenticationMetadata != nil && strings.HasPrefix(ev.AuthenticationMetadata.ImpersonationConstraint, "impersonate:") {
 		constraint = ev.AuthenticationMetadata.ImpersonationConstraint
-	}
-	if strings.HasPrefix(constraint, "impersonate:") {
-		verbs = append(verbs, constraint)
 	}
 
 	var keys []rbac.AccessKey
+	check := func(verb, apiGroup, resource, subresource, namespace, name string) {
+		k := rbac.AccessKey{Cluster: cluster, Subject: impersonator, Verb: verb, APIGroup: apiGroup,
+			Resource: resource, Subresource: subresource, Namespace: namespace}
+		if keepName(apiGroup, resource, subresource) {
+			k.Name = name
+		}
+		keys = append(keys, k)
+	}
+	// attr credits both verbs. Only the constraint is checked when there is
+	// one, and always in authentication.k8s.io.
 	attr := func(apiGroup, resource, subresource, namespace, name string) {
-		for _, verb := range verbs {
-			k := rbac.AccessKey{Cluster: cluster, Subject: impersonator, Verb: verb, APIGroup: apiGroup,
-				Resource: resource, Subresource: subresource, Namespace: namespace}
-			if keepName(apiGroup, resource, subresource) {
-				k.Name = name
-			}
-			keys = append(keys, k)
+		check("impersonate", apiGroup, resource, subresource, namespace, name)
+		if constraint != "" {
+			check(constraint, authnGroup, resource, subresource, namespace, name)
 		}
 	}
 	if s := ParseUser(target.Username); s.Kind == rbac.KindServiceAccount {
 		attr("", "serviceaccounts", "", s.Namespace, s.Name)
+	} else if node, ok := strings.CutPrefix(target.Username, "system:node:"); ok && constraint != "" {
+		check("impersonate", "", "users", "", "", target.Username)
+		check(constraint, authnGroup, "nodes", "", "", node)
 	} else {
 		attr("", "users", "", "", target.Username)
 	}
