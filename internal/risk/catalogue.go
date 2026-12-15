@@ -7,7 +7,8 @@ type entry struct {
 	// why is one sentence on what the entry gives an attacker.
 	why string
 	// keepNamed keeps the level under resourceNames, where the name itself
-	// is the danger: bind on cluster-admin, or the configmap aws-auth.
+	// is the danger: bind on cluster-admin, or the configmap aws-auth, and
+	// for full-control, which includes both.
 	// Otherwise a named rule is one level lower.
 	keepNamed bool
 	rows      []row
@@ -59,7 +60,7 @@ var (
 // only what it holds itself, and so is creating Secrets, which gives nothing
 // without a read.
 var catalogue = []entry{
-	{id: fullControl, why: "Does anything to everything in reach.", rows: []row{
+	{id: fullControl, keepNamed: true, why: "Does anything to everything in reach.", rows: []row{
 		{[]string{"*"}, "*", []string{"*"}, crit, crit, high},
 	}},
 	{id: "read-secrets", why: "Reads every credential stored in a Secret in reach.", rows: []row{

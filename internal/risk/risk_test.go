@@ -17,7 +17,7 @@ var (
 // resourceNames keeps its level), the verbs, the API group, the resources,
 // and the levels cluster-wide, in kube-system and in another namespace.
 const want = `
-full-control              | *                        | *                            | *                                     | C C H
+full-control named        | *                        | *                            | *                                     | C C H
 read-secrets              | get list watch           |                              | secrets                               | C C H
 read-secrets              | patch                    |                              | secrets                               | H H M
 mint-tokens               | create                   |                              | serviceaccounts/token                 | C C H
@@ -102,7 +102,7 @@ func TestCatalogue(t *testing.T) {
 					wider("any verb", rbac.Permission{Verb: "*", APIGroup: group, Resource: resource})
 					wider("any group", rbac.Permission{Verb: verb, APIGroup: "*", Resource: resource})
 					wider("any resource", rbac.Permission{Verb: verb, APIGroup: group, Resource: "*"})
-					if _, sub, ok := strings.Cut(resource, "/"); ok && sub != "scopes" {
+					if _, sub, ok := strings.Cut(resource, "/"); ok {
 						check("*/"+sub, rbac.Permission{Verb: verb, APIGroup: group, Resource: "*/" + sub}, false, level)
 					}
 				}
@@ -127,6 +127,8 @@ func TestNearMisses(t *testing.T) {
 	for _, p := range []rbac.Permission{
 		{Verb: "get", Resource: "pods/log"},
 		{Verb: "get", Resource: "pods/*"}, // not a wildcard to RBAC
+		{Verb: "impersonate", APIGroup: "authentication.k8s.io", Resource: "userextras/*"},
+		{Verb: "impersonate", APIGroup: "authentication.k8s.io", Resource: "*/*"},
 		{Verb: "get", Resource: "pods"},
 		{Verb: "get", APIGroup: "example.com", Resource: "secrets"},
 		{Verb: "create", Resource: "secrets"},
