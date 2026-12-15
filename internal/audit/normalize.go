@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -58,6 +59,17 @@ var impliedChecks = []struct {
 	{"get", "", "pods", "exec", "create"},
 	{"get", "", "pods", "attach", "create"},
 	{"get", "", "pods", "portforward", "create"},
+}
+
+// createdObject reports whether a patch or update may have created its
+// object. Server-side apply, and an update of a type that allows it, create a
+// missing object after a second check for `create`, which is never logged.
+// Code 201 is the only trace; an event that lost its code may have been one.
+func createdObject(ev *auditv1.Event) bool {
+	if ev.Verb != "patch" && ev.Verb != "update" {
+		return false
+	}
+	return ev.ResponseStatus == nil || ev.ResponseStatus.Code == 0 || ev.ResponseStatus.Code == http.StatusCreated
 }
 
 // ParseUser maps an authenticated username to a subject:
@@ -114,6 +126,11 @@ func Accesses(cluster string, ev *auditv1.Event, keepName KeepNameFunc) []Access
 				implied.Verb = ic.Implies
 				out = append(out, Access{Key: implied, Groups: groups, Time: at})
 			}
+		}
+		if request.NonResourceURL == "" && createdObject(ev) {
+			implied := request
+			implied.Verb = "create"
+			out = append(out, Access{Key: implied, Groups: groups, Time: at})
 		}
 	}
 	if ev.ImpersonatedUser != nil {

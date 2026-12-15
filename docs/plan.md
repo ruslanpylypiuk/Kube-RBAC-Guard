@@ -53,6 +53,7 @@ One audit event becomes zero or more `AccessKey`s. Each rule below comes from a 
    | Observed | Also counts as |
    |---|---|
    | `get pods/exec`, `pods/attach`, `pods/portforward` | `create` on the same subresource |
+   | `patch` or `update` answered `201` | `create` on the same resource. Server-side apply (Argo CD, Flux) creates a missing object this way, and the event names only the `patch` |
 
 5. **Non-resource URLs.** Strip the query string (`/healthz?verbose=` becomes `/healthz`). This also bounds key cardinality (`/openapi/v3/...?hash=`).
 6. **Subjects.** `system:serviceaccount:<ns>:<name>` parses to a ServiceAccount. Anything else is a User. Groups come from the event, because user group membership lives outside the cluster.

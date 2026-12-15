@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
@@ -329,5 +330,40 @@ func TestFixtureRun(t *testing.T) {
 	}
 	if outcomes[Counted] != 8 || outcomes[Duplicate] != 2 || outcomes[Denied] != 1 {
 		t.Errorf("outcomes = %v", outcomes)
+	}
+}
+
+// A server-side apply that created a ConfigMap, logged by k3s v1.37. It is
+// the request's only event: the second check, for create, left no trace.
+const appliedEvent = `{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"Metadata","auditID":"31d83fcb-5b8e-456e-a72c-d4ea8ad3ac8c","stage":"ResponseComplete","requestURI":"/api/v1/namespaces/demo/configmaps/applied?fieldManager=kubectl&fieldValidation=Strict&force=false","verb":"patch","user":{"username":"system:serviceaccount:demo:excess","groups":["system:serviceaccounts","system:serviceaccounts:demo","system:authenticated"]},"objectRef":{"resource":"configmaps","namespace":"demo","name":"applied","apiVersion":"v1"},"responseStatus":{"metadata":{},"code":201},"requestReceivedTimestamp":"2026-12-15T20:36:31.432660Z","stageTimestamp":"2026-12-15T20:36:31.442522Z","annotations":{"authorization.k8s.io/decision":"allow"}}`
+
+func TestPatchOrUpdateThatCreatesCountsAsCreate(t *testing.T) {
+	const on = "ServiceAccount:demo/excess %s /configmaps ns=demo"
+	for name, c := range map[string]struct {
+		change func(*auditv1.Event)
+		want   []string
+	}{
+		"apply of a new object":    {func(*auditv1.Event) {}, []string{"patch", "create"}},
+		"update of a new object":   {func(e *auditv1.Event) { e.Verb = "update" }, []string{"update", "create"}},
+		"patch of an existing one": {func(e *auditv1.Event) { e.ResponseStatus = statusCode(200) }, []string{"patch"}},
+		"patch of a missing one":   {func(e *auditv1.Event) { e.ResponseStatus = statusCode(404) }, []string{"patch"}},
+		"code lost with the line":  {func(e *auditv1.Event) { e.ResponseStatus = nil }, []string{"patch", "create"}},
+		"denied":                   {func(e *auditv1.Event) { e.Annotations[decisionAnnotation] = decisionForbid }, nil},
+		"plain create":             {func(e *auditv1.Event) { e.Verb = "create" }, []string{"create"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev, outcome := Decode([]byte(appliedEvent), time.Time{})
+			if outcome != Whole {
+				t.Fatalf("decoded as %v", outcome)
+			}
+			c.change(ev)
+			var want []string
+			for _, verb := range c.want {
+				want = append(want, strings.Replace(on, "%s", verb, 1))
+			}
+			if got := keys(Accesses("k3s", ev, nil)); !slices.Equal(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
 	}
 }

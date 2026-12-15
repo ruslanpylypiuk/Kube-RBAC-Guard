@@ -59,6 +59,7 @@ demo_list
 demo_get
 demo_watch
 demo_exec
+demo_apply
 
 step "stopping the collector, then draining from its cursor"
 sleep 3

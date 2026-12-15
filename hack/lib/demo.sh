@@ -3,9 +3,10 @@
 # CTX (kube context) and WORK (scratch directory) before sourcing.
 #
 # ServiceAccount demo/excess is granted get,list,watch,create,delete on pods,
-# get on secrets, and get,create on pods/exec. As that ServiceAccount the
-# scenario runs get pods, get pod, a brief watch, and exec. The pass
-# predicate: get,list,watch pods and get,create pods/exec Used, create,delete
+# get on secrets, get,create on pods/exec, and create,patch on configmaps. As
+# that ServiceAccount the scenario runs get pods, get pod, a brief watch, exec,
+# and a server-side apply of a new ConfigMap. The pass predicate: get,list,watch
+# pods, get,create pods/exec and create,patch configmaps Used, create,delete
 # pods and get secrets Unused, and a suggestion to narrow pods to get,list,watch.
 
 POD_IMAGE=${POD_IMAGE:-busybox:1.37}
@@ -30,6 +31,7 @@ rules:
 - {apiGroups: [""], resources: [pods], verbs: [get, list, watch, create, delete]}
 - {apiGroups: [""], resources: [secrets], verbs: [get]}
 - {apiGroups: [""], resources: [pods/exec], verbs: [get, create]}
+- {apiGroups: [""], resources: [configmaps], verbs: [create, patch]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -67,6 +69,10 @@ demo_kubeconfig() {
 demo_list() { sa get pods >/dev/null; }
 demo_get() { sa get pod target >/dev/null; }
 demo_exec() { sa exec target -- true; }
+
+# demo_apply creates a ConfigMap the way Argo CD and Flux do: the API server
+# checks create and patch, and logs only the patch.
+demo_apply() { sa create configmap applied --dry-run=client -o yaml | sa apply --server-side -f - >/dev/null; }
 
 # demo_watch holds a watch on pods for three seconds.
 demo_watch() {
@@ -107,6 +113,7 @@ demo_check() {
 	local v
 	for v in get list watch; do expect "$v pods" "$(permission "$v" pods)" '["Used"]'; done
 	for v in get create; do expect "$v pods/exec" "$(permission "$v" pods/exec)" '["Used"]'; done
+	for v in create patch; do expect "$v configmaps" "$(permission "$v" configmaps)" '["Used"]'; done
 	for v in create delete; do expect "$v pods" "$(permission "$v" pods)" '["Unused"]'; done
 	expect "get secrets" "$(permission get secrets)" '["Unused"]'
 	expect "pods/exec rule verdict" "$(rule pods/exec) | .verdict]" '["Used"]'

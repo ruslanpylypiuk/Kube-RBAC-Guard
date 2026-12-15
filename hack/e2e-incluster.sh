@@ -175,6 +175,7 @@ run_file() {
 
 	step "acting: exec"
 	demo_exec
+	demo_apply
 
 	local failures=0
 	assert_report file "$pod" || failures=$?
@@ -216,6 +217,7 @@ run_webhook() {
 	demo_get
 	demo_watch
 	demo_exec
+	demo_apply
 
 	local failures=0 pod_ip blocked
 	pod_ip=$(k -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}')
