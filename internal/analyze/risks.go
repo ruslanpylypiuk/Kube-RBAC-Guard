@@ -106,7 +106,7 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 			case rbac.Unused:
 				remove.add(ti, p, d.never, nil)
 			default:
-				narrow.add(ti, p, d.never, nil)
+				narrow.add(ti, p, d.never, st.tuples[ti].reasons)
 			}
 			if who != "" {
 				review.add(ti, p, d.reached, append([]string{"held by " + who}, d.blind...))
@@ -184,7 +184,7 @@ func (r *row) add(ti int, p rbac.Permission, risks []rbac.Risk, why []string) {
 	if len(risks) == 0 {
 		return
 	}
-	// The row says why; a wildcard's own reasons would only repeat per row.
+	// The row says why, once for all its permissions.
 	p.Reason = ""
 	r.Permissions = append(r.Permissions, p)
 	r.tuples = append(r.tuples, ti)

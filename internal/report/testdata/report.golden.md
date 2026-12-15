@@ -35,9 +35,9 @@ Whether these were used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d) i
 
 | Level | Subject | Grant | Permissions | Danger | Why |
 |---|---|---|---|---|---|
-| Critical | User:erin | ClusterRoleBinding erin-rbac → ClusterRole rbac-manager rule 1 | `bind clusterroles.rbac.authorization.k8s.io, escalate clusterroles.rbac.authorization.k8s.io` | escalate-roles, bind-roles | verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb |
-| Critical | User:erin | ClusterRoleBinding erin-rbac → ClusterRole rbac-manager rule 2 | `* clusterroles.rbac.authorization.k8s.io` | escalate-roles, bind-roles | verb escalate is checked when a role is written, never logged as a request verb; verb bind is checked when a binding is written, never logged as a request verb |
-| Medium | ServiceAccount:web/app | RoleBinding web/app-tls → ClusterRole app-tls rule 0 | `get secrets` | read-secrets | object names for secrets were not recorded for the whole window, so resourceNames cannot be checked |
+| Critical | User:erin | ClusterRoleBinding erin-rbac → ClusterRole rbac-manager rule 1 | `bind clusterroles.rbac.authorization.k8s.io, escalate clusterroles.rbac.authorization.k8s.io` | escalate-roles, bind-roles | verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb. |
+| Critical | User:erin | ClusterRoleBinding erin-rbac → ClusterRole rbac-manager rule 2 | `* clusterroles.rbac.authorization.k8s.io` | escalate-roles, bind-roles | verb escalate is checked when a role is written, never logged as a request verb; verb bind is checked when a binding is written, never logged as a request verb. |
+| Medium | ServiceAccount:web/app | RoleBinding web/app-tls → ClusterRole app-tls rule 0 | `get secrets` | read-secrets | object names for secrets were not recorded for the whole window, so resourceNames cannot be checked. |
 
 - **bind-roles**: Binds a role it does not hold, cluster-admin included.
 - **create-workloads**: Runs code as any ServiceAccount of the namespace and mounts its Secrets.

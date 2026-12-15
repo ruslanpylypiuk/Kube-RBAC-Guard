@@ -659,7 +659,7 @@ A permission is one tuple of a rule, and may hold `*`. A catalogue entry is *rea
 | List | A permission is here when | The row says |
 |---|---|---|
 | `remove` "Remove first" | it reaches an entry and reads `Unused` | the safe action, below |
-| `narrow` "Narrow first" | it holds `*`, reads `Used` or `Unobservable`, and reaches an entry it never exercised, whose requests the log would have shown | which dangers were never used, and the safe action |
+| `narrow` "Narrow first" | it holds `*`, reads `Used` or `Unobservable`, and reaches an entry it never exercised, whose requests the log would have shown | which dangers were never used, the safe action, and what the log cannot show of the wildcard, to rule out first |
 | `review` "Review by hand" | it reaches an entry some of whose requests the log cannot show (`bind`, `escalate`, `nodes/proxy`, a silent class), so use is unknown; or a broad group holds it, whatever the verdict | why the log cannot tell. Never an action |
 
 Whether the log would have shown an entry is asked of each of the entry's requests that the permission allows, never of the wildcard itself. One that would not show sends the entry to "Review by hand": `*` on `pods/exec` while `get` is silent may have been used through `get`. A wildcard can so be in two lists, with different entries, and a broad group's unused permission is both under "Remove first", with its action, and under "Review by hand".

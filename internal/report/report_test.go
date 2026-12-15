@@ -249,8 +249,9 @@ items:
 	for _, want := range []string{
 		"Never used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d).",
 		"| Critical | Group:system:authenticated (everyone) | ClusterRoleBinding all → ClusterRole secrets rule 0 | `list secrets` | read-secrets | Take the subject out of ClusterRoleBinding all, or delete",
-		"| Critical | ServiceAccount:ci/ci | ClusterRoleBinding ci → ClusterRole admin-ish rule 0 | `* *.*` | full-control | Replace the wildcard in ClusterRole admin-ish rule 0 with what the subject uses",
-		"read-secrets | held by every signed-in identity and every ServiceAccount |",
+		"| Critical | ServiceAccount:ci/ci | ClusterRoleBinding ci → ClusterRole admin-ish rule 0 | `* *.*` | full-control | Replace the wildcard in ClusterRole admin-ish rule 0 with what the subject uses, leaving these dangers out. No other subject needs the wildcard there. First rule out uses the log cannot show: verb * includes bind,",
+		" more in the JSON report. |",
+		"read-secrets | held by every signed-in identity and every ServiceAccount. |",
 		"- **full-control**: ",
 		"Left out: 0 of control-plane subjects hidden by default, 0 that Kubernetes manages, 0 that an exception keeps.",
 	} {

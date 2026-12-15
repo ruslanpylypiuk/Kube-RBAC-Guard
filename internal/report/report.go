@@ -324,26 +324,39 @@ func ExceptedText(e rbac.Exception) string {
 }
 
 // formatAction says the safe thing to do about a risk row. The permissions of
-// a wildcard row are partly in use, so there only the dangers go.
+// a wildcard row are partly in use, so there only the dangers go, and what the
+// log cannot show of the wildcard has to be ruled out first.
 func formatAction(r rbac.RiskRow, wildcard bool) string {
 	var targets []string
 	for _, t := range r.Targets {
 		targets = append(targets, t.String())
 	}
-	where := strings.Join(targets, "; ")
+	where, check := strings.Join(targets, "; "), ""
+	if r.Why != "" {
+		check = " First rule out uses the log cannot show: " + firstReasons(r.Why)
+	}
 	switch {
 	case r.Action == rbac.RemoveSubject:
 		return "Take the subject out of " + r.Binding.String() + ", or delete the binding if it has no other subject."
 	case r.Action == rbac.EditRole && wildcard:
-		return "Replace the wildcard in " + where + " with what the subject uses, leaving these dangers out. No other subject needs them there."
+		return "Replace the wildcard in " + where + " with what the subject uses, leaving these dangers out. No other subject needs the wildcard there." + check
 	case r.Action == rbac.EditRole:
 		return "Drop these permissions from " + where + ". No other subject needs them there."
 	case r.Action == rbac.SeparateRole && wildcard:
-		return "Give the subject its own role with what it uses, leaving these dangers out. " + r.Role.String() + " stays as it is: others need it, or an edit would not last."
+		return "Give the subject its own role with what it uses, leaving these dangers out. " + r.Role.String() + " stays as it is: others need it, or an edit would not last." + check
 	case r.Action == rbac.SeparateRole:
 		return "Give the subject its own role without these permissions. " + r.Role.String() + " stays as it is: others need it, or an edit would not last."
 	}
 	return ""
+}
+
+// firstReasons keeps the first two of a wildcard's many reasons.
+func firstReasons(why string) string {
+	reasons := strings.Split(why, "; ")
+	if len(reasons) <= 2 {
+		return why + "."
+	}
+	return fmt.Sprintf("%s; and %d more in the JSON report.", strings.Join(reasons[:2], "; "), len(reasons)-2)
 }
 
 func writeRisks(b *strings.Builder, r Report) {
@@ -372,7 +385,7 @@ func writeRisks(b *strings.Builder, r Report) {
 			for _, p := range row.Permissions {
 				permissions = append(permissions, formatPermission(p))
 			}
-			last := row.Why
+			last := firstReasons(row.Why)
 			if row.Action != 0 {
 				last = formatAction(row, i == 1)
 			}

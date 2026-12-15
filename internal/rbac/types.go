@@ -413,7 +413,8 @@ type RiskRow struct {
 	// Everyone is set when the subject stands for everyone, such as
 	// system:authenticated.
 	Everyone bool `json:"everyone,omitempty"`
-	// Why says why a row under Review needs a person.
+	// Why is what the log cannot show: for a row under Review, why it needs a
+	// person; for one under Narrow, uses of the wildcard to rule out first.
 	Why string `json:"why,omitempty"`
 }
 

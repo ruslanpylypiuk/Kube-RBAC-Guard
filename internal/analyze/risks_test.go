@@ -82,21 +82,22 @@ func TestRisks(t *testing.T) {
 		want     []string
 		leftOut  [3]int // hidden, managed, excepted
 		whyFirst string // of the first review row
+		ruleOut  string // what the first narrow row says the log cannot show
 	}{
 		{
 			name: "idle cluster-admin", roles: []rbacv1.ClusterRole{admin}, crbs: []rbacv1.ClusterRoleBinding{crb("b", "cluster-admin", toApp)},
-			want: []string{"narrow b Critical full-control [* *] SeparateRole"},
+			want: []string{"narrow b Critical full-control [* *] SeparateRole"}, ruleOut: "verb * includes bind",
 		},
 		{
 			name: "cluster-admin that made a single get pods", roles: []rbacv1.ClusterRole{admin}, crbs: []rbacv1.ClusterRoleBinding{crb("b", "cluster-admin", toApp)},
 			usage: []rbac.Usage{use(app, "get", "", "pods", "demo")},
-			want:  []string{"narrow b Critical full-control [* *] SeparateRole"},
+			want:  []string{"narrow b Critical full-control [* *] SeparateRole"}, ruleOut: "verb * includes bind",
 		},
 		{
 			name: "the operator's own admin role, for one subject", roles: []rbacv1.ClusterRole{clusterRole("own", rule("*", "*", "*"))},
 			rbs:   []rbacv1.RoleBinding{roleBinding("demo", "b", "own", toApp)},
 			usage: []rbac.Usage{use(app, "get", "", "pods", "demo")},
-			want:  []string{"narrow b High full-control [* *] EditRole own"},
+			want:  []string{"narrow b High full-control [* *] EditRole own"}, ruleOut: "verb * includes bind",
 		},
 		{
 			name: "a wildcard used only for what is not dangerous", roles: []rbacv1.ClusterRole{clusterRole("r", rule("*", "", "secrets"))},
@@ -114,7 +115,7 @@ func TestRisks(t *testing.T) {
 			crbs:     []rbacv1.ClusterRoleBinding{crb("b", "r", toApp)},
 			usage:    []rbac.Usage{use(app, "get", "", "secrets", "demo")},
 			want:     []string{"narrow b Critical exec-pods,reach-pods [get *] EditRole r", "review b Critical kubelet-api [get *]"},
-			whyFirst: "resource nodes/proxy is only partly observable",
+			whyFirst: "resource nodes/proxy is only partly observable", ruleOut: "resource * includes nodes/metrics",
 		},
 		{
 			name: "a permission another subject of the binding uses", roles: []rbacv1.ClusterRole{getSecrets},
@@ -243,7 +244,7 @@ func TestRisks(t *testing.T) {
 				"narrow b High cluster-config [* configmaps] EditRole r",
 				"review b Critical read-secrets [get secrets]", "review b Critical exec-pods [* pods/exec]",
 			},
-			whyFirst: "verb get: no get request was recorded",
+			whyFirst: "verb get: no get request was recorded", ruleOut: "verb * includes get",
 		},
 		{
 			name: "a wildcard that reads Unused but hides a constrained impersonation", roles: []rbacv1.ClusterRole{clusterRole("r", rule("*", "authentication.k8s.io", "users"))},
@@ -265,6 +266,9 @@ func TestRisks(t *testing.T) {
 			}
 			if tc.whyFirst != "" && (len(res.Risks.Review) == 0 || !strings.HasPrefix(res.Risks.Review[0].Why, tc.whyFirst)) {
 				t.Errorf("review %+v, want a why that starts %q", res.Risks.Review, tc.whyFirst)
+			}
+			if n := res.Risks.Narrow; len(n) > 0 && (!strings.HasPrefix(n[0].Why, tc.ruleOut) || (n[0].Why == "") != (tc.ruleOut == "")) {
+				t.Errorf("to rule out %q, want a start of %q", n[0].Why, tc.ruleOut)
 			}
 			for _, r := range res.Risks.Remove {
 				for _, p := range r.Permissions {
