@@ -3,7 +3,7 @@ import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } fr
 import { loadView, changeException } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
-  subjectKey, scopeText, dateText, untilText, dangerLists, actionText, permissionsText, reasonsText,
+  subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
@@ -173,14 +173,15 @@ const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).s
 function drawNotice() {
   $('#lossText').innerHTML = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>Some activity is missing from the audit log.</b> '}${esc(line)}</p>`).join('');
   $('#loss').hidden = !M.dataLoss.length;
-  const short = shortWindowHtml();
-  $('#noticeText').innerHTML = short;
+  const short = shortWindow();
+  $('#noticeText').innerHTML = short && `<b>Observed for ${esc(short)}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
+    + 'Collect for at least 7 days before removing anything.';
   $('#notice').hidden = !short || stored(NOTICE_KEY) === noticeKey();
 }
-function shortWindowHtml() {
+/* The length of a window too short to act on, else ''. */
+function shortWindow() {
   const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
-  return ms > 0 && ms < SHORT_WINDOW_MS ? `<b>Observed for ${esc(span(w))}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
-    + 'Collect for at least 7 days before removing anything.' : '';
+  return ms > 0 && ms < SHORT_WINDOW_MS ? span(w) : '';
 }
 $('#noticeClose').addEventListener('click', () => {
   try { localStorage.setItem(NOTICE_KEY, noticeKey()); } catch { /* private mode: dismissed for this page */ }
@@ -801,31 +802,35 @@ function popover(btn, box) {
 }
 addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidden && !p.btn.parentElement.contains(e.target)) p.show(false); });
 
-/* The dangerous permissions: what to remove, what to narrow, and what nobody can tell from the audit log, each with the
-   safe thing to do or why there is none. A pick flies to the identity and pins it. What is left out is always counted,
-   so an empty list does not read as nothing dangerous. */
+/* The dangerous permissions: what to remove, what to narrow, and what nobody can tell from the audit log, by identity, each
+   with the safe thing to do or why there is none. A pick flies to the identity and pins it. What is left out is always
+   counted, so an empty list does not read as nothing dangerous. */
 const riskBtn = $('#riskBtn'), riskList = $('#riskList'), risks = popover(riskBtn, riskList);
 function drawDangers() {
-  const d = dangerLists(M, st.hideSystem), { catalogue, managed, excepted } = M.report.risks, short = shortWindowHtml();
+  const d = dangerLists(M, st.hideSystem), { catalogue, managed, excepted } = M.report.risks, short = shortWindow();
   $('#riskN').textContent = d.n;
   riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} to remove or narrow`);
-  const row = (r, text) => {
-    const who = `${r.subject.kind} ${r.subject.namespace ? r.subject.namespace + '/' : ''}${r.subject.name}${r.everyone ? ', everyone' : ''}`;
-    return `<li><button type="button" data-id="${esc(r.node.id)}">${iconHtml(r.node.kind)}<span><b>${esc(r.node.name)} <i>${esc(who)}</i></b>`
-      + `<code title="${esc(permissionsText(r.permissions, Infinity))}">${esc(permissionsText(r.permissions))}</code>`
-      + `<small>${esc(catalogue[r.ids[0]] + (r.ids.length > 1 ? ` Also ${r.ids.slice(1).join(', ')}.` : ''))}</small>`
-      + `<small class="when">${esc(`${r.role.kind} ${r.role.name}, rule ${r.ruleIndex}, via ${r.binding.kind} ${r.binding.name}`)}</small>`
-      + `<small class="do"${r.why ? ` title="${esc(r.why)}"` : ''}>${esc(text)}</small></span><em class="level ${esc(r.level)}">${esc(r.level)}</em></button></li>`;
+  const row = (r, { text, note }) => {
+    const from = `${r.role.kind} ${r.role.name}, rule ${r.ruleIndex}, via ${r.binding.kind} ${r.binding.name}.`;
+    return `<li><button type="button" data-id="${esc(r.node.id)}" title="${esc([...r.ids.slice(1).map(id => catalogue[id]), note, from].filter(Boolean).join(' '))}">`
+      + `<code title="${esc(permissionsText(r.permissions, Infinity))}">${esc(permissionsText(r.permissions))}</code><em class="level ${esc(r.level)}">${esc(r.level)}</em>`
+      + `<small>${esc(catalogue[r.ids[0]])}</small><small class="do">${esc(text)}</small></button></li>`;
   };
-  const part = (title, intro, rows, text) => `<section><h3>${title} <span>${rows.length}</span></h3>`
-    + (rows.length ? `<p>${esc(intro)}</p><ol>${rows.map(r => row(r, text(r))).join('')}</ol>` : '<p>None.</p>') + '</section>';
-  $('#riskParts').innerHTML = (short ? `<p class="short">${short}</p>` : '')
-    + part('Remove first', `${sentence(M.unusedLabel)}.`, d.remove, r => actionText(r, false))
-    + part('Narrow first', `Wildcards that reach dangers ${M.unusedLabel}.`, d.narrow, r => actionText(r, true))
-    + part('Review by hand', 'The audit log cannot tell whether these were used, or everyone holds them.', d.review, r => sentence(reasonsText(r.why)) + '.')
-    + (d.hidden ? `<p class="unhide"><button type="button" data-unhide>${d.hidden} more in system identities</button></p>` : '')
-    + `<p class="left-out">Left out: ${managed} that Kubernetes manages, ${excepted} that an exception keeps. These lists cover ways to become another identity, `
-    + 'read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.</p>';
+  const identity = rows => {
+    const { subject: s, node, everyone } = rows[0];
+    const about = s.kind + (s.name === node.name ? '' : ` ${s.name}`) + (s.namespace ? ` in ${s.namespace}` : '') + (everyone ? ', everyone' : '');
+    return `<h4>${iconHtml(node.kind)}<b>${esc(node.name)}</b><span title="${esc(about)}">${esc(about)}</span></h4>`;
+  };
+  const part = (title, intro, rows, action) => rows.length ? `<section><h3>${title}<span>${esc(intro)}</span></h3>`
+    + byIdentity(rows).map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') + '</section>' : '';
+  const left = [managed && `${managed} managed by Kubernetes`, excepted && `${excepted} excepted`].filter(Boolean).join(', ');
+  $('#riskParts').innerHTML = (short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
+    + (part('Remove', short ? '' : M.unusedLabel, d.remove, r => actionOf(r, false))
+      + part('Narrow', 'wildcards whose dangerous part is unused', d.narrow, r => actionOf(r, true))
+      + part('Review', 'the audit log cannot tell, or everyone holds it', d.review, r => ({ text: sentence(reasonsText(r.why)), note: '' }))
+      || '<section><p>None to remove, narrow or review.</p></section>')
+    + `<div class="foot-row"><span>${left ? `Not listed: ${left}. ` : ''}Deletes and custom resources are not checked.</span>`
+    + (d.hidden ? `<button type="button" data-unhide>Show ${d.hidden} in system identities</button>` : '') + '</div>';
 }
 riskList.addEventListener('click', e => {
   const item = e.target.closest('button[data-id]');

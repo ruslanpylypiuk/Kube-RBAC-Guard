@@ -426,16 +426,16 @@ func TestModelDangerLists(t *testing.T) {
 	}
 	runModel(t, risksView(t), `const m = M.buildModel(view, '');
 const lists = hide => {
-  const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + M.actionText(r, wild);
+  const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + Object.values(M.actionOf(r, wild)).join('. ');
   return { n: d.n, hidden: d.hidden, remove: d.remove.map(name(false)), narrow: d.narrow.map(name(true)), review: d.review.map(r => r.node.id + ': ' + r.why) };
 };
 out({ on: lists(true), off: lists(false) });`, &got)
 	const (
-		everyone = "group/system:authenticated: list secrets. Take the identity out of ClusterRoleBinding all, or delete the binding if it has no other subject."
-		helm     = "kube-system/helm: list secrets. Take the identity out of ClusterRoleBinding all, or delete the binding if it has no other subject."
-		ciRead   = "demo/ci: get, list secrets. Drop it from Role demo/mixed, rule 0. No other identity needs it there."
-		ciCreate = "demo/ci: create, patch pods. Drop it from Role demo/mixed, rule 1. No other identity needs it there."
-		ciAdmin  = "demo/ci: * *.*. Replace the wildcard in ClusterRole admin-ish, rule 0 with what the identity uses. No other identity needs it there. First rule out uses the audit log cannot show: " +
+		everyone = "group/system:authenticated: list secrets. Take it out of ClusterRoleBinding all. Delete the binding if it has no other subject."
+		helm     = "kube-system/helm: list secrets. Take it out of ClusterRoleBinding all. Delete the binding if it has no other subject."
+		ciRead   = "demo/ci: get, list secrets. Remove from Role demo/mixed, rule 0. No other identity needs it there."
+		ciCreate = "demo/ci: create, patch pods. Remove from Role demo/mixed, rule 1. No other identity needs it there."
+		ciAdmin  = "demo/ci: * *.*. Replace the wildcard in ClusterRole admin-ish, rule 0, after checking for uses the log misses. List only what the identity uses. No other identity needs it there. The log cannot show: " +
 			"verb * includes bind, checked when a binding is written, never logged as a request verb; +16 more."
 		review = "group/system:authenticated: held by every signed-in identity and every ServiceAccount"
 	)
@@ -504,5 +504,16 @@ const binding = { binding: { kind: 'ClusterRoleBinding', name: 'b' }, role: { ki
 out(M.groupRows(binding).map(r => r.verbs[0].danger.level + ' ' + r.names.join(' ')));`, &got)
 	if want := []string{"High validatingwebhookconfigurations", "Critical mutatingwebhookconfigurations mutatingadmissionpolicies"}; !slices.Equal(got, want) {
 		t.Errorf("rows %q, want %q", got, want)
+	}
+}
+
+// The Dangerous list names an identity once, over all its rows, and keeps the
+// worst identity first.
+func TestModelGroupsDangersByIdentity(t *testing.T) {
+	var got []string
+	runModel(t, struct{}{}, `const r = (id, level) => ({ node: { id }, level });
+out(M.byIdentity([r('a', 'Critical'), r('b', 'High'), r('a', 'Medium')]).map(g => g[0].node.id + ' ' + g.map(x => x.level).join(' ')));`, &got)
+	if want := []string{"a Critical Medium", "b High"}; !slices.Equal(got, want) {
+		t.Errorf("groups %q, want %q", got, want)
 	}
 }

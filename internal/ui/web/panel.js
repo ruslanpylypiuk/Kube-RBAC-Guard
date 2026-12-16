@@ -306,8 +306,6 @@ export function drawPanel(panel, node, model) {
   const bindings = bindingsOf(node.subject);
   if (bindings.length) h += `<h3>Rules by role</h3>` + bindings.map((b, i) => roleSection(node, model, b, i)).join('');
   h += exceptionsSection(node, model);
-  const caveat = (model.report.confidence || [])[0];
-  if (caveat) h += `<p class="foot">${esc(caveat)}</p>`;
   panel.innerHTML = h;
   panel.scrollTop = 0;
 }

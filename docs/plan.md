@@ -741,7 +741,7 @@ A row is left out, and counted, when its subject is a hidden control-plane ident
 ### Output
 
 - Markdown: the lists come right after the summary, each with the window they rest on, then the counts and what the catalogue does not cover.
-- UI: "Dangerous (N)" in the header opens a list like "Exceptions (N)", in the same three parts, N being remove plus narrow. A row flies to its identity and pins it. It follows "Hide system identities", except for broad groups, and repeats "not used in the last 7 days", with the short-window warning when it applies. In the chain and the rule grid a never-used High or Critical permission gets a small filled triangle, and its tooltip says what it gives. No new colour or mark on the map, which was rejected twice as overloaded.
+- UI: "Dangerous (N)" in the header opens a list like "Exceptions (N)", in the same three parts, N being remove plus narrow, and the rows of one identity together. A row flies to its identity and pins it. It follows "Hide system identities", except for broad groups, and repeats "not used in the last 7 days", with the short-window warning when it applies. In the chain and the rule grid a never-used High or Critical permission gets a small filled triangle, and its tooltip says what it gives. No new colour or mark on the map, which was rejected twice as overloaded.
 
 ### Review record (4)
 
