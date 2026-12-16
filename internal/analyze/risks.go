@@ -106,7 +106,7 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 			case rbac.Unused:
 				remove.add(ti, p, d.never, nil)
 			default:
-				narrow.add(ti, p, d.never, st.tuples[ti].reasons)
+				narrow.add(ti, p, d.never, st.reasons(ti))
 			}
 			if who != "" {
 				review.add(ti, p, d.reached, append([]string{"held by " + who}, d.blind...))

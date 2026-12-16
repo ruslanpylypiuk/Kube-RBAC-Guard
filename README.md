@@ -135,7 +135,7 @@ Every rule gets one verdict:
 |---|---|
 | **Used** | At least one request in the window needed it |
 | **Unused** | No request needed it. A removal candidate |
-| **Unobservable** | The audit log cannot show this permission being used, so its absence proves nothing. Never suggested for removal |
+| **Unobservable** | The audit log cannot show whether this permission is needed, so its absence proves nothing. Never suggested for removal |
 | **Redundant** | Everything it allowed was also allowed by another grant the subject holds |
 
 [Read the architecture](docs/architecture.md)
@@ -352,6 +352,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 | Impersonation (`--as`) | The impersonator as the user | Credits the impersonated user, and the impersonator's `impersonate` grant separately |
 | `bind`, `escalate`, `approve`, `sign`, `use` | Never logged as request verbs | Unobservable |
 | Kubelet endpoints (`nodes/metrics`, `nodes/log`, ...) | A SubjectAccessReview with no body | Unobservable |
+| Controllers and other clients that watch | Only `watch`, if none restarted in the window, though they `list` first at startup | Never calls `list` unused where the same identity watches. Keeps it when narrowing |
 | Rules with `resourceNames` | Object names | Matched by name. Unobservable if names were not recorded all window |
 | Watches, exec, webhook retries | Two stages per request, redelivered batches | Counted once, keyed on more than the client-supplied `Audit-ID` |
 

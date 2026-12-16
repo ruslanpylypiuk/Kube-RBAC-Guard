@@ -10,7 +10,7 @@ Generated 2026-12-08T12:00:00Z.
 
 - Usage was observed from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (168h0m0s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.
 - Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.
-- Unobservable grants can be exercised without an audit event credited to the subject. They are never proposed for removal.
+- Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.
 
 19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subjects hidden.
 

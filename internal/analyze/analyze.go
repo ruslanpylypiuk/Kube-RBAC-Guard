@@ -5,6 +5,7 @@ package analyze
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -76,6 +77,9 @@ type grantState struct {
 	grant  rbac.Grant
 	tuples []tuple
 	uses   []tupleUse
+	// relist holds the list requests the rule allows and a seen watch
+	// implies, but the window never showed.
+	relist map[concrete]bool
 	// excepted holds, per tuple, the exception that keeps it, or nil.
 	excepted []*rbac.Exception
 	// dangers holds, per tuple, the catalogue entries it reaches.
@@ -120,6 +124,70 @@ func blindSpots(g rbac.Grant, t tuple, names string, platforms []string, silent 
 	}
 	out = append(out, platformReasons(g, t, platforms)...)
 	return append(out, silenceReasons(t, silent)...)
+}
+
+// noteWatch records the list request that a watch of u implies. Clients such
+// as client-go informers list before they watch, at startup and when a watch
+// expires, so a window without a restart shows the watch alone. The list may
+// be granted by another rule than the watch.
+func (st *grantState) noteWatch(u rbac.Usage) {
+	req := u.Request()
+	if req.Verb != "watch" || !req.ResourceRequest {
+		return
+	}
+	req.Verb = "list"
+	if !rbac.RuleAllows(req, &st.grant.Rule) {
+		return
+	}
+	if st.relist == nil {
+		st.relist = map[concrete]bool{}
+	}
+	st.relist[concrete{verb: "list", apiGroup: u.APIGroup, resource: u.CombinedResource()}] = true
+}
+
+// relisted returns the requests of st.relist that t allows.
+func (st *grantState) relisted(t tuple) []concrete {
+	var out []concrete
+	rule := t.rule(nil)
+	for c := range st.relist {
+		resource, sub, _ := strings.Cut(c.resource, "/")
+		if rbac.RuleAllows(rbac.Request{Verb: c.verb, APIGroup: c.apiGroup, Resource: resource, Subresource: sub, ResourceRequest: true}, &rule) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// relistReasons explains why t may be needed although no list was seen.
+func (st *grantState) relistReasons(t tuple) []string {
+	list := st.relisted(t)
+	if len(list) == 0 {
+		return nil
+	}
+	return []string{relistText(list)}
+}
+
+func relistText(list []concrete) string {
+	var names []string
+	for _, c := range list {
+		name := c.resource
+		if c.apiGroup != "" {
+			name += "." + c.apiGroup
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	const shown = 3
+	if n := len(names) - shown; n > 0 {
+		names = append(names[:shown], strconv.Itoa(n)+" more")
+	}
+	return "watch on " + strings.Join(names, ", ") + " was seen, and clients list before they watch, at startup and when a watch expires, so list is needed at the next restart"
+}
+
+// reasons explains why tuple ti, if unused, may be needed all the same.
+func (st *grantState) reasons(ti int) []string {
+	return slices.Concat(st.tuples[ti].reasons, st.relistReasons(st.tuples[ti]))
 }
 
 // nameReason explains why a resourceNames rule is unobservable: its object
@@ -214,7 +282,11 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 		for _, ui := range candidates {
 			u := usage[ui]
-			if !g.InScope(u.AccessKey) || !rbac.RuleAllows(u.Request(), &g.Rule) {
+			if !g.InScope(u.AccessKey) {
+				continue
+			}
+			st.noteWatch(u)
+			if !rbac.RuleAllows(u.Request(), &g.Rule) {
 				continue
 			}
 			st.matched = append(st.matched, ui)
@@ -237,10 +309,15 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 				}
 			}
 		}
+		for _, use := range st.uses {
+			for c := range use.seen {
+				delete(st.relist, c)
+			}
+		}
 		// a subject's exceptions are stored under its key with no binding or role
 		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
 		st.verdict, st.reason = classify(st)
-		st.dangers = dangers(st, blind)
+		st.dangers = dangers(st, func(t tuple) []string { return append(blind(t), st.relistReasons(t)...) })
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
@@ -287,7 +364,7 @@ type exceptionKey struct {
 func except(st *grantState, candidates []*rbac.Exception) []*rbac.Exception {
 	out := make([]*rbac.Exception, len(st.tuples))
 	for ti, t := range st.tuples {
-		if st.uses[ti].count > 0 || len(t.reasons) > 0 {
+		if st.uses[ti].count > 0 || len(st.reasons(ti)) > 0 {
 			continue
 		}
 		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
@@ -310,14 +387,14 @@ func lasts(a, b *rbac.Exception) bool {
 func classify(st *grantState) (rbac.Verdict, string) {
 	var reasons []string
 	used, excepted := false, false
-	for ti, t := range st.tuples {
+	for ti := range st.tuples {
 		if st.uses[ti].count > 0 {
 			used = true
 		}
 		if st.excepted[ti] != nil {
 			excepted = true
 		}
-		for _, r := range t.reasons {
+		for _, r := range st.reasons(ti) {
 			if !slices.Contains(reasons, r) {
 				reasons = append(reasons, r)
 			}
@@ -335,7 +412,7 @@ func classify(st *grantState) (rbac.Verdict, string) {
 }
 
 func hasReasons(st *grantState) bool {
-	return slices.ContainsFunc(st.tuples, func(t tuple) bool { return len(t.reasons) > 0 })
+	return len(st.relist) > 0 || slices.ContainsFunc(st.tuples, func(t tuple) bool { return len(t.reasons) > 0 })
 }
 
 // markRedundant marks a Used, fully observable grant Redundant when every
@@ -498,7 +575,11 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 		if len(targets) > 0 {
 			if allUnused {
 				sug = &rbac.Suggestion{Action: rbac.RemoveRule, Targets: targets, Note: note}
-			} else if rules, changed := narrow(states, gis); changed {
+			} else if rules, implied, changed := narrow(states, gis); changed {
+				note := note
+				if len(implied) > 0 {
+					note = strings.TrimPrefix(note+"; ", "; ") + "list is kept: " + relistText(implied)
+				}
 				sug = &rbac.Suggestion{Action: rbac.NarrowRule, Targets: targets, Rules: rules, Note: note}
 			}
 		}
@@ -527,11 +608,13 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 
 // narrow keeps every tuple that is unobservable or excepted (for any grant
 // at the location) verbatim, replaces each used, observable tuple by the
-// request shapes actually seen (dropping its wildcards) and drops the rest.
-func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, bool) {
+// request shapes actually seen (dropping its wildcards), keeps the lists that
+// seen watches imply, which it also returns, and drops the rest.
+func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, []concrete, bool) {
 	first := states[gis[0]]
 	original := map[concrete]bool{}
 	keep := map[concrete]bool{}
+	var implied []concrete
 	for ti, t := range first.tuples {
 		literal := concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
 		original[literal] = true
@@ -542,6 +625,10 @@ func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, bool) {
 		for _, gi := range gis {
 			for c := range states[gi].uses[ti].seen {
 				keep[c] = true
+			}
+			for _, c := range states[gi].relisted(t) {
+				keep[c] = true
+				implied = append(implied, c)
 			}
 		}
 	}
@@ -554,10 +641,10 @@ func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, bool) {
 			}
 		}
 		if same {
-			return nil, false
+			return nil, nil, false
 		}
 	}
-	return compress(keep, first.grant.Rule.ResourceNames), true
+	return compress(keep, first.grant.Rule.ResourceNames), implied, true
 }
 
 // compress folds request shapes into as few rules as possible: shapes with
@@ -636,8 +723,8 @@ func permissions(st *grantState) []rbac.Permission {
 		switch {
 		case p.Count > 0:
 			p.Verdict = rbac.Used
-		case len(t.reasons) > 0:
-			p.Verdict, p.Reason = rbac.Unobservable, strings.Join(t.reasons, "; ")
+		case len(st.reasons(ti)) > 0:
+			p.Verdict, p.Reason = rbac.Unobservable, strings.Join(st.reasons(ti), "; ")
 		case st.excepted[ti] != nil:
 			p.Verdict, p.Exception = rbac.Excepted, st.excepted[ti].ID
 		default:
