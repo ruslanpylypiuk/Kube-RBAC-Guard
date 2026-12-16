@@ -1,6 +1,6 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of three modes, installed by the Helm chart in [`charts/kuberbacguard`](../charts/kuberbacguard). Every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it.
+The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). Every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it.
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
@@ -12,9 +12,13 @@ The collector runs inside the cluster in one of three modes, installed by the He
 
 ## Image
 
+Each release publishes `ghcr.io/ruslanpylypiuk/kuberbacguard:<version>` for amd64 and arm64, and the chart at `oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard`. The chart uses the image of its own version.
+
+To run your own build, push it and add `--set image.repository=... --set image.tag=...` to the commands below:
+
 ```bash
-make image IMAGE=registry.example.com/kuberbacguard:0.2.0
-docker push registry.example.com/kuberbacguard:0.2.0
+make image IMAGE=registry.example.com/kuberbacguard:dev
+docker push registry.example.com/kuberbacguard:dev
 ```
 
 The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (about 11 MB). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
@@ -22,9 +26,8 @@ The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (abo
 ## File mode
 
 ```bash
-helm install kbg charts/kuberbacguard -n kuberbacguard --create-namespace \
-  --set mode=file --set cluster=prod \
-  --set image.repository=registry.example.com/kuberbacguard --set image.tag=0.2.0
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --create-namespace \
+  --set mode=file --set cluster=prod
 ```
 
 The collector runs as root with every capability dropped, a read-only root filesystem and no privilege escalation, because the API server writes the log as root with mode `0600`. Its primary group is 65532, which it shares with the optional [web UI](#web-ui). Set `file.auditLogDir` if your `--audit-log-path` is elsewhere. The cursor (inode and offset) is saved with the counts, so a restarted pod resumes where the last commit ended, across log rotation.
@@ -44,9 +47,8 @@ The API server posts `audit.k8s.io/v1` EventLists to the collector. The collecto
 2. Install the chart:
 
    ```bash
-   helm install kbg charts/kuberbacguard -n kuberbacguard \
-     --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls \
-     --set image.repository=registry.example.com/kuberbacguard --set image.tag=0.2.0
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+     --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls
    ```
 
 3. Give every API server a webhook kubeconfig that points at the NodePort on its own loopback address, signed by the CA of step 1:
@@ -173,9 +175,8 @@ Then give the policy to the chart's ServiceAccount (`<release>-kuberbacguard`, o
 ### 3. Install
 
 ```bash
-helm install kbg charts/kuberbacguard -n kuberbacguard --create-namespace \
-  --set mode=eks --set cluster=demo --set eks.clusterName=demo --set eks.region=us-west-2 \
-  --set image.repository=registry.example.com/kuberbacguard --set image.tag=0.2.0
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --create-namespace \
+  --set mode=eks --set cluster=demo --set eks.clusterName=demo --set eks.region=us-west-2
 ```
 
 Set `cluster` to the name you will pass to `report`; the EKS name is the natural choice. The pod runs as 65532, non-root, with a read-only root filesystem and no `hostPath`. It mounts only the database and `/tmp`. It needs egress to `logs.<region>.amazonaws.com` (and to STS or the Pod Identity agent for credentials). The chart's NetworkPolicy restricts ingress only.
@@ -311,7 +312,7 @@ Any signed-in user can add and remove exceptions, and each one records who made 
 ### Port-forward (auth none)
 
 ```bash
-helm upgrade --install kbg charts/kuberbacguard -n kuberbacguard --reuse-values --set ui.enabled=true
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --reuse-values --set ui.enabled=true
 POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
 kubectl -n kuberbacguard port-forward "$POD" 8080:8080
 open http://localhost:8080/
@@ -381,7 +382,7 @@ Other issuers: Keycloak and Okta work the same way. Google sends no groups claim
 ```bash
 htpasswd -nbB alice '<password>' > htpasswd      # bcrypt only; other hash types are refused at start
 kubectl -n kuberbacguard create secret generic kbg-ui --from-file=htpasswd
-helm upgrade --install kbg charts/kuberbacguard -n kuberbacguard --reuse-values \
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --reuse-values \
   --set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui
 ```
 
@@ -449,3 +450,10 @@ Every mode serves `/metrics` and `/healthz` on port 9090 (Service `<release>-kub
 | `kuberbacguard_source_lag_seconds` | eks: how far the head pass trails the log's clock; about `--settle` while it keeps up |
 
 `/healthz` answers `503` after a failed commit. The collector then exits and Kubernetes restarts it: file and eks mode reread from the saved cursor, webhook mode relies on the API server's retries.
+
+## Releasing
+
+1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide.
+2. After that is merged, tag the commit on `main`: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image, the chart and a GitHub release.

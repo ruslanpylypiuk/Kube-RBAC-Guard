@@ -234,16 +234,12 @@ The Helm chart runs the collector in one of three modes:
 | `eks` | Deployment reading the cluster's audit log from CloudWatch Logs with `logs:FilterLogEvents` only, through IRSA or EKS Pod Identity. A first start reads the last 7 days | EKS. [Set it up](docs/deploy.md#eks) |
 
 ```bash
-# 1) Build and push the image
-make image IMAGE=registry.example.com/kuberbacguard:0.2.0
-docker push registry.example.com/kuberbacguard:0.2.0
+# 1) Install in file mode
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 \
+  -n kuberbacguard --create-namespace \
+  --set mode=file --set cluster=prod
 
-# 2) Install in file mode
-helm install kbg charts/kuberbacguard -n kuberbacguard --create-namespace \
-  --set mode=file --set cluster=prod \
-  --set image.repository=registry.example.com/kuberbacguard --set image.tag=0.2.0
-
-# 3) Read the report from inside the collector pod
+# 2) Read the report from inside the collector pod
 POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
 kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
   --db /data/kuberbacguard.db --cluster prod --format markdown > report.md
@@ -377,7 +373,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 1.** Audit log collection, rule matching, verdicts, narrowing suggestions, JSON and Markdown reports
 - [x] **Phase 2.** In-cluster collection in file and webhook mode, Helm chart, Prometheus metrics
 - [x] **Phase 2b.** Web UI: `serve` with sign-in, an interactive map of who uses what, and exceptions
-- [ ] **Phase 3.** EKS log source from CloudWatch Logs (done). Still to do: a run in an EKS cluster with its own IAM role, and a published container image. AKS and GKE later
+- [ ] **Phase 3.** EKS log source from CloudWatch Logs (done). Still to do: a run in an EKS cluster with its own IAM role. AKS and GKE later
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [ ] **Phase 5.** Generated least-privilege Roles, Postgres store, multi-cluster view
 
