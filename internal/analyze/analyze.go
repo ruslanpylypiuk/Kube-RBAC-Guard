@@ -42,6 +42,10 @@ type Result struct {
 	// Risks lists the dangerous permissions. They follow from the verdicts
 	// and change none.
 	Risks rbac.Risks
+	// Unbound are the subjects with recorded usage that no binding names,
+	// directly or by a group they were seen in: a sign that the snapshot
+	// and the usage come from different clusters.
+	Unbound []rbac.Subject
 }
 
 type Removal struct {
@@ -365,10 +369,35 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 		res.Findings = append(res.Findings, f)
 	}
+	res.Unbound = unbound(grants, usage, groupsOf)
 	res.Removals, res.Excluded = removals(states, groupsOf, bootstrap, opts)
 	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
 	res.Risks.Catalogue = describe(res)
 	return res
+}
+
+// unbound returns the subjects of usage that no grant's subject covers.
+func unbound(grants []rbac.Grant, usage []rbac.Usage, groupsOf map[string][]string) []rbac.Subject {
+	var holders []rbac.Subject
+	for _, g := range grants {
+		if !slices.Contains(holders, g.Subject) {
+			holders = append(holders, g.Subject)
+		}
+	}
+	seen := map[rbac.Subject]bool{}
+	var out []rbac.Subject
+	for _, u := range usage {
+		s := u.Subject
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		if !slices.ContainsFunc(holders, func(h rbac.Subject) bool { return h.Covers(s, groupsOf[s.Username()]) }) {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, rbac.CompareSubjects)
+	return out
 }
 
 type exceptionKey struct {

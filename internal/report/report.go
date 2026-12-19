@@ -111,6 +111,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	if w := Uncredited(res.Window); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
+	if w := unboundWarning(res.Unbound); w != "" {
+		r.Warnings = append(r.Warnings, w)
+	}
 	if n := len(r.Exceptions); n > 0 {
 		r.Confidence = append(r.Confidence, fmt.Sprintf("%d exception(s) keep never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.", n))
 	}
@@ -265,6 +268,27 @@ func Uncredited(w rbac.Window) string {
 	}
 	return fmt.Sprintf("Most requests in the log credited no one: %d of %d events carry no authorizer decision (annotation %s), so the permissions they used may read Unused. %s",
 		w.EventsUndecided, requests, audit.DecisionAnnotation, decisionHint)
+}
+
+// unboundWarning names the subjects whose requests no binding of the
+// snapshot accounts for.
+func unboundWarning(subjects []rbac.Subject) string {
+	if len(subjects) == 0 {
+		return ""
+	}
+	const shown = 5
+	var names []string
+	for _, s := range subjects[:min(len(subjects), shown)] {
+		names = append(names, s.String())
+	}
+	if n := len(subjects) - shown; n > 0 {
+		names = append(names, fmt.Sprintf("and %d more", n))
+	}
+	who := "1 subject made allowed requests but no binding in the RBAC snapshot names it or a group it was seen in"
+	if len(subjects) > 1 {
+		who = fmt.Sprintf("%d subjects made allowed requests but no binding in the RBAC snapshot names them or a group they were seen in", len(subjects))
+	}
+	return who + ": " + strings.Join(names, ", ") + ". Check that the snapshot is of the cluster the audit log came from."
 }
 
 func gapText(g rbac.Gap) string {
