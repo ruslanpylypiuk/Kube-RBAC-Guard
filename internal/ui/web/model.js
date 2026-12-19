@@ -37,13 +37,13 @@ export function lengthText(ms) {
   return { label: `${h} hour${h === 1 ? '' : 's'}`, last: h === 1 ? 'the last hour' : `the last ${h} hours` };
 }
 
-/* Kubernetes maintains a role or binding that carries rbac.authorization.kubernetes.io/autoupdate=true: the API server
-   restores it on restart, so edits to it are reverted. When it maintains both the binding and its role, nothing the operator
-   does lasts, and the binding's unused permissions are not removal candidates. A binding of the operator's own to such a role
-   still is one: it can be removed, or pointed at a narrower role. */
+/* Kubernetes manages its built-in roles and bindings, labelled kubernetes.io/bootstrapping=rbac-defaults or annotated
+   rbac.authorization.kubernetes.io/autoupdate=true: it relies on them, and the API server restores the annotated ones on
+   restart. When it manages both the binding and its role, the binding's unused permissions are not removal candidates. A
+   binding of the operator's own to such a role still is one: it can be removed, or pointed at a narrower role. */
 export const roleManaged = b => !!(b.managed && b.managed.role);
 export const managedBinding = b => !!(b.managed && b.managed.role && b.managed.binding);
-export const MANAGED_TIP = 'Managed by Kubernetes: the API server restores roles annotated rbac.authorization.kubernetes.io/autoupdate=true on restart, so edits to them are reverted.';
+export const MANAGED_TIP = 'Managed by Kubernetes: a built-in role (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true). Kubernetes relies on it and restores it on restart, so edits are reverted.';
 
 /* The class of a permission's mark: used, unused (a removal candidate), managed (unused, but Kubernetes restores it),
    excepted (unused, kept on purpose by an exception) or unobs. */
@@ -246,14 +246,14 @@ export function buildModel(view, idle) {
   const report = view.report;
   const subjects = report.subjects || [];
   const subjectBy = new Map(subjects.map(s => [subjectKey(s.subject), s]));
-  // subject -> binding -> { whole, note }: a binding nothing of which the subject used. Whole: no subject used it,
+  // subject -> binding -> { whole }: a binding nothing of which the subject used. Whole: no subject used it,
   // so it can be deleted; otherwise only the subject leaves it.
   const removable = new Map();
   for (const r of report.removableBindings || []) {
     for (const s of r.subjects || []) {
       const k = subjectKey(s);
       if (!removable.has(k)) removable.set(k, new Map());
-      removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding, note: r.note || '' });
+      removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding });
     }
   }
   const nodes = [], byId = new Map(), running = new Set();

@@ -15,7 +15,13 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
-const autoupdateAnnotation = "rbac.authorization.kubernetes.io/autoupdate"
+const (
+	autoupdateAnnotation = "rbac.authorization.kubernetes.io/autoupdate"
+	bootstrapLabel       = "kubernetes.io/bootstrapping"
+	// managedRole explains why a built-in role gets no suggestion.
+	managedRole = "built-in role that Kubernetes manages (label " + bootstrapLabel + "=rbac-defaults or annotation " +
+		autoupdateAnnotation + "=true), so it is never proposed for removal or narrowing"
+)
 
 type Options struct {
 	// IncludeSystem reports control-plane subjects that are excluded by default.
@@ -33,9 +39,14 @@ type Result struct {
 	Removals []Removal
 	// Excluded counts binding subjects hidden by the default exclusion list.
 	Excluded int
-	// Managed holds the roles and bindings the API server reconciles
-	// (rbac.authorization.kubernetes.io/autoupdate=true). It restores them on
-	// restart, so edits to them do not last.
+	// ManagedBindings counts the bindings left out of Removals because
+	// Kubernetes manages them.
+	ManagedBindings int
+	// Managed holds Kubernetes' built-in roles and bindings: those labelled
+	// kubernetes.io/bootstrapping=rbac-defaults, or annotated
+	// rbac.authorization.kubernetes.io/autoupdate=true, which the API
+	// server restores on restart. Kubernetes relies on them, so none is
+	// proposed for removal or narrowing.
 	Managed map[rbac.ObjectRef]bool
 	// Exceptions are Options.Exceptions, whether or not they covered anything.
 	Exceptions []rbac.Exception
@@ -55,7 +66,6 @@ type Removal struct {
 	// binding itself can be deleted. Otherwise remove only Subjects from it.
 	WholeBinding bool           `json:"wholeBinding"`
 	Subjects     []rbac.Subject `json:"subjects"`
-	Note         string         `json:"note,omitempty"`
 }
 
 // tuple is one element of a rule's cross product.
@@ -244,7 +254,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	created := map[rbac.ObjectRef]time.Time{}
 	object := func(ref rbac.ObjectRef, m *metav1.ObjectMeta) {
 		created[ref] = m.CreationTimestamp.Time
-		if m.Annotations[autoupdateAnnotation] == "true" {
+		if m.Annotations[autoupdateAnnotation] == "true" || m.Labels[bootstrapLabel] == "rbac-defaults" {
 			bootstrap[ref] = true
 		}
 	}
@@ -370,7 +380,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		res.Findings = append(res.Findings, f)
 	}
 	res.Unbound = unbound(grants, usage, groupsOf)
-	res.Removals, res.Excluded = removals(states, groupsOf, bootstrap, opts)
+	res.Removals, res.Excluded, res.ManagedBindings = removals(states, groupsOf, bootstrap, opts)
 	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
 	res.Risks.Catalogue = describe(res)
 	return res
@@ -616,15 +626,13 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 			}
 		}
 
-		for _, t := range targets {
-			if bootstrap[t.Role] {
-				note = strings.TrimPrefix(note+"; ", "; ") + "bootstrap roles (" + autoupdateAnnotation + "=true) are restored by the API server on restart; set the annotation to false before editing"
-				break
-			}
+		managed := slices.ContainsFunc(targets, func(t rbac.RuleRef) bool { return bootstrap[t.Role] })
+		if managed {
+			note = strings.TrimPrefix(note+"; ", "; ") + managedRole
 		}
 
 		var sug *rbac.Suggestion
-		if len(targets) > 0 {
+		if len(targets) > 0 && !managed {
 			if allUnused {
 				sug = &rbac.Suggestion{Action: rbac.RemoveRule, Targets: targets, Note: note}
 			} else if rules, implied, changed := narrow(states, gis); changed {
@@ -640,13 +648,17 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 				suggestions[gi] = sug
 			}
 			var parts []string
-			stays := states[gi].verdict == rbac.Unused && (anyOtherUse || anyExcepted)
+			// A subject leaves a built-in binding only to be put back, or to
+			// break what Kubernetes relies on.
+			own := !bootstrap[states[gi].grant.Binding]
+			unused := own && states[gi].verdict == rbac.Unused
+			stays := unused && (anyOtherUse || anyExcepted)
 			switch {
-			case states[gi].verdict == rbac.Unused && anyOtherUse:
+			case unused && anyOtherUse:
 				parts = append(parts, "this rule is used through other bindings of the same role, so it stays in the role; remove this subject from the binding instead")
-			case states[gi].verdict == rbac.Unused && anyExcepted:
+			case unused && anyExcepted:
 				parts = append(parts, "this rule is excepted through another binding of the same role, so it stays in the role; remove this subject from the binding instead")
-			case states[gi].verdict == rbac.Redundant:
+			case own && states[gi].verdict == rbac.Redundant:
 				parts = append(parts, "every request this grant allowed was also allowed by the grants in coveredBy; it can go only while those stay")
 			}
 			if sug == nil && note != "" {
@@ -787,7 +799,9 @@ func permissions(st *grantState) []rbac.Permission {
 	return out
 }
 
-func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[rbac.ObjectRef]bool, opts Options) ([]Removal, int) {
+// removals returns the bindings, or their subjects, whose every grant is
+// Unused, with the number of hidden subjects and of built-in bindings left out.
+func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[rbac.ObjectRef]bool, opts Options) ([]Removal, int, int) {
 	type bindingInfo struct {
 		role     rbac.ObjectRef
 		subjects []rbac.Subject
@@ -811,6 +825,7 @@ func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[
 	}
 
 	var out []Removal
+	managed := 0
 	excludedSubjects := map[rbac.Subject]bool{}
 	for ref, b := range bindings {
 		whole := true
@@ -829,13 +844,13 @@ func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[
 		if len(subjects) == 0 {
 			continue
 		}
-		slices.SortFunc(subjects, rbac.CompareSubjects)
-		rm := Removal{Binding: ref, Role: b.role, WholeBinding: whole, Subjects: subjects}
 		if bootstrap[ref] {
-			rm.Note = "bootstrap binding (" + autoupdateAnnotation + "=true): the API server restores it on restart; set the annotation to false before removing"
+			managed++
+			continue
 		}
-		out = append(out, rm)
+		slices.SortFunc(subjects, rbac.CompareSubjects)
+		out = append(out, Removal{Binding: ref, Role: b.role, WholeBinding: whole, Subjects: subjects})
 	}
 	slices.SortFunc(out, func(a, b Removal) int { return rbac.CompareRefs(a.Binding, b.Binding) })
-	return out, len(excludedSubjects)
+	return out, len(excludedSubjects), managed
 }

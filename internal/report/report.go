@@ -31,6 +31,9 @@ type Report struct {
 	RemovableBindings []analyze.Removal `json:"removableBindings"`
 	Subjects          []SubjectReport   `json:"subjects"`
 	ExcludedSubjects  int               `json:"excludedSubjects"`
+	// ManagedBindings counts the bindings left out of RemovableBindings
+	// because Kubernetes manages them.
+	ManagedBindings int `json:"managedBindings"`
 	// Exceptions are the exceptions in force; an Excepted permission names
 	// one of them by ID.
 	Exceptions []rbac.Exception `json:"exceptions,omitempty"`
@@ -63,9 +66,10 @@ type BindingReport struct {
 	Rules   []RuleReport `json:"rules"`
 }
 
-// Managed says which of a binding and its role carry
-// rbac.authorization.kubernetes.io/autoupdate=true. The API server restores
-// those on restart, so removing or narrowing them does not last.
+// Managed says which of a binding and its role are built into Kubernetes
+// (label kubernetes.io/bootstrapping=rbac-defaults or annotation
+// rbac.authorization.kubernetes.io/autoupdate=true). Kubernetes relies on
+// them, so neither is proposed for removal or narrowing.
 type Managed struct {
 	Binding bool `json:"binding,omitempty"`
 	Role    bool `json:"role,omitempty"`
@@ -97,6 +101,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Confidence:        confidence(res.Window),
 		RemovableBindings: res.Removals,
 		ExcludedSubjects:  res.Excluded,
+		ManagedBindings:   res.ManagedBindings,
 		Exceptions:        res.Exceptions,
 		Risks:             res.Risks,
 	}
@@ -535,12 +540,12 @@ func WriteMarkdown(w io.Writer, r Report) error {
 			if rm.WholeBinding {
 				action = "Delete the binding (subjects: " + strings.Join(subjects, ", ") + ")"
 			}
-			if rm.Note != "" {
-				action += ". " + rm.Note
-			}
 			fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(rm.Binding.String()), cell(rm.Role.String()), cell(action))
 		}
 		b.WriteString("\n")
+	}
+	if r.ManagedBindings > 0 {
+		fmt.Fprintf(&b, "Left out: %d built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.\n\n", r.ManagedBindings)
 	}
 
 	exceptions := map[string]rbac.Exception{}

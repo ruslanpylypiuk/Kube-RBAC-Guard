@@ -155,16 +155,15 @@ function ruleSection(b, r, model, bi, ri) {
 /* A binding nothing of which this identity used: delete it when no subject used it, or take the identity out of it. */
 function removalAdvice(node, removal, within) {
   const b = removal.binding.binding, kind = b.kind.toLowerCase(), where = b.namespace ? ` -n ${sh(b.namespace)}` : '';
-  const note = removal.note ? `<p class="note">${esc(sentence(removal.note))}.</p>` : '';
   if (removal.whole) {
     return withCopy(`<b>Delete the binding.</b> Nothing it grants was used${within}.`, 'Copy command',
-      `<pre class="yaml">${esc(`kubectl delete ${sh(kind + '/' + b.name)}${where}`)}</pre>`, [b.name, b.namespace]) + note;
+      `<pre class="yaml">${esc(`kubectl delete ${sh(kind + '/' + b.name)}${where}`)}</pre>`, [b.name, b.namespace]);
   }
   const s = node.subject.subject;
   const entry = [`- kind: ${s.kind}`, ...(s.kind === 'ServiceAccount' ? [] : ['  apiGroup: rbac.authorization.k8s.io']), `  name: ${JSON.stringify(s.name)}`, ...(s.namespace ? [`  namespace: ${JSON.stringify(s.namespace)}`] : [])];
   return withCopy(`<b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of the binding.</b> It used nothing the binding grants${within}; other subjects of it did.`,
     'Copy', yamlBlock([`# kubectl edit ${sh(kind + '/' + b.name)}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')),
-    [b.name, b.namespace, s.name, s.namespace]) + note;
+    [b.name, b.namespace, s.name, s.namespace]);
 }
 
 function roleSection(node, model, b, index) {
@@ -180,7 +179,6 @@ function roleSection(node, model, b, index) {
   if (aggregated(b) && !roleManaged(b)) h += `<p class="advice"><b>Aggregated ClusterRole.</b> Kubernetes rebuilds its rules from the roles it selects and overwrites any edit, so each rule below names the role to edit instead.</p>`;
   if (managedBinding(b)) h += `<p class="advice"><b>Managed by Kubernetes.</b> The API server restores this role and its binding on restart, so edits are reverted. Their unused permissions are not removal candidates.</p>`;
   else if (roleManaged(b)) h += `<p class="advice"><b>${esc(b.role.name)} is managed by Kubernetes.</b> The API server restores it on restart, so it cannot be narrowed. The binding is yours: remove it, or bind a role of your own that grants only what was used.</p>`;
-  if (roleManaged(b)) h += `<p class="note">To edit anyway, first set the annotation rbac.authorization.kubernetes.io/autoupdate to false.</p>`;
   if (removal) h += removalAdvice(node, removal, model.within);
   if (offer) h += `<p class="actions"><button class="link" type="button" data-except="binding" data-b="${index}">Except everything never used in ${esc(b.role.name)}…</button></p>`;
   return h + rules.map((r, ri) => ruleSection(b, r, model, index, ri)).join('') + `</section>`;

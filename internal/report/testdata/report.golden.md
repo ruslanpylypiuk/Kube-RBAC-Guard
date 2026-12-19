@@ -54,8 +54,9 @@ Every grant below was unused in the window.
 
 | Binding | Role | Action |
 |---|---|---|
-| ClusterRoleBinding self-review | ClusterRole self-review | Delete the binding (subjects: Group:system:authenticated). bootstrap binding (rbac.authorization.kubernetes.io/autoupdate=true): the API server restores it on restart; set the annotation to false before removing |
 | RoleBinding shared/readers | Role shared/reader | Remove subjects User:carol |
+
+Left out: 1 built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.
 
 ## Grants by subject
 
@@ -91,9 +92,9 @@ Every grant below was unused in the window.
 
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
-| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  | Remove ClusterRole self-review rule 0 |
+| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  |  |
 
-- Rule 0: bootstrap roles (rbac.authorization.kubernetes.io/autoupdate=true) are restored by the API server on restart; set the annotation to false before editing.
+- Rule 0: built-in role that Kubernetes manages (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true), so it is never proposed for removal or narrowing.
 
 ### ServiceAccount:ci/deployer
 

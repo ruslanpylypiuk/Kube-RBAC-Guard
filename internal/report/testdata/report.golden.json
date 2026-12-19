@@ -265,24 +265,6 @@
   "removableBindings": [
     {
       "binding": {
-        "kind": "ClusterRoleBinding",
-        "name": "self-review"
-      },
-      "role": {
-        "kind": "ClusterRole",
-        "name": "self-review"
-      },
-      "wholeBinding": true,
-      "subjects": [
-        {
-          "kind": "Group",
-          "name": "system:authenticated"
-        }
-      ],
-      "note": "bootstrap binding (rbac.authorization.kubernetes.io/autoupdate=true): the API server restores it on restart; set the annotation to false before removing"
-    },
-    {
-      "binding": {
         "kind": "RoleBinding",
         "namespace": "shared",
         "name": "readers"
@@ -593,19 +575,7 @@
                   "count": 0
                 }
               ],
-              "suggestion": {
-                "action": "RemoveRule",
-                "targets": [
-                  {
-                    "role": {
-                      "kind": "ClusterRole",
-                      "name": "self-review"
-                    },
-                    "ruleIndex": 0
-                  }
-                ],
-                "note": "bootstrap roles (rbac.authorization.kubernetes.io/autoupdate=true) are restored by the API server on restart; set the annotation to false before editing"
-              }
+              "note": "built-in role that Kubernetes manages (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true), so it is never proposed for removal or narrowing"
             }
           ]
         }
@@ -1502,5 +1472,6 @@
       ]
     }
   ],
-  "excludedSubjects": 2
+  "excludedSubjects": 2,
+  "managedBindings": 1
 }
