@@ -136,7 +136,7 @@ Every rule gets one verdict:
 | **Used** | At least one request in the window needed it |
 | **Unused** | No request needed it. A removal candidate |
 | **Unobservable** | The audit log cannot show whether this permission is needed, so its absence proves nothing. Never suggested for removal |
-| **Redundant** | Everything it allowed was also allowed by another grant the subject holds |
+| **Redundant** | Everything it allowed was also allowed by another grant the subject holds; a group's grant counts only if the subject was in the group on every such request |
 
 [Read the architecture](docs/architecture.md)
 

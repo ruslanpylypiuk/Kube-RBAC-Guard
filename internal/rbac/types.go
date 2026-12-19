@@ -89,7 +89,11 @@ type Usage struct {
 	Count     int64     `json:"count"`
 	FirstSeen time.Time `json:"firstSeen"`
 	LastSeen  time.Time `json:"lastSeen"`
-	Groups    []string  `json:"groups,omitempty"`
+	// Groups are the groups the requester had on any request of the key,
+	// and CommonGroups those it had on every one: a Group binding allowed
+	// all of the key's requests only if its group is in CommonGroups.
+	Groups       []string `json:"groups,omitempty"`
+	CommonGroups []string `json:"commonGroups,omitempty"`
 }
 
 // Window describes what the collector observed for one cluster.

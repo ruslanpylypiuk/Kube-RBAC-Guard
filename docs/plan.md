@@ -39,7 +39,7 @@ Finding     = {grant, verdict, matchedCount, observedVerbs, suggestion}
 Verdict     = Used | Unused | Unobservable | Redundant
 ```
 
-`Verdict` is a closed enum, not a set of booleans. `Unobservable` means absence from the log proves nothing for this grant (see the observability table). `Redundant` means every request this grant allowed was also allowed by another grant the subject holds.
+`Verdict` is a closed enum, not a set of booleans. `Unobservable` means absence from the log proves nothing for this grant (see the observability table). `Redundant` means every request this grant allowed was also allowed by another grant the subject holds. A Group binding counts only for request shapes whose requester was in the group on every request, so usage keeps, per shape, the groups seen on any request and those seen on every one.
 
 ## Event normalization (pure, table-driven)
 
