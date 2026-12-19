@@ -22,75 +22,112 @@ var now = time.Now
 
 func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
-	db := fs.String("db", "kuberbacguard.db", "SQLite database file written by collect")
-	cluster := fs.String("cluster", "default", "cluster name used by collect")
+	in := inputFlags(fs)
 	format := fs.String("format", "markdown", "output format: json or markdown")
 	out := fs.String("out", "", "output file (default stdout)")
-	kubeconfig := fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules)")
-	kubeContext := fs.String("context", "", "kubeconfig context")
-	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file (kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml) instead of the API")
 	includeSystem := fs.Bool("include-system", false, "report control-plane subjects that are hidden by default")
-	ignoreExceptions := fs.Bool("ignore-exceptions", false, "report permissions that exceptions keep as Unused, as if no exception existed")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if *format != "json" && *format != "markdown" {
 		return fmt.Errorf("report: --format must be json or markdown")
 	}
-	st, err := store.OpenReadOnly(*db)
-	if err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	defer st.Close()
-	usage, window, err := st.Usage(ctx, *cluster)
+	l, err := in.load(ctx, "report")
 	if err != nil {
 		return err
 	}
-	if window.EventsSeen == 0 {
-		return fmt.Errorf("report: no events recorded for cluster %q in %s%s", *cluster, *db, otherClusters(ctx, st, *cluster))
-	}
-	if why := report.NothingCounted(window); why != "" {
-		return fmt.Errorf("report: cluster %q in %s: %s", *cluster, *db, why)
-	}
-	var exceptions []rbac.Exception
-	if !*ignoreExceptions {
-		all, err := st.Exceptions(ctx, *cluster)
-		if err != nil {
-			return fmt.Errorf("report: read exceptions: %w", err)
-		}
-		exceptions = rbac.ActiveExceptions(all, now())
-	}
-
-	var snap rbac.Snapshot
-	if *snapshotFile != "" {
-		snap, err = kube.ReadSnapshotFile(*snapshotFile)
-	} else {
-		cs, cerr := kube.Client(*kubeconfig, *kubeContext)
-		if cerr != nil {
-			return fmt.Errorf("report: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cerr)
-		}
-		snap, err = kube.LoadSnapshot(ctx, cs)
-	}
-	if err != nil {
-		return fmt.Errorf("report: read RBAC snapshot: %w", err)
-	}
-
-	res := analyze.Analyze(snap, usage, window, analyze.Options{IncludeSystem: *includeSystem, Exceptions: exceptions})
+	res := analyze.Analyze(l.snap, l.usage, l.window, analyze.Options{IncludeSystem: *includeSystem, Exceptions: l.exceptions})
 	r := report.Build(res, now())
 
-	w := stdout
-	if *out != "" {
-		f, err := os.Create(*out)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		w = f
+	w, done, err := output(*out, stdout)
+	if err != nil {
+		return err
 	}
+	defer done()
 	if *format == "json" {
 		return report.WriteJSON(w, r)
 	}
 	return report.WriteMarkdown(w, r)
+}
+
+// inputs are the flags that say where report and generate read the usage,
+// the exceptions and the RBAC snapshot from.
+type inputs struct {
+	db, cluster, kubeconfig, kubeContext, snapshotFile *string
+	ignoreExceptions                                   *bool
+}
+
+func inputFlags(fs *flag.FlagSet) inputs {
+	return inputs{
+		db:               fs.String("db", "kuberbacguard.db", "SQLite database file written by collect"),
+		cluster:          fs.String("cluster", "default", "cluster name used by collect"),
+		kubeconfig:       fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules)"),
+		kubeContext:      fs.String("context", "", "kubeconfig context"),
+		snapshotFile:     fs.String("snapshot-file", "", "read RBAC from this file (kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml) instead of the API"),
+		ignoreExceptions: fs.Bool("ignore-exceptions", false, "treat permissions that exceptions keep as Unused, as if no exception existed"),
+	}
+}
+
+type loaded struct {
+	snap       rbac.Snapshot
+	usage      []rbac.Usage
+	window     rbac.Window
+	exceptions []rbac.Exception
+}
+
+// load reads the usage and the exceptions in force from the database and
+// the RBAC snapshot from the file or the API; cmd prefixes its errors.
+func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
+	var l loaded
+	st, err := store.OpenReadOnly(*in.db)
+	if err != nil {
+		return l, fmt.Errorf("%s: %w", cmd, err)
+	}
+	defer st.Close()
+	l.usage, l.window, err = st.Usage(ctx, *in.cluster)
+	if err != nil {
+		return l, err
+	}
+	if l.window.EventsSeen == 0 {
+		return l, fmt.Errorf("%s: no events recorded for cluster %q in %s%s", cmd, *in.cluster, *in.db, otherClusters(ctx, st, *in.cluster))
+	}
+	if why := report.NothingCounted(l.window); why != "" {
+		return l, fmt.Errorf("%s: cluster %q in %s: %s", cmd, *in.cluster, *in.db, why)
+	}
+	if !*in.ignoreExceptions {
+		all, err := st.Exceptions(ctx, *in.cluster)
+		if err != nil {
+			return l, fmt.Errorf("%s: read exceptions: %w", cmd, err)
+		}
+		l.exceptions = rbac.ActiveExceptions(all, now())
+	}
+
+	if *in.snapshotFile != "" {
+		l.snap, err = kube.ReadSnapshotFile(*in.snapshotFile)
+	} else {
+		cs, cerr := kube.Client(*in.kubeconfig, *in.kubeContext)
+		if cerr != nil {
+			return l, fmt.Errorf("%s: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cmd, cerr)
+		}
+		l.snap, err = kube.LoadSnapshot(ctx, cs)
+	}
+	if err != nil {
+		return l, fmt.Errorf("%s: read RBAC snapshot: %w", cmd, err)
+	}
+	return l, nil
+}
+
+// output is the file at path, or stdout when path is empty, and what
+// closes it.
+func output(path string, stdout io.Writer) (io.Writer, func(), error) {
+	if path == "" {
+		return stdout, func() {}, nil
+	}
+	f, err := os.Create(path) //nolint:gosec // G304: the path is an operator-supplied flag
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, func() { f.Close() }, nil
 }
 
 // otherClusters names the clusters the database has events for, when the
