@@ -70,7 +70,7 @@ func OpenExceptionWriter(path string) (*ExceptionWriter, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(10000)")
+	db, err := sql.Open("sqlite", uri(path, "mode=rw&_pragma=busy_timeout(10000)"))
 	if err != nil {
 		return nil, err
 	}
