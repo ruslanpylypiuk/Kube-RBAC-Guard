@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
@@ -35,12 +37,13 @@ type CloudWatch struct {
 // credential chain: environment, shared profile (SSO included), IRSA web
 // identity, EKS Pod Identity, instance role. An empty region comes from the
 // environment or the profile. The SDK does not retry: Cloud retries with
-// its own backoff and request budget.
+// its own backoff and request budget. A request that takes over a minute,
+// a stalled connection, fails and is retried.
 func NewEKS(ctx context.Context, region, cluster, logGroup string) (*CloudWatch, error) {
 	if logGroup == "" {
 		logGroup = EKSLogGroup(cluster)
 	}
-	var opts []func(*config.LoadOptions) error
+	opts := []func(*config.LoadOptions) error{config.WithHTTPClient(awshttp.NewBuildableClient().WithTimeout(time.Minute))}
 	if region != "" {
 		opts = append(opts, config.WithRegion(region))
 	}
@@ -85,9 +88,9 @@ func (c *CloudWatch) Search(ctx context.Context, start, end int64, token string)
 }
 
 // classify marks the errors that lose nothing when the search is asked
-// again: throttling, server errors and failed connections. A denied call, a
-// missing log group or a bad parameter is returned as it is, and stops the
-// collector.
+// again: throttling (the codes the SDK's own retryer treats as throttling),
+// server errors and failed connections. A denied call, a missing log group
+// or a bad parameter is returned as it is, and stops the collector.
 func classify(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -99,13 +102,11 @@ func classify(ctx context.Context, err error) error {
 	}
 	var api smithy.APIError
 	if errors.As(err, &api) {
-		switch code := api.ErrorCode(); {
-		case code == "ThrottlingException" || code == "Throttling" || code == "TooManyRequestsException" ||
-			code == "RequestLimitExceeded" || status == 429 || status >= 500:
+		code := api.ErrorCode()
+		if _, throttled := retry.DefaultThrottleErrorCodes[code]; throttled || status == 429 || status >= 500 {
 			return &RetryableError{Code: code, Err: err}
-		default:
-			return fmt.Errorf("eks: FilterLogEvents: %w", err)
 		}
+		return fmt.Errorf("eks: FilterLogEvents: %w", err)
 	}
 	if status >= 500 || status == 429 {
 		return &RetryableError{Code: fmt.Sprint(status), Err: err}

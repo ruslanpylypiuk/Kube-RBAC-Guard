@@ -483,7 +483,7 @@ CloudWatch Logs sorts and filters by the record's own time, and a record can arr
 | Saved lateness | A start whose `--settle`, `--late` or `--margin` differ from the cursor's is refused. `--reset-cursor` switches: both passes restart at the older position, so up to `late` of requests may count twice, and none is skipped |
 | `--follow=false` | One round of both passes, then exit. Records that arrive late for the last `late` are read by the next run; until then `Window.settled` is before `Window.end` and the report says records after it may still arrive |
 | Order | The passes interleave, so events are not in global order. Nothing downstream needs order |
-| Errors | Throttling, 429, 5xx and transport errors back off (1s doubling to 1m) and move no cursor. A denied call, a missing log group or a bad parameter stops the collector |
+| Errors | Throttling, 429, 5xx and transport errors, a request unanswered after a minute included, back off (1s doubling to 1m) and move no cursor. A denied call, a missing log group or a bad parameter stops the collector |
 
 Rejected: an overlap window deduplicated by record ID (rereads every record once a poll, and an exact restart needs every ID of the overlap saved with each flush); one pass trailing by an hour (a new install shows nothing for an hour); for `--follow=false`, `lateFrom = upper bound` (Gemini #1): the head pass would own records it already passed, and those arriving later would be lost for good.
 

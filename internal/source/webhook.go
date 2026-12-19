@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -31,8 +32,10 @@ type Webhook struct {
 	// Listen is the address to serve on, unless Listener is set.
 	Listen   string
 	Listener net.Listener
-	// CertFile and KeyFile serve HTTPS. With both empty the webhook serves
-	// plain HTTP, which the caller must have been asked for explicitly.
+	// CertFile and KeyFile serve HTTPS, read again when either changes, so a
+	// renewed certificate is served without a restart. With both empty the
+	// webhook serves plain HTTP, which the caller must have been asked for
+	// explicitly.
 	CertFile, KeyFile string
 	// MaxBodyBytes caps a request body; a larger one gets 413. Default 2 MiB:
 	// the API server's default batch of 400 events at Metadata level is
@@ -92,11 +95,11 @@ func (w *Webhook) Run(ctx context.Context, _ rbac.Cursor, emit func(ev *auditv1.
 	}
 	scheme := "http"
 	if w.CertFile != "" || w.KeyFile != "" {
-		cert, err := tls.LoadX509KeyPair(w.CertFile, w.KeyFile)
-		if err != nil {
+		pair := &keyPair{certFile: w.CertFile, keyFile: w.KeyFile, logf: w.logf}
+		if _, err := pair.get(nil); err != nil {
 			return fmt.Errorf("webhook: load TLS key pair: %w", err)
 		}
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: pair.get}
 		scheme = "https"
 	}
 	ln := w.Listener
@@ -127,6 +130,45 @@ func (w *Webhook) Run(ctx context.Context, _ rbac.Cursor, emit func(ev *auditv1.
 		return fmt.Errorf("webhook: shutdown: %w", err)
 	}
 	return nil
+}
+
+// keyPair is the certificate in certFile and keyFile, loaded again when
+// either file is replaced or modified. The kubelet renews a mounted Secret
+// by pointing it at new files.
+type keyPair struct {
+	certFile, keyFile string
+	logf              func(format string, args ...any)
+
+	mu                sync.Mutex
+	cert              *tls.Certificate
+	certStat, keyStat os.FileInfo
+}
+
+// get serves each TLS handshake. A pair that fails to load after one has
+// loaded, such as the two files caught mid-renewal, keeps the last good one
+// served until the next handshake tries again.
+func (k *keyPair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	certStat, err := os.Stat(k.certFile)
+	keyStat, keyErr := os.Stat(k.keyFile)
+	if err == nil && keyErr == nil && k.cert != nil && unchanged(k.certStat, certStat) && unchanged(k.keyStat, keyStat) {
+		return k.cert, nil
+	}
+	cert, err := tls.LoadX509KeyPair(k.certFile, k.keyFile)
+	if err != nil {
+		if k.cert == nil {
+			return nil, err
+		}
+		k.logf("could not reload the TLS key pair, serving the previous one: %v", err)
+		return k.cert, nil
+	}
+	k.cert, k.certStat, k.keyStat = &cert, certStat, keyStat
+	return k.cert, nil
+}
+
+func unchanged(was, is os.FileInfo) bool {
+	return os.SameFile(was, is) && was.ModTime().Equal(is.ModTime())
 }
 
 type webhookHandler struct {
@@ -309,7 +351,8 @@ func requestID(ev *auditv1.Event) string {
 }
 
 // seekItems advances dec to the first element of the top-level items list.
-// It reports false when the list is missing or null.
+// It reports false when the list is null, and an error when it is missing:
+// the API server always sends it.
 func seekItems(dec *json.Decoder) (bool, error) {
 	if _, err := dec.Token(); err != nil {
 		return false, fmt.Errorf("decode EventList: %w", err)
@@ -335,7 +378,7 @@ func seekItems(dec *json.Decoder) (bool, error) {
 		}
 		return true, nil
 	}
-	return false, nil
+	return false, errors.New(`decode EventList: no "items" list`)
 }
 
 // skipped consumes any JSON value without keeping it.
@@ -343,8 +386,9 @@ type skipped struct{}
 
 func (*skipped) UnmarshalJSON([]byte) error { return nil }
 
-// checkEventList checks that body is one audit.k8s.io/v1 EventList, without
-// decoding its items, so a bad batch is rejected before any event is emitted.
+// checkEventList checks that body is one audit.k8s.io/v1 EventList with an
+// items list, without decoding its items, so a bad batch is rejected before
+// any event is emitted.
 func checkEventList(body []byte) error {
 	var list struct {
 		Kind       string    `json:"kind"`
@@ -357,7 +401,9 @@ func checkEventList(body []byte) error {
 	if list.Kind != "EventList" || list.APIVersion != auditv1.SchemeGroupVersion.String() {
 		return fmt.Errorf("want an %s EventList, got kind %q apiVersion %q", auditv1.SchemeGroupVersion, list.Kind, list.APIVersion)
 	}
-	return nil
+	// Unmarshal matches keys case-insensitively; emitNew reads only "items".
+	_, err := seekItems(json.NewDecoder(bytes.NewReader(body)))
+	return err
 }
 
 // recent is a bounded set that forgets its oldest key first.
