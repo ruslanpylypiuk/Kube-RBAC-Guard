@@ -2,6 +2,7 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -20,14 +22,22 @@ type Report struct {
 	Cluster     string      `json:"cluster"`
 	GeneratedAt time.Time   `json:"generatedAt"`
 	Window      rbac.Window `json:"window"`
-	Confidence  []string    `json:"confidence"`
-	Summary     Summary     `json:"summary"`
+	// Warnings say the inputs may not support the findings. They come first.
+	Warnings   []string `json:"warnings,omitempty"`
+	Confidence []string `json:"confidence"`
+	Summary    Summary  `json:"summary"`
 	// Risks lists the dangerous permissions, to look at first.
 	Risks rbac.Risks `json:"risks"`
 	// RemovableBindings come first: they are the cheapest removals.
 	RemovableBindings []analyze.Removal `json:"removableBindings"`
-	Subjects          []SubjectReport   `json:"subjects"`
-	ExcludedSubjects  int               `json:"excludedSubjects"`
+	// DanglingBindings name roles that do not exist: whoever creates one
+	// grants it to the binding's subjects at once.
+	DanglingBindings []rbac.DanglingBinding `json:"danglingBindings"`
+	Subjects         []SubjectReport        `json:"subjects"`
+	ExcludedSubjects int                    `json:"excludedSubjects"`
+	// ManagedBindings counts the bindings left out of RemovableBindings
+	// because Kubernetes manages them.
+	ManagedBindings int `json:"managedBindings"`
 	// Exceptions are the exceptions in force; an Excepted permission names
 	// one of them by ID.
 	Exceptions []rbac.Exception `json:"exceptions,omitempty"`
@@ -60,9 +70,10 @@ type BindingReport struct {
 	Rules   []RuleReport `json:"rules"`
 }
 
-// Managed says which of a binding and its role carry
-// rbac.authorization.kubernetes.io/autoupdate=true. The API server restores
-// those on restart, so removing or narrowing them does not last.
+// Managed says which of a binding and its role are built into Kubernetes
+// (label kubernetes.io/bootstrapping=rbac-defaults or annotation
+// rbac.authorization.kubernetes.io/autoupdate=true). Kubernetes relies on
+// them, so neither is proposed for removal or narrowing.
 type Managed struct {
 	Binding bool `json:"binding,omitempty"`
 	Role    bool `json:"role,omitempty"`
@@ -93,7 +104,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Window:            res.Window,
 		Confidence:        confidence(res.Window),
 		RemovableBindings: res.Removals,
+		DanglingBindings:  res.Dangling,
 		ExcludedSubjects:  res.Excluded,
+		ManagedBindings:   res.ManagedBindings,
 		Exceptions:        res.Exceptions,
 		Risks:             res.Risks,
 	}
@@ -105,11 +118,20 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	if r.Risks.Catalogue == nil {
 		r.Risks.Catalogue = map[string]string{}
 	}
+	if w := Uncredited(res.Window); w != "" {
+		r.Warnings = append(r.Warnings, w)
+	}
+	if w := unboundWarning(res.Unbound); w != "" {
+		r.Warnings = append(r.Warnings, w)
+	}
 	if n := len(r.Exceptions); n > 0 {
 		r.Confidence = append(r.Confidence, fmt.Sprintf("%d exception(s) keep never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.", n))
 	}
 	if r.RemovableBindings == nil {
 		r.RemovableBindings = []analyze.Removal{}
+	}
+	if r.DanglingBindings == nil {
+		r.DanglingBindings = []rbac.DanglingBinding{}
 	}
 	findings := slices.Clone(res.Findings)
 	slices.SortFunc(findings, func(a, b rbac.Finding) int { return rbac.CompareGrants(a.Grant, b.Grant) })
@@ -223,6 +245,79 @@ func readUnits(sources []string) string {
 		return "webhook event(s)"
 	}
 	return "log line(s)"
+}
+
+// decisionHint says where a missing authorizer decision comes from.
+const decisionHint = "The API server adds " + audit.DecisionAnnotation + " to every event it logs at level Metadata or above: " +
+	"check that the collector reads the API server's own audit log and that nothing on the way drops annotations."
+
+func ignored(w rbac.Window) int64 { return w.EventsSeen - w.EventsCounted - w.EventsDenied }
+
+// Ignored says how many events credited no one, and why, one phrase per
+// reason, so that with the counted and denied events they add up to the
+// events seen.
+func Ignored(w rbac.Window) []string {
+	var out []string
+	add := func(n int64, why string) {
+		if n > 0 {
+			out = append(out, fmt.Sprintf("%d %s", n, why))
+		}
+	}
+	add(w.EventsUndecided, "without an authorizer decision (annotation "+audit.DecisionAnnotation+")")
+	add(w.EventsReceived, "at stage RequestReceived, whose request counts at a later stage")
+	add(w.EventsDuplicate, "later stages of requests already counted")
+	add(ignored(w)-w.EventsUndecided-w.EventsReceived-w.EventsDuplicate, "not broken down by the version that recorded them")
+	return out
+}
+
+// NothingCounted explains why a window that saw events but credited no
+// request proves nothing: a report of it would call every permission
+// Unused. It is empty for any other window.
+func NothingCounted(w rbac.Window) string {
+	if w.EventsSeen == 0 || w.EventsCounted > 0 {
+		return ""
+	}
+	why := Ignored(w)
+	if w.EventsDenied > 0 {
+		why = append([]string{fmt.Sprintf("%d denied", w.EventsDenied)}, why...)
+	}
+	s := fmt.Sprintf("none of the %d events credited a request, so every permission would read Unused: %s.", w.EventsSeen, strings.Join(why, ", "))
+	if w.EventsUndecided > 0 {
+		s += " " + decisionHint
+	}
+	return s
+}
+
+// Uncredited warns when most requests in the window carry no authorizer
+// decision: the permissions they used may read Unused.
+func Uncredited(w rbac.Window) string {
+	requests := w.EventsCounted + w.EventsDenied + w.EventsUndecided
+	if w.EventsCounted == 0 || 2*w.EventsUndecided <= requests {
+		return ""
+	}
+	return fmt.Sprintf("Most requests in the log credited no one: %d of %d events carry no authorizer decision (annotation %s), so the permissions they used may read Unused. %s",
+		w.EventsUndecided, requests, audit.DecisionAnnotation, decisionHint)
+}
+
+// unboundWarning names the subjects whose requests no binding of the
+// snapshot accounts for.
+func unboundWarning(subjects []rbac.Subject) string {
+	if len(subjects) == 0 {
+		return ""
+	}
+	const shown = 5
+	var names []string
+	for _, s := range subjects[:min(len(subjects), shown)] {
+		names = append(names, s.String())
+	}
+	if n := len(subjects) - shown; n > 0 {
+		names = append(names, fmt.Sprintf("and %d more", n))
+	}
+	who := "1 subject made allowed requests but no binding in the RBAC snapshot names it or a group it was seen in"
+	if len(subjects) > 1 {
+		who = fmt.Sprintf("%d subjects made allowed requests but no binding in the RBAC snapshot names them or a group they were seen in", len(subjects))
+	}
+	return who + ": " + strings.Join(names, ", ") + ". Check that the snapshot is of the cluster the audit log came from."
 }
 
 func gapText(g rbac.Gap) string {
@@ -418,9 +513,15 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# KubeRBACGuard report: %s\n\n", r.Cluster)
 	fmt.Fprintf(&b, "Generated %s.\n\n", stamp(r.GeneratedAt))
-	b.WriteString("| Window | Events seen | Counted | Denied | Sources |\n|---|---|---|---|---|\n")
-	fmt.Fprintf(&b, "| %s to %s | %d | %d | %d | %s |\n\n", stamp(r.Window.Start), stamp(r.Window.End),
-		r.Window.EventsSeen, r.Window.EventsCounted, r.Window.EventsDenied, cell(strings.Join(r.Window.Sources, ", ")))
+	b.WriteString("| Window | Events seen | Counted | Denied | Ignored | Sources |\n|---|---|---|---|---|---|\n")
+	fmt.Fprintf(&b, "| %s to %s | %d | %d | %d | %d | %s |\n\n", stamp(r.Window.Start), stamp(r.Window.End),
+		r.Window.EventsSeen, r.Window.EventsCounted, r.Window.EventsDenied, ignored(r.Window), cell(strings.Join(r.Window.Sources, ", ")))
+	if why := Ignored(r.Window); len(why) > 0 {
+		fmt.Fprintf(&b, "Ignored events: %s.\n\n", strings.Join(why, ", "))
+	}
+	for _, w := range r.Warnings {
+		fmt.Fprintf(&b, "> **Warning:** %s\n\n", w)
+	}
 	b.WriteString("## Confidence\n\n")
 	for _, c := range r.Confidence {
 		fmt.Fprintf(&b, "- %s\n", c)
@@ -451,10 +552,24 @@ func WriteMarkdown(w io.Writer, r Report) error {
 			if rm.WholeBinding {
 				action = "Delete the binding (subjects: " + strings.Join(subjects, ", ") + ")"
 			}
-			if rm.Note != "" {
-				action += ". " + rm.Note
-			}
 			fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(rm.Binding.String()), cell(rm.Role.String()), cell(action))
+		}
+		b.WriteString("\n")
+	}
+	if r.ManagedBindings > 0 {
+		fmt.Fprintf(&b, "Left out: %d built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.\n\n", r.ManagedBindings)
+	}
+
+	if len(r.DanglingBindings) > 0 {
+		b.WriteString("## Bindings to missing roles\n\n")
+		b.WriteString("These bindings name a role that does not exist, so they grant nothing now. Whoever creates a role of that name grants it to their subjects at once. Delete each one unless its role is on the way.\n\n")
+		b.WriteString("| Binding | Missing role | Subjects |\n|---|---|---|\n")
+		for _, d := range r.DanglingBindings {
+			subjects := []string{}
+			for _, s := range d.Subjects {
+				subjects = append(subjects, s.String())
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(d.Binding.String()), cell(d.Role.String()), cell(cmp.Or(strings.Join(subjects, ", "), "none")))
 		}
 		b.WriteString("\n")
 	}

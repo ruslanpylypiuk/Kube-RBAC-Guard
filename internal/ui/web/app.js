@@ -84,6 +84,11 @@ function render() {
   const view = raw;
   const report = (view && view.report) || {};
   $('#cluster').textContent = report.cluster || '';
+  if (view && view.unusable) {
+    M = null;
+    showStatus('failed', 'No request was credited', `${view.unusable} This page checks again every few seconds.`);
+    return;
+  }
   if (isEmpty(view)) {
     M = null;
     showStatus('waiting', 'Waiting for the collector',
@@ -167,12 +172,15 @@ idleSel.addEventListener('pointerdown', () => idleHints(true));
 idleSel.addEventListener('keydown', e => { if ([' ', 'Enter', 'ArrowDown', 'ArrowUp', 'F4'].includes(e.key)) idleHints(true); });
 idleSel.addEventListener('blur', () => idleHints(false));
 
-/* Activity the collector missed, which may show as never used: always in front, never dismissed.
+/* Warnings that the inputs may not support the findings, then activity the collector missed, which may show as never
+   used: always in front, never dismissed.
    Until the collector has seen a week, says that rarer use looks like no use: dismissed once per collection. */
 const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).start}`;
 function drawNotice() {
-  $('#lossText').innerHTML = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>Some activity is missing from the audit log.</b> '}${esc(line)}</p>`).join('');
-  $('#loss').hidden = !M.dataLoss.length;
+  const warnings = (M.report.warnings || []).map(line => `<p><b>Warning.</b> ${esc(line)}</p>`);
+  const loss = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>Some activity is missing from the audit log.</b> '}${esc(line)}</p>`);
+  $('#lossText').innerHTML = warnings.concat(loss).join('');
+  $('#loss').hidden = !warnings.length && !loss.length;
   const short = shortWindow();
   $('#noticeText').innerHTML = short && `<b>Observed for ${esc(short)}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
     + 'Collect for at least 7 days before removing anything.';

@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/collect"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/metrics"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
@@ -203,7 +205,17 @@ func runCollect(ctx context.Context, args []string) error {
 		log.Printf("no events recorded for cluster %q yet: %d malformed, %d truncated", *cluster, w.EventsMalformed, w.EventsTruncated)
 		return nil
 	}
-	log.Printf("window %s to %s: %d events seen, %d counted, %d denied, %d malformed, %d truncated",
-		w.Start.Format(time.RFC3339), w.End.Format(time.RFC3339), w.EventsSeen, w.EventsCounted, w.EventsDenied, w.EventsMalformed, w.EventsTruncated)
+	why := ""
+	if ignored := report.Ignored(w); len(ignored) > 0 {
+		why = " (" + strings.Join(ignored, ", ") + ")"
+	}
+	log.Printf("window %s to %s: %d events seen: %d counted, %d denied, %d ignored%s; %d malformed, %d truncated",
+		w.Start.Format(time.RFC3339), w.End.Format(time.RFC3339), w.EventsSeen, w.EventsCounted, w.EventsDenied,
+		w.EventsSeen-w.EventsCounted-w.EventsDenied, why, w.EventsMalformed, w.EventsTruncated)
+	for _, warning := range []string{report.NothingCounted(w), report.Uncredited(w)} {
+		if warning != "" {
+			log.Printf("warning: %s", warning)
+		}
+	}
 	return nil
 }

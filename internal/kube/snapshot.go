@@ -4,12 +4,16 @@ package kube
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
+	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -86,17 +90,24 @@ func LoadSnapshot(ctx context.Context, cs kubernetes.Interface) (rbac.Snapshot, 
 }
 
 // ReadSnapshotFile reads RBAC objects from YAML or JSON: single objects,
-// v1 Lists, or several YAML documents. Other kinds are ignored.
+// v1 Lists, or several YAML documents. Other kinds are ignored, but a file
+// with no RBAC object at all is refused: no cluster has none, so it is the
+// wrong file.
 func ReadSnapshotFile(path string) (rbac.Snapshot, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the path is an operator-supplied flag
 	if err != nil {
 		return rbac.Snapshot{}, err
 	}
-	return ParseSnapshot(data)
+	s, err := ParseSnapshot(data)
+	if err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
+	return s, nil
 }
 
 func ParseSnapshot(data []byte) (rbac.Snapshot, error) {
 	var s rbac.Snapshot
+	other := map[string]int{}
 	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
 	for {
 		var raw json.RawMessage
@@ -108,14 +119,27 @@ func ParseSnapshot(data []byte) (rbac.Snapshot, error) {
 		if len(bytes.TrimSpace(raw)) == 0 || string(raw) == "null" {
 			continue
 		}
-		if err := addObject(&s, raw); err != nil {
+		if err := addObject(&s, other, raw); err != nil {
 			return s, err
 		}
+	}
+	if len(s.Roles)+len(s.ClusterRoles)+len(s.RoleBindings)+len(s.ClusterRoleBindings) == 0 {
+		var held []string
+		for _, kind := range slices.Sorted(maps.Keys(other)) {
+			held = append(held, fmt.Sprintf("%d %s", other[kind], cmp.Or(kind, "without a kind")))
+		}
+		what := ""
+		if len(held) > 0 {
+			what = " (it holds " + strings.Join(held, ", ") + ")"
+		}
+		return s, fmt.Errorf("no Role, ClusterRole, RoleBinding or ClusterRoleBinding%s; "+
+			"write the snapshot with kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml", what)
 	}
 	return s, nil
 }
 
-func addObject(s *rbac.Snapshot, raw json.RawMessage) error {
+// addObject adds raw to s, and counts in other an object of any other kind.
+func addObject(s *rbac.Snapshot, other map[string]int, raw json.RawMessage) error {
 	var meta struct {
 		Kind  string            `json:"kind"`
 		Items []json.RawMessage `json:"items"`
@@ -127,7 +151,7 @@ func addObject(s *rbac.Snapshot, raw json.RawMessage) error {
 	switch meta.Kind {
 	case "List", "RoleList", "ClusterRoleList", "RoleBindingList", "ClusterRoleBindingList":
 		for _, item := range meta.Items {
-			if err := addObject(s, item); err != nil {
+			if err := addObject(s, other, item); err != nil {
 				return err
 			}
 		}
@@ -151,6 +175,8 @@ func addObject(s *rbac.Snapshot, raw json.RawMessage) error {
 		if err = json.Unmarshal(raw, &o); err == nil {
 			s.ClusterRoleBindings = append(s.ClusterRoleBindings, o)
 		}
+	default:
+		other[meta.Kind]++
 	}
 	return err
 }

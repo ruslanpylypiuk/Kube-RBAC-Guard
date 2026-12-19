@@ -39,10 +39,13 @@ import (
 //go:embed web
 var web embed.FS
 
-// View is the body of GET /api/v1/view. Until the collector has recorded an
-// event, Report is empty with Report.Window.EventsSeen 0.
+// View is the body of GET /api/v1/view. Until the collector has counted a
+// request, Report holds only the window.
 type View struct {
-	Report      report.Report   `json:"report"`
+	Report report.Report `json:"report"`
+	// Unusable says why the stored events, which credited no request, give
+	// no report.
+	Unusable    string          `json:"unusable,omitempty"`
 	Workloads   []kube.Workload `json:"workloads"`
 	GeneratedAt time.Time       `json:"generatedAt"`
 	// IdlePresets are the thresholds ?idle= accepts, shortest first.
@@ -100,9 +103,9 @@ type Loader struct {
 	Logf      func(format string, args ...any)
 }
 
-// Fetch reads the inputs. Until the collector has recorded an event they
-// hold only the cluster's name, and neither the snapshot nor the workloads
-// are read.
+// Fetch reads the inputs. Until the collector has counted a request they
+// hold only the cluster's name and window, and neither the snapshot nor the
+// workloads are read.
 func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	in := Inputs{Cluster: l.Cluster, Window: rbac.Window{Cluster: l.Cluster}, Workloads: []kube.Workload{}, At: l.Now().UTC()}
 	usage, window, exceptions, err := readStore(ctx, l.DB, l.Cluster)
@@ -112,7 +115,8 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	if err != nil {
 		return Inputs{}, err
 	}
-	if window.EventsSeen == 0 {
+	if window.EventsCounted == 0 {
+		in.Window = window
 		return in, nil
 	}
 	if in.Snapshot, err = l.Snapshot(ctx); err != nil {
@@ -134,8 +138,9 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 // views for several presets can be derived from the same inputs at once.
 func (in Inputs) View(idle time.Duration) View {
 	v := View{Workloads: in.Workloads, GeneratedAt: in.At, IdlePresets: idleList, ExceptionDurations: durationList}
-	if in.Window.EventsSeen == 0 {
-		v.Report = report.Build(analyze.Result{Window: rbac.Window{Cluster: in.Cluster}}, in.At)
+	if in.Window.EventsCounted == 0 {
+		v.Report = report.Build(analyze.Result{Window: in.Window}, in.At)
+		v.Unusable = report.NothingCounted(in.Window)
 		return v
 	}
 	usage, window := recent(in.Usage, in.Window, idle)
@@ -183,7 +188,7 @@ func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Wi
 
 const (
 	// retry is how soon a view is rebuilt after a failure, or while the
-	// collector has recorded nothing, instead of waiting a whole refresh.
+	// collector has counted nothing, instead of waiting a whole refresh.
 	retry       = 10 * time.Second
 	loadTimeout = 2 * time.Minute
 	csp         = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
@@ -500,7 +505,7 @@ func (s *Server) current(gen uint64) (*inputs, error) {
 			return s.replace(&keep), nil
 		}
 		expires := now.Add(s.Refresh)
-		if in.Window.EventsSeen == 0 && now.Add(retry).Before(expires) {
+		if in.Window.EventsCounted == 0 && now.Add(retry).Before(expires) {
 			expires = now.Add(retry)
 		}
 		return s.replace(&inputs{in: in, expires: expires, gen: gen, views: map[string]body{}}), nil

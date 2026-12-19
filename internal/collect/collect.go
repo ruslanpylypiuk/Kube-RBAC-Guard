@@ -269,7 +269,14 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	case audit.Denied:
 		c.delta.EventsDenied++
 		c.cfg.Observer.Event("denied")
+	case audit.Duplicate:
+		c.delta.EventsDuplicate++
+		c.cfg.Observer.Event("skipped")
+	case audit.Ignored:
+		c.delta.EventsReceived++
+		c.cfg.Observer.Event("skipped")
 	default:
+		c.delta.EventsUndecided++
 		c.cfg.Observer.Event("skipped")
 	}
 	for _, a := range accesses {

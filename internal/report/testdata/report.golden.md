@@ -2,9 +2,11 @@
 
 Generated 2026-12-08T12:00:00Z.
 
-| Window | Events seen | Counted | Denied | Sources |
-|---|---|---|---|---|
-| 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z | 1200 | 1100 | 7 | file:/var/log/kubernetes/audit.log |
+| Window | Events seen | Counted | Denied | Ignored | Sources |
+|---|---|---|---|---|---|
+| 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z | 1200 | 1100 | 7 | 93 | file:/var/log/kubernetes/audit.log |
+
+Ignored events: 3 without an authorizer decision (annotation authorization.k8s.io/decision), 90 later stages of requests already counted.
 
 ## Confidence
 
@@ -52,8 +54,17 @@ Every grant below was unused in the window.
 
 | Binding | Role | Action |
 |---|---|---|
-| ClusterRoleBinding self-review | ClusterRole self-review | Delete the binding (subjects: Group:system:authenticated). bootstrap binding (rbac.authorization.kubernetes.io/autoupdate=true): the API server restores it on restart; set the annotation to false before removing |
 | RoleBinding shared/readers | Role shared/reader | Remove subjects User:carol |
+
+Left out: 1 built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.
+
+## Bindings to missing roles
+
+These bindings name a role that does not exist, so they grant nothing now. Whoever creates a role of that name grants it to their subjects at once. Delete each one unless its role is on the way.
+
+| Binding | Missing role | Subjects |
+|---|---|---|
+| RoleBinding demo/dangling | Role demo/missing | User:ghost |
 
 ## Grants by subject
 
@@ -89,9 +100,9 @@ Every grant below was unused in the window.
 
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
-| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  | Remove ClusterRole self-review rule 0 |
+| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  |  |
 
-- Rule 0: bootstrap roles (rbac.authorization.kubernetes.io/autoupdate=true) are restored by the API server on restart; set the annotation to false before editing.
+- Rule 0: built-in role that Kubernetes manages (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true), so it is never proposed for removal or narrowing.
 
 ### ServiceAccount:ci/deployer
 
