@@ -879,10 +879,17 @@ function drawDangers() {
   const part = (title, intro, rows, action) => rows.length ? `<section><h3>${title} <b class="n">${rows.length}</b><span>${esc(intro)}</span></h3>`
     + byIdentity(rows).map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') + '</section>' : '';
   const left = managed ? `${managed} managed by Kubernetes` : '';
-  $('#riskParts').innerHTML = (short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
+  // a threshold longer than the log puts every unused danger in Review: say so once, not on every row
+  const early = M.preset && !M.idle;
+  const own = r => {
+    const rest = r.why.split('; ').filter(p => !/ idle threshold$/.test(p)).join('; ');
+    return rest ? sentence(reasonsText(rest)) : `Not used in the ${short || M.observed} observed.`;
+  };
+  $('#riskParts').innerHTML = (early ? `<p class="short">Only ${esc(short || M.observed)} of audit log, less than the ${esc(M.preset.label)} threshold. Nothing is called unused yet, so unused dangerous permissions wait in Review.</p>`
+    : short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
     + (part('Remove', short ? '' : M.unusedLabel, d.remove, r => actionOf(r, false))
       + part('Narrow', 'wildcards whose dangerous part is unused', d.narrow, r => actionOf(r, true))
-      + part('Review', 'the audit log cannot tell, or everyone holds it', d.review, r => ({ text: sentence(reasonsText(r.why)), note: '' }))
+      + part('Review', 'the audit log cannot tell, or everyone holds it', d.review, r => ({ text: own(r), note: '' }))
       || '<section><p>None to remove, narrow or review.</p></section>')
     + part('Excepted', 'still dangerous, kept by an exception', d.kept, r => ({ text: keptText(r, M.exceptions), note: '' }))
     + `<div class="foot-row"><span>${left ? `Not listed: ${left}. ` : ''}Deletes and custom resources are not checked.</span>`
