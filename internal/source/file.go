@@ -56,8 +56,44 @@ type Position struct {
 
 func (f *File) ID() string { return "file:" + f.Path }
 
-// Adopt picks, from cursors other sources saved, one to resume from.
-func (f *File) Adopt([]rbac.Cursor) (rbac.Cursor, bool) { return rbac.Cursor{}, false }
+// Adopt picks, from the cursors other sources saved, the one a file source
+// saved in this log under another path, such as before the log's directory
+// was mounted elsewhere. Without it, reading from the start would count
+// every event that path read again. A log that two other paths read is not
+// guessed at.
+func (f *File) Adopt(others []rbac.Cursor) (rbac.Cursor, bool) {
+	var mine, unknown []string
+	var picked rbac.Cursor
+	for _, c := range others {
+		if !strings.HasPrefix(c.Source, "file:") || len(c.Position) == 0 {
+			continue
+		}
+		var pos Position
+		if json.Unmarshal(c.Position, &pos) != nil || pos.Offset < 0 {
+			continue
+		}
+		cur, err := f.locate(pos)
+		if err != nil || cur == nil {
+			unknown = append(unknown, strings.TrimPrefix(c.Source, "file:"))
+			continue
+		}
+		cur.file.Close()
+		mine = append(mine, strings.TrimPrefix(c.Source, "file:"))
+		picked = c
+	}
+	switch {
+	case len(mine) == 1:
+		f.logf("no position is saved for %s; resuming from the one saved for %s, which points into the same log", f.Path, mine[0])
+		return picked, true
+	case len(mine) > 1:
+		f.logf("WARNING: positions saved for %s all point into %s, so none is taken; events read under those paths are counted again",
+			strings.Join(mine, ", "), f.Path)
+	case len(unknown) > 0:
+		f.logf("WARNING: no position is saved for %s, and the ones saved for %s point into none of its files; if this is the same log "+
+			"under a new path, the events read under the old one are counted again", f.Path, strings.Join(unknown, ", "))
+	}
+	return rbac.Cursor{}, false
+}
 
 type openFile struct {
 	file *os.File
@@ -319,19 +355,30 @@ func (f *File) headOf(path string) string {
 
 // resume opens the file the cursor points into. A cursor whose file is gone
 // is reported as a gap and reading restarts at the beginning of the live file.
+// Without a cursor, reading starts at the end of the live file, or with the
+// oldest rotated backup.
 func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 	if len(from.Position) == 0 {
-		cur, err := f.open(f.Path, 0)
-		if err != nil {
-			return nil, err
-		}
 		if f.StartAtEnd {
+			cur, err := f.open(f.Path, 0)
+			if err != nil {
+				return nil, err
+			}
 			cur.offset = lastLineEnd(cur.file)
 			if cur.offset > 0 {
 				cur.head = readHead(cur)
 			}
+			return cur, nil
 		}
-		return cur, nil
+		cands, err := f.candidates()
+		if err != nil {
+			return nil, err
+		}
+		if len(cands) < 2 {
+			return f.open(f.Path, 0)
+		}
+		f.logf("no saved position: reading the %d rotated backups of %s, oldest first, before it", len(cands)-1, filepath.Base(f.Path))
+		return f.open(cands[0].path, 0)
 	}
 	var pos Position
 	if err := json.Unmarshal(from.Position, &pos); err != nil {
@@ -340,6 +387,24 @@ func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 	if pos.Offset < 0 {
 		return nil, fmt.Errorf("decode file cursor: negative offset %d", pos.Offset)
 	}
+	cur, err := f.locate(pos)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		f.gap(fmt.Sprintf("the file at the saved position (inode %d) is gone; events between it and the live %s may be missing", pos.Inode, filepath.Base(f.Path)))
+		return f.open(f.Path, 0)
+	}
+	if fi, err := cur.file.Stat(); err == nil && cur.zr == nil && fi.Size() < pos.Offset {
+		f.gap(fmt.Sprintf("%s is shorter than the saved offset %d; it was truncated and is read again from the start", cur.name, pos.Offset))
+		cur.offset, cur.head = 0, ""
+	}
+	return cur, nil
+}
+
+// locate opens the file pos was saved in at its offset, or returns nil when
+// none of this log's files is that file.
+func (f *File) locate(pos Position) (*openFile, error) {
 	cands, err := f.candidates()
 	if err != nil {
 		return nil, err
@@ -355,16 +420,11 @@ func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 		}
 		if pos.Head != "" && cur.head != pos.Head {
 			cur.file.Close()
-			break
-		}
-		if fi, err := cur.file.Stat(); err == nil && cur.zr == nil && fi.Size() < pos.Offset {
-			f.gap(fmt.Sprintf("%s is shorter than the saved offset %d; it was truncated and is read again from the start", cur.name, pos.Offset))
-			cur.offset, cur.head = 0, ""
+			return nil, nil
 		}
 		return cur, nil
 	}
-	f.gap(fmt.Sprintf("the file at the saved position (inode %d) is gone; events between it and the live %s may be missing", pos.Inode, filepath.Base(f.Path)))
-	return f.open(f.Path, 0)
+	return nil, nil
 }
 
 // next returns the file to read after cur, or nil while cur is the live file.

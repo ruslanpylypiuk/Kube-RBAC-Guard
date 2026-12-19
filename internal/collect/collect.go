@@ -24,11 +24,22 @@ type Source interface {
 	Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.Event, cursor rbac.Cursor) error) error
 }
 
+// Adopter is a source that can resume from a cursor saved under another
+// source ID, such as the same audit log read through another path.
+type Adopter interface {
+	// Adopt picks the cursor to resume from among those saved for the
+	// cluster under other source IDs; false starts without one.
+	Adopt(others []rbac.Cursor) (rbac.Cursor, bool)
+}
+
 type Store interface {
 	// Flush commits in one transaction. An error whose Temporary method
 	// reports true, such as the database locked by another writer, is retried.
 	Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error
 	Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error)
+	Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error)
+	// MoveCursor saves the cursor of source from as that of source to.
+	MoveCursor(ctx context.Context, cluster, from, to string) error
 	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
 }
 
@@ -176,6 +187,11 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	if err != nil {
 		return fmt.Errorf("read cursor: %w", err)
 	}
+	if a, ok := src.(Adopter); ok && len(from.Position) == 0 {
+		if from, err = c.adopt(ctx, a, from); err != nil {
+			return fmt.Errorf("adopt cursor: %w", err)
+		}
+	}
 
 	c.mu.Lock()
 	c.lastEvent = stored.End
@@ -236,6 +252,25 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 		return fmt.Errorf("final flush: %w", err)
 	}
 	return runErr
+}
+
+// adopt moves to this source the cursor a, which has none, picks from those
+// saved under other source IDs, so the position stays with one source.
+func (c *Collector) adopt(ctx context.Context, a Adopter, from rbac.Cursor) (rbac.Cursor, error) {
+	all, err := c.store.Cursors(ctx, c.cfg.Cluster)
+	if err != nil {
+		return from, err
+	}
+	others := slices.DeleteFunc(all, func(o rbac.Cursor) bool { return o.Source == c.cfg.SourceID })
+	picked, ok := a.Adopt(others)
+	if !ok {
+		return from, nil
+	}
+	if err := c.store.MoveCursor(ctx, c.cfg.Cluster, picked.Source, c.cfg.SourceID); err != nil {
+		return from, err
+	}
+	picked.Source = c.cfg.SourceID
+	return picked, nil
 }
 
 func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {

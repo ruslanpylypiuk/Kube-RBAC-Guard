@@ -467,13 +467,65 @@ func (s *SQLite) Cursor(ctx context.Context, cluster, source string) (rbac.Curso
 	if err != nil {
 		return c, err
 	}
+	err = decodePending(&c, pending)
+	return c, err
+}
+
+func decodePending(c *rbac.Cursor, pending string) error {
 	if err := json.Unmarshal([]byte(pending), &c.Pending); err != nil {
-		return c, err
+		return err
 	}
 	if len(c.Pending) == 0 {
 		c.Pending = nil
 	}
-	return c, nil
+	return nil
+}
+
+// Cursors returns every cursor saved for the cluster, ordered by source.
+func (s *SQLite) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = ? ORDER BY source`, cluster)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []rbac.Cursor
+	for rows.Next() {
+		var c rbac.Cursor
+		var pending string
+		if err := rows.Scan(&c.Source, &c.Position, &pending); err != nil {
+			return nil, err
+		}
+		if err := decodePending(&c, pending); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// MoveCursor saves the cursor of source from as that of source to, which
+// loses any cursor it had, and removes it from from, in one transaction.
+func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			tx.Rollback()
+		}
+	}()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cursors WHERE cluster = ? AND source = ?`, cluster, to); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE cursors SET source = ? WHERE cluster = ? AND source = ?`, to, cluster, from)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return cmp.Or(err, fmt.Errorf("no cursor saved for %s in cluster %q", from, cluster))
+	}
+	return tx.Commit()
 }
 
 // Usage returns every stored usage row of the cluster, ordered by key, and its

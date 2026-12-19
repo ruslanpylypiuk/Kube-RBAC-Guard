@@ -30,7 +30,7 @@ helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2
   --set mode=file --set cluster=prod
 ```
 
-The collector runs as root with every capability dropped, a read-only root filesystem and no privilege escalation, because the API server writes the log as root with mode `0600`. Its primary group is 65532, which it shares with the optional [web UI](#web-ui). Set `file.auditLogDir` if your `--audit-log-path` is elsewhere. The cursor (inode and offset) is saved with the counts, so a restarted pod resumes where the last commit ended, across log rotation.
+The collector runs as root with every capability dropped, a read-only root filesystem and no privilege escalation, because the API server writes the log as root with mode `0600`. Its primary group is 65532, which it shares with the optional [web UI](#web-ui). Set `file.auditLogDir` if your `--audit-log-path` is elsewhere. The cursor (inode and offset) is saved with the counts, so a restarted pod resumes where the last commit ended, across log rotation. The first start reads the rotated backups (`audit-<time>.log`, compressed or not) oldest first, then `audit.log`; `file.start=end` starts at the end of `audit.log` instead. A collector that finds no position saved for its path takes the one saved for another path that points into the same files, so changing `file.auditLogDir` or `file.auditLogFile` to another mount of the same log does not count it again; it logs a warning when the positions it finds point elsewhere.
 
 File mode supports one API server: the store is one ReadWriteOnce volume. On a control plane with several servers, use webhook mode, which receives every server's events in one place.
 
