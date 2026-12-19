@@ -15,8 +15,10 @@ const (
 )
 
 // ExpandGrants turns every binding subject of every binding into one Grant per
-// rule of the bound role. Rules of aggregated ClusterRoles carry the child
-// rules they were copied from. Bindings to missing roles grant nothing.
+// rule of the bound role. A subject listed twice in one binding, in any
+// spelling the authorizer reads as the same, gets its grants once. Rules of
+// aggregated ClusterRoles carry the child rules they were copied from.
+// Bindings to missing roles grant nothing.
 func ExpandGrants(s Snapshot) []Grant {
 	roles := make(map[[2]string]*rbacv1.Role, len(s.Roles))
 	for i := range s.Roles {
@@ -52,11 +54,13 @@ func ExpandGrants(s Snapshot) []Grant {
 		default:
 			return
 		}
+		seen := map[Subject]bool{}
 		for _, bs := range subjects {
 			subject, ok := bindingSubject(bs, binding)
-			if !ok {
+			if !ok || seen[subject] {
 				continue
 			}
+			seen[subject] = true
 			for i, rule := range rules {
 				ref := RuleRef{Role: role, RuleIndex: i}
 				grants = append(grants, Grant{

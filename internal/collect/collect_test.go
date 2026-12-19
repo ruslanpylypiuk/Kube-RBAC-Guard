@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	authnv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
@@ -264,6 +267,37 @@ func TestSharedAuditIDCountsEachRequest(t *testing.T) {
 			t.Fatalf("counts %v, want %v", got, want)
 		}
 	})
+}
+
+type replay []*auditv1.Event
+
+func (r replay) Run(_ context.Context, _ rbac.Cursor, emit func(*auditv1.Event, rbac.Cursor) error) error {
+	for _, ev := range r {
+		if err := emit(ev, rbac.Cursor{}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A key keeps the groups of any of its requests and, apart, the groups of
+// every one: a Group binding allowed all of them only if its group is in both.
+func TestUsageKeepsTheGroupsOfEveryRequest(t *testing.T) {
+	get := func(id string, groups ...string) *auditv1.Event {
+		at := metav1.NewMicroTime(base)
+		return &auditv1.Event{AuditID: types.UID(id), Stage: auditv1.StageResponseComplete, Verb: "get", RequestURI: "/" + id,
+			User:      authnv1.UserInfo{Username: "alice", Groups: groups},
+			ObjectRef: &auditv1.ObjectReference{Resource: "pods", Namespace: "demo", Name: "x"}, RequestReceivedTimestamp: at, StageTimestamp: at,
+			Annotations: map[string]string{"authorization.k8s.io/decision": "allow"}}
+	}
+	st := openStore(t, t.TempDir())
+	if err := collect(t, st, replay{get("1", "ops", "devs"), get("2", "qa", "devs", "ops"), get("3", "devs")}, "file:x"); err != nil {
+		t.Fatal(err)
+	}
+	us, _ := result(t, st)
+	if len(us) != 1 || !reflect.DeepEqual(us[0].Groups, []string{"devs", "ops", "qa"}) || !reflect.DeepEqual(us[0].CommonGroups, []string{"devs"}) {
+		t.Fatalf("usage %+v, want groups [devs ops qa] of which [devs] on every request", us)
+	}
 }
 
 type slowStore struct {

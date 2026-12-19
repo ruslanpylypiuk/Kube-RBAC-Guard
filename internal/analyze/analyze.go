@@ -340,7 +340,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		states[gi] = st
 	}
 
-	coveredBy := markRedundant(states, applying)
+	coveredBy := markRedundant(states, applying, usage)
 	locations := locate(states, aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap)
 
@@ -434,11 +434,12 @@ func hasReasons(st *grantState) bool {
 }
 
 // markRedundant marks a Used, fully observable grant Redundant when every
-// request it allowed was also allowed by another grant still standing. Grants
-// are visited least-used first, and a grant is only marked while its covering
-// grants remain unmarked, so every request keeps at least one grant that is
-// not Redundant.
-func markRedundant(states []*grantState, applying [][]int) map[int][]rbac.GrantRef {
+// request it allowed was also allowed by another grant still standing. A
+// Group grant stands in only where the requester was in the group on every
+// request of the key. Grants are visited least-used first, and a grant is
+// only marked while its covering grants remain unmarked, so every request
+// keeps at least one grant that is not Redundant.
+func markRedundant(states []*grantState, applying [][]int, usage []rbac.Usage) map[int][]rbac.GrantRef {
 	order := make([]int, 0, len(states))
 	for gi, st := range states {
 		if st.verdict == rbac.Used && !hasReasons(st) {
@@ -453,7 +454,11 @@ func markRedundant(states []*grantState, applying [][]int) map[int][]rbac.GrantR
 		var cover []rbac.GrantRef
 		covered := true
 		for _, ui := range states[gi].matched {
-			other := slices.IndexFunc(applying[ui], func(o int) bool { return o != gi && states[o].verdict != rbac.Redundant })
+			other := slices.IndexFunc(applying[ui], func(o int) bool {
+				s := states[o].grant.Subject
+				return o != gi && states[o].verdict != rbac.Redundant &&
+					(s.Kind != rbac.KindGroup || slices.Contains(usage[ui].CommonGroups, s.Name))
+			})
 			if other < 0 {
 				covered = false
 				break
