@@ -112,7 +112,8 @@ func post(t *testing.T, client *http.Client, url string, body []byte) int {
 
 func TestWebhookAcceptsAndDedupesRedeliveries(t *testing.T) {
 	rec := &hookRecorder{}
-	url := serve(t, &Webhook{}, rec, "http")
+	redelivered := 0
+	url := serve(t, &Webhook{Redelivered: func(n int) { rec.mu.Lock(); redelivered += n; rec.mu.Unlock() }}, rec, "http")
 	batch := eventList(item("a", "ResponseStarted"), item("b", "ResponseComplete"), item("a", "ResponseComplete"))
 	for range 2 {
 		if code := post(t, http.DefaultClient, url, batch); code != http.StatusOK {
@@ -126,8 +127,8 @@ func TestWebhookAcceptsAndDedupesRedeliveries(t *testing.T) {
 	if got := strings.Join(rec.delivered(), " "); got != want {
 		t.Fatalf("emitted %s, want %s", got, want)
 	}
-	if rec.commits != 3 || fmt.Sprint(rec.batches) != "[true true true]" {
-		t.Fatalf("commits %d, batches %v", rec.commits, rec.batches)
+	if rec.commits != 3 || fmt.Sprint(rec.batches) != "[true true true]" || redelivered != 4 {
+		t.Fatalf("commits %d, batches %v, redelivered %d", rec.commits, rec.batches, redelivered)
 	}
 }
 
@@ -210,6 +211,61 @@ func TestWebhookServesTLS(t *testing.T) {
 	}
 	if code := post(t, http.DefaultClient, strings.Replace(url, "https", "http", 1), eventList()); code != http.StatusBadRequest || len(rec.batches) != 1 {
 		t.Fatalf("plain HTTP on the TLS port = %d, batches %v", code, rec.batches)
+	}
+}
+
+// A caller that fails the TLS handshake, such as an API server whose webhook
+// kubeconfig has the wrong CA, or one speaking plain HTTP, is counted; a
+// connection closed before a handshake began, such as a TCP probe, is not.
+// The served certificate's expiry is reported when it is loaded.
+func TestWebhookReportsFailedHandshakesAndExpiry(t *testing.T) {
+	dir := t.TempDir()
+	certPEM := writeSelfSigned(t, dir)
+	block, _ := pem.Decode(certPEM)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	failed := 0
+	var expiry []time.Time
+	w := &Webhook{CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key"),
+		HandshakeFailed:   func() { mu.Lock(); failed++; mu.Unlock() },
+		CertificateLoaded: func(at time.Time) { mu.Lock(); expiry = append(expiry, at); mu.Unlock() }}
+	url := serve(t, w, &hookRecorder{}, "https")
+	addr := strings.TrimSuffix(strings.TrimPrefix(url, "https://"), "/")
+	count := func() int { mu.Lock(); defer mu.Unlock(); return failed }
+
+	probe, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Close()
+	time.Sleep(100 * time.Millisecond)
+	if conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}); err == nil {
+		conn.Close()
+		t.Fatal("a client without the CA completed the handshake")
+	}
+	if code := post(t, http.DefaultClient, strings.Replace(url, "https", "http", 1), eventList()); code != http.StatusBadRequest {
+		t.Fatalf("plain HTTP on the TLS port = %d", code)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	if code := post(t, client, url, eventList(item("a", "ResponseComplete"))); code != http.StatusOK {
+		t.Fatalf("POST with the CA = %d", code)
+	}
+	for deadline := time.Now().Add(5 * time.Second); count() < 2 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if failed != 2 {
+		t.Errorf("%d failed handshakes counted, want 2 (wrong CA, plain HTTP)", failed)
+	}
+	if len(expiry) != 1 || !expiry[0].Equal(cert.NotAfter) {
+		t.Errorf("expiry reported %v, want [%v]", expiry, cert.NotAfter)
 	}
 }
 

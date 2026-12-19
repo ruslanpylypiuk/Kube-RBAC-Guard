@@ -61,7 +61,17 @@ type Webhook struct {
 	Throttled func()
 	// Answered, when set, is told the status code of every response.
 	Answered func(code int)
-	Logf     func(format string, args ...any)
+	// Redelivered, when set, is told how many events of a batch were
+	// delivered before and dropped.
+	Redelivered func(n int)
+	// HandshakeFailed, when set, is told about every failed TLS handshake,
+	// such as a caller that does not trust the certificate or speaks plain
+	// HTTP. A connection closed before its handshake began is not one.
+	HandshakeFailed func()
+	// CertificateLoaded, when set, is told when the served certificate
+	// expires, each time one is loaded.
+	CertificateLoaded func(notAfter time.Time)
+	Logf              func(format string, args ...any)
 }
 
 const (

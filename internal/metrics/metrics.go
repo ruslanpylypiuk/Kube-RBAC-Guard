@@ -100,6 +100,12 @@ func (m *Metrics) SourceRequest(code string) { m.sourceRequests.WithLabelValues(
 
 func (m *Metrics) SourceLag(d time.Duration) { m.sourceLag.Set(d.Seconds()) }
 
+func (m *Metrics) Redelivered(int) {}
+
+func (m *Metrics) TLSHandshakeFailed() {}
+
+func (m *Metrics) WebhookCertificate(time.Time) {}
+
 // Handler serves /metrics, and /healthz, which answers 503 while healthy
 // returns an error.
 func (m *Metrics) Handler(healthy func() error) http.Handler {
