@@ -86,6 +86,10 @@ type Change struct {
 	Permission Permission `json:"permission"`
 }
 
+// PlanLabel marks the objects a plan creates with the plan's name, so that
+// they can be applied, listed and taken back as one.
+const PlanLabel = "kuberbacguard.io/plan"
+
 // Objects are the roles and bindings the plan creates.
 func (p Plan) Objects() Snapshot {
 	var s Snapshot
@@ -98,7 +102,7 @@ func (p Plan) Objects() Snapshot {
 		for i, pr := range r.Rules {
 			rules[i] = pr.Rule
 		}
-		meta := metav1.ObjectMeta{Name: p.Name, Namespace: r.Namespace}
+		meta := metav1.ObjectMeta{Name: p.Name, Namespace: r.Namespace, Labels: map[string]string{PlanLabel: p.Name}}
 		if r.Namespace == "" {
 			s.ClusterRoles = append(s.ClusterRoles, rbacv1.ClusterRole{TypeMeta: typeMeta(KindClusterRole), ObjectMeta: meta, Rules: rules})
 			s.ClusterRoleBindings = append(s.ClusterRoleBindings, rbacv1.ClusterRoleBinding{TypeMeta: typeMeta(KindClusterRoleBinding),

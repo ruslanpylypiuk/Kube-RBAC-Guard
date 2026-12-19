@@ -145,7 +145,7 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 		h := holding{st.grant.Binding, st.grant.Subject}
 		switch {
 		case h.subject.Kind == rbac.KindGroup:
-			why[h] = "reaches it through Group " + h.subject.Name + ": membership is the identity provider's, not RBAC's"
+			why[h] = "group membership is the identity provider's, not RBAC's"
 		case ps.bootstrap[h.binding]:
 			why[h] = managedBinding
 		case len(st.whole) > 0 && h.binding.Name != name && why[h] == "":
@@ -163,8 +163,10 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 	}
 
 	p := rbac.Plan{Subject: id, Name: name}
-	if n := pl.used(id); n > 0 {
-		p.Notes = append(p.Notes, fmt.Sprintf("%d recorded kinds of request are allowed by no grant now, as RBAC changed after them, so nothing keeps them", n))
+	if n := pl.used(id); n == 1 {
+		p.Notes = append(p.Notes, "1 recorded kind of request matches no grant it holds now, so the new roles do not copy it: RBAC changed since, or its object name was not recorded")
+	} else if n > 1 {
+		p.Notes = append(p.Notes, fmt.Sprintf("%d recorded kinds of request match no grant it holds now, so the new roles do not copy them: RBAC changed since, or their object names were not recorded", n))
 	}
 	if !requested {
 		p.Notes = append(p.Notes, "no request of it was recorded in the window, so its roles hold only what the log cannot show and what exceptions keep")
