@@ -18,19 +18,24 @@ import (
 )
 
 // Event results, matching the window counters: counted, denied and skipped
-// add up to eventsSeen, malformed to eventsMalformed.
-var eventResults = []string{"counted", "denied", "skipped", "malformed"}
+// add up to eventsSeen, malformed to eventsMalformed. redelivered events are
+// dropped before they are read, so no window counter has them.
+var eventResults = []string{"counted", "denied", "skipped", "malformed", "redelivered"}
 
 type Metrics struct {
-	reg            *prometheus.Registry
-	events         *prometheus.CounterVec
-	flushes        *prometheus.CounterVec
-	flushDuration  prometheus.Histogram
-	lastFlush      prometheus.Gauge
-	pendingKeys    prometheus.Gauge
-	webhookBatches *prometheus.CounterVec
+	reg                *prometheus.Registry
+	events             *prometheus.CounterVec
+	flushes            *prometheus.CounterVec
+	flushDuration      prometheus.Histogram
+	lastFlush          prometheus.Gauge
+	pendingKeys        prometheus.Gauge
+	webhookBatches     *prometheus.CounterVec
+	tlsHandshakeErrors prometheus.Counter
+	// certExpiry and sourceLag have no labels and no value until measured,
+	// so a mode that cannot measure them does not export a misleading 0.
+	certExpiry     *prometheus.GaugeVec
 	sourceRequests *prometheus.CounterVec
-	sourceLag      prometheus.Gauge
+	sourceLag      *prometheus.GaugeVec
 }
 
 func New() *Metrics {
@@ -38,7 +43,8 @@ func New() *Metrics {
 		reg: prometheus.NewRegistry(),
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kuberbacguard_events_total",
-			Help: "Audit events read, by result: counted, denied, skipped (other stages, duplicates) or malformed.",
+			Help: "Audit events by result: counted, denied, skipped (a later stage of a request already read, or no request) or " +
+				"malformed, and redelivered (webhook events delivered before, dropped unread).",
 		}, []string{"result"}),
 		flushes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kuberbacguard_flush_total",
@@ -61,17 +67,25 @@ func New() *Metrics {
 			Name: "kuberbacguard_webhook_batches_total",
 			Help: "Webhook requests by HTTP status code answered.",
 		}, []string{"code"}),
+		tlsHandshakeErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "kuberbacguard_webhook_tls_handshake_errors_total",
+			Help: "Webhook connections whose TLS handshake failed, such as a caller that does not trust the certificate.",
+		}),
+		certExpiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "kuberbacguard_webhook_certificate_expiry_timestamp_seconds",
+			Help: "Unix time the webhook's serving certificate expires (webhook mode with TLS).",
+		}, nil),
 		sourceRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kuberbacguard_source_requests_total",
 			Help: "Log service requests (eks mode) by result: ok, a throttling or server error code, transport, or error.",
 		}, []string{"code"}),
-		sourceLag: prometheus.NewGauge(prometheus.GaugeOpts{
+		sourceLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "kuberbacguard_source_lag_seconds",
 			Help: "How far the head pass trails the log service's clock (eks mode); about --settle when keeping up.",
-		}),
+		}, nil),
 	}
-	m.reg.MustRegister(m.events, m.flushes, m.flushDuration, m.lastFlush, m.pendingKeys, m.webhookBatches, m.sourceRequests, m.sourceLag,
-		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	m.reg.MustRegister(m.events, m.flushes, m.flushDuration, m.lastFlush, m.pendingKeys, m.webhookBatches, m.tlsHandshakeErrors,
+		m.certExpiry, m.sourceRequests, m.sourceLag, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	for _, r := range eventResults {
 		m.events.WithLabelValues(r)
 	}
@@ -98,13 +112,15 @@ func (m *Metrics) WebhookBatch(code int) { m.webhookBatches.WithLabelValues(strc
 
 func (m *Metrics) SourceRequest(code string) { m.sourceRequests.WithLabelValues(code).Inc() }
 
-func (m *Metrics) SourceLag(d time.Duration) { m.sourceLag.Set(d.Seconds()) }
+func (m *Metrics) SourceLag(d time.Duration) { m.sourceLag.WithLabelValues().Set(d.Seconds()) }
 
-func (m *Metrics) Redelivered(int) {}
+func (m *Metrics) Redelivered(n int) { m.events.WithLabelValues("redelivered").Add(float64(n)) }
 
-func (m *Metrics) TLSHandshakeFailed() {}
+func (m *Metrics) TLSHandshakeFailed() { m.tlsHandshakeErrors.Inc() }
 
-func (m *Metrics) WebhookCertificate(time.Time) {}
+func (m *Metrics) WebhookCertificate(notAfter time.Time) {
+	m.certExpiry.WithLabelValues().Set(float64(notAfter.Unix()))
+}
 
 // Handler serves /metrics, and /healthz, which answers 503 while healthy
 // returns an error.

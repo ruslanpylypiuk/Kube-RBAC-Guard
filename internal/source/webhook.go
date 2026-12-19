@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -102,10 +104,11 @@ func (w *Webhook) Run(ctx context.Context, _ rbac.Cursor, emit func(ev *auditv1.
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
 		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          log.New(serverLog{w}, "", 0),
 	}
 	scheme := "http"
 	if w.CertFile != "" || w.KeyFile != "" {
-		pair := &keyPair{certFile: w.CertFile, keyFile: w.KeyFile, logf: w.logf}
+		pair := &keyPair{certFile: w.CertFile, keyFile: w.KeyFile, logf: w.logf, loaded: w.CertificateLoaded}
 		if _, err := pair.get(nil); err != nil {
 			return fmt.Errorf("webhook: load TLS key pair: %w", err)
 		}
@@ -142,12 +145,28 @@ func (w *Webhook) Run(ctx context.Context, _ rbac.Cursor, emit func(ev *auditv1.
 	return nil
 }
 
+// serverLog is the HTTP server's error log, the only place it reports a
+// failed TLS handshake.
+type serverLog struct{ w *Webhook }
+
+func (l serverLog) Write(p []byte) (int, error) {
+	msg := strings.TrimSuffix(string(p), "\n")
+	// EOF: the peer closed the connection before sending a ClientHello.
+	if strings.HasPrefix(msg, "http: TLS handshake error") && !strings.HasSuffix(msg, ": EOF") && l.w.HandshakeFailed != nil {
+		l.w.HandshakeFailed()
+	}
+	l.w.logf("%s", msg)
+	return len(p), nil
+}
+
 // keyPair is the certificate in certFile and keyFile, loaded again when
 // either file is replaced or modified. The kubelet renews a mounted Secret
 // by pointing it at new files.
 type keyPair struct {
 	certFile, keyFile string
 	logf              func(format string, args ...any)
+	// loaded, when set, is told when each certificate loaded expires.
+	loaded func(notAfter time.Time)
 
 	mu                sync.Mutex
 	cert              *tls.Certificate
@@ -174,6 +193,9 @@ func (k *keyPair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return k.cert, nil
 	}
 	k.cert, k.certStat, k.keyStat = &cert, certStat, keyStat
+	if k.loaded != nil && cert.Leaf != nil {
+		k.loaded(cert.Leaf.NotAfter)
+	}
 	return k.cert, nil
 }
 
@@ -328,6 +350,12 @@ func (h *webhookHandler) emitNew(body []byte) error {
 	if err != nil {
 		return err
 	}
+	redelivered := 0
+	defer func() {
+		if redelivered > 0 && h.w.Redelivered != nil {
+			h.w.Redelivered(redelivered)
+		}
+	}()
 	for found && dec.More() {
 		ev := &auditv1.Event{}
 		if err := dec.Decode(ev); err != nil {
@@ -340,6 +368,7 @@ func (h *webhookHandler) emitNew(body []byte) error {
 		if id := requestID(ev); id != "" {
 			key = id + "/" + string(ev.Stage)
 			if h.seen.has(key) {
+				redelivered++
 				continue
 			}
 		}

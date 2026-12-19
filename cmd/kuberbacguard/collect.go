@@ -127,7 +127,8 @@ func runCollect(ctx context.Context, args []string) error {
 			return fmt.Errorf("collect: webhook mode needs --tls-cert-file and --tls-key-file, or --insecure-http")
 		}
 		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, MaxBodyBytes: *maxBody,
-			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Logf: log.Printf}
+			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Redelivered: m.Redelivered,
+			HandshakeFailed: m.TLSHandshakeFailed, CertificateLoaded: m.WebhookCertificate, Logf: log.Printf}
 		cfg.SourceID = w.ID()
 		cfg.IdleGap = webhookIdleGap
 		src, what = w, "audit webhook on "+*listen
