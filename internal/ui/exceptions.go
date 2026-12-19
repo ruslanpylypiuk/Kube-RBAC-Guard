@@ -150,6 +150,14 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Scope.IsSubject() && d == 0 {
+		jsonError(w, http.StatusBadRequest, "all findings of an identity can be excepted for "+lasting()+", not never")
+		return
+	}
+	if code, msg := s.granted(req.Target); code != 0 {
+		jsonError(w, code, msg)
+		return
+	}
 	now := s.Now().UTC()
 	e := rbac.Exception{ID: rand.Text(), Cluster: s.Exceptions.Cluster, Target: req.Target, Reason: req.Reason, CreatedBy: user, CreatedAt: now}
 	if d > 0 {
@@ -165,8 +173,44 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		return
 	}
 	s.invalidate()
-	s.Logf("exception %s added by %s: %s, for %s", e.ID, user, e.Target, req.Duration)
+	s.Logf("exception %s added by %q: %q, for %s", e.ID, user, e.Target, req.Duration)
 	writeJSON(w, http.StatusCreated, e)
+}
+
+// lasting names the durations that lapse: "7d or 30d".
+func lasting() string {
+	var out []string
+	for _, l := range durationList {
+		if l.Seconds > 0 {
+			out = append(out, l.Name)
+		}
+	}
+	return strings.Join(out, " or ")
+}
+
+// granted refuses, with a status and why, a target that no grant in the
+// cluster has now: an exception for access nobody has yet would hide it
+// once someone grants it.
+func (s *Server) granted(t rbac.Target) (int, string) {
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	cur, err := s.current(gen)
+	if err != nil {
+		return http.StatusServiceUnavailable, "cannot read the cluster's RBAC to check the exception: " + err.Error()
+	}
+	if cur.in.Window.EventsSeen == 0 {
+		return http.StatusServiceUnavailable, "the collector has recorded no events yet, so there is nothing to except"
+	}
+	for _, g := range rbac.ExpandGrants(cur.in.Snapshot) {
+		if g.Subject == t.Subject && (t.Scope.IsSubject() || g.Binding == t.Binding && g.Role == t.Role) {
+			return 0, ""
+		}
+	}
+	if t.Scope.IsSubject() {
+		return http.StatusBadRequest, t.Subject.String() + " has no binding in the cluster: except only access it has"
+	}
+	return http.StatusBadRequest, fmt.Sprintf("%s is not bound through %s to %s", t.Subject, t.Binding, t.Role)
 }
 
 func (s *Server) deleteException(w http.ResponseWriter, r *http.Request, user string) {
@@ -186,7 +230,7 @@ func (s *Server) deleteException(w http.ResponseWriter, r *http.Request, user st
 		return
 	}
 	s.invalidate()
-	s.Logf("exception %s removed by %s", id, user)
+	s.Logf("exception %s removed by %q", id, user)
 	w.WriteHeader(http.StatusNoContent)
 }
 

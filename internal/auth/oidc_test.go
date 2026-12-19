@@ -299,6 +299,38 @@ func TestOIDCAllowLists(t *testing.T) {
 	}
 }
 
+// Only a verified email names the user, and writes record that name: an
+// account anyone can make may claim any address. Without one the user is
+// the subject.
+func TestOIDCUserIsAVerifiedEmailOrTheSubject(t *testing.T) {
+	who := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { u, _ := User(r); _, _ = w.Write([]byte(u)) })
+	allowAny := func(c *OIDCConfig) { c.AllowedEmails, c.AllowAny = nil, true }
+	platform := func(c *OIDCConfig) { c.AllowedEmails, c.AllowedGroups = nil, []string{"platform"} }
+	for _, c := range []struct {
+		name   string
+		edit   func(*OIDCConfig)
+		claims map[string]any
+		want   string
+	}{
+		{"allow any, not verified", allowAny, map[string]any{"email": "admin@corp.example", "email_verified": false}, "user-1"},
+		{"allow any, no email_verified", allowAny, map[string]any{"email": "admin@corp.example"}, "user-1"},
+		{"allow any, verified", allowAny, map[string]any{"email": "bob@corp.example", "email_verified": true}, "bob@corp.example"},
+		{"group, not verified", platform, map[string]any{"email": "admin@corp.example", "email_verified": "false", "groups": "platform"}, "user-1"},
+		{"group, verified", platform, map[string]any{"email": "bob@corp.example", "email_verified": "true", "groups": "platform"}, "bob@corp.example"},
+		{"allowed email", nil, alice, "alice@example.com"},
+	} {
+		f := newOIDC(t, c.edit)
+		f.h = f.o.Handler(who)
+		s := cookieFrom(f.signIn("/", c.claims), sessionCookie)
+		if s == nil {
+			t.Fatalf("%s: no session", c.name)
+		}
+		if w := f.get("/api/v1/view", s); w.Code != http.StatusOK || w.Body.String() != c.want {
+			t.Errorf("%s: %d, user %q, want %q", c.name, w.Code, w.Body, c.want)
+		}
+	}
+}
+
 func TestOIDCCallbackAttacks(t *testing.T) {
 	f := newOIDC(t, nil)
 	authURL, login := f.start("/")

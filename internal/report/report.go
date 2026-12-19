@@ -97,7 +97,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Exceptions:        res.Exceptions,
 		Risks:             res.Risks,
 	}
-	for _, list := range []*[]rbac.RiskRow{&r.Risks.Remove, &r.Risks.Narrow, &r.Risks.Review} {
+	for _, list := range []*[]rbac.RiskRow{&r.Risks.Remove, &r.Risks.Narrow, &r.Risks.Review, &r.Risks.Kept} {
 		if *list == nil {
 			*list = []rbac.RiskRow{}
 		}

@@ -51,8 +51,18 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 {{- end -}}
 {{- $loopbackOnly := true -}}
 {{- range $a.proxy.trustedCIDRs -}}{{- if not (has . (list "127.0.0.0/8" "::1/128")) -}}{{- $loopbackOnly = false -}}{{- end -}}{{- end -}}
-{{- if and (eq $a.mode "proxy") $loopbackOnly (or (not .Values.ui.extraContainers) (eq (toString .Values.ui.service.targetPort) "ui")) -}}
+{{- if eq $a.mode "proxy" -}}
+{{- range $a.proxy.trustedCIDRs -}}
+{{- if hasSuffix "/0" (trim (toString .)) -}}
+{{- fail (printf "ui.auth.proxy.trustedCIDRs %s trusts every address: any pod could set %s and act as anyone; list only the proxy's addresses" . $a.proxy.userHeader) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $loopbackOnly (or (not .Values.ui.extraContainers) (eq (toString .Values.ui.service.targetPort) "ui")) -}}
 {{- fail "ui.auth.mode=proxy trusts only loopback: add the proxy to ui.extraContainers and set ui.service.targetPort to its port, or set ui.auth.proxy.trustedCIDRs to an outside proxy's addresses" -}}
+{{- end -}}
+{{- if and (not $loopbackOnly) (not .Values.networkPolicy.enabled) -}}
+{{- fail (printf "ui.auth.mode=proxy trusting addresses beyond loopback needs networkPolicy.enabled, with the proxy in networkPolicy.uiFrom: otherwise every pod with an address in ui.auth.proxy.trustedCIDRs could set %s" $a.proxy.userHeader) -}}
+{{- end -}}
 {{- end -}}
 {{- if eq $a.mode "oidc" -}}
 {{- if or (not .Values.ui.externalURL) (not $a.oidc.issuerURL) (not $a.oidc.clientID) -}}

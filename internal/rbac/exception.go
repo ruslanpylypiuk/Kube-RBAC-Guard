@@ -64,9 +64,15 @@ func (t Target) String() string {
 // Validate refuses a target no grant could have: a subject, binding or role
 // of an unknown kind, a namespace where none belongs or none where one does,
 // or a Role bound from outside its namespace. A subject scope names no
-// binding or role.
+// binding or role. A name with a control character, which could forge a line
+// in the exception log, is refused too.
 func (t Target) Validate() error {
 	s := t.Subject
+	for _, name := range []string{s.Name, s.Namespace, t.Binding.Name, t.Binding.Namespace, t.Role.Name, t.Role.Namespace} {
+		if strings.ContainsFunc(name, unicode.IsControl) {
+			return fmt.Errorf("name %q has control characters", name)
+		}
+	}
 	switch {
 	case s.Name == "":
 		return errors.New("subject.name is empty")
