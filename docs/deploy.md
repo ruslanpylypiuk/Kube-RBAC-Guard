@@ -36,13 +36,15 @@ File mode supports one API server: the store is one ReadWriteOnce volume. On a c
 
 ## Webhook mode
 
-The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read. The API server retries every non-`2xx` answer the same way, about five attempts over about 80 seconds, and then drops the batch. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.
+The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read, such as one without an `items` list. The API server retries every non-`2xx` answer the same way, about five attempts over about 80 seconds, and then drops the batch. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.
 
 1. Create a serving certificate whose subject alternative names include `127.0.0.1`, and store it as a TLS Secret:
 
    ```bash
    kubectl -n kuberbacguard create secret tls kbg-webhook-tls --cert=tls.crt --key=tls.key
    ```
+
+   The collector reads the certificate again when the kubelet updates the mounted Secret, so a renewal (cert-manager, or replacing the Secret) needs no restart.
 
 2. Install the chart:
 
@@ -202,9 +204,9 @@ CloudWatch Logs sorts and filters by each record's own time, and EKS delivers "w
 - A record that arrives up to `--late` minus `--margin` (58m) late is read once. Later than that it may be missed; the collector logs the largest lateness it sees past half of that bound.
 - "The log's clock" is the `Date` header of CloudWatch Logs' answers. The collector refuses to run when its own clock is more than 30s off.
 - `--settle`, `--late` and `--margin` are saved in the cursor at the first start. A later start with other values is refused, because which pass owns a record depends on them. To change them, start once with the new values and `--reset-cursor`: both passes restart at the older saved position, so up to `--late` of requests may be counted twice, and none is skipped.
-- The first start reads `--since` (168h) of history, so a cluster that already had audit logging on reports a week at once. History older than the first start minus `--late` is read by the head pass whatever its lateness.
+- The first start reads `--since` (168h) of history, so a cluster that already had audit logging on reports a week at once. History older than the first start minus `--late` is read by the head pass whatever its lateness. With `--since` shorter than `--late`, both passes start at `--since`. A start after a stop reads the missed time `--late` at a time, so silences are found as it goes and the saved position stays small.
 - `--follow=false` runs one round of both passes and exits. Late records of the last hour are read by the next run, and until then the report says that records after a given time may still arrive.
-- Throttling, `5xx` answers and dropped connections are retried with backoff and lose nothing. Requests are spaced 500ms apart, under the smallest per-account quota for `FilterLogEvents` (5 a second in some regions), which every reader in the account shares. A denied call or a missing log group stops the collector with the error.
+- Throttling (every code the AWS SDK treats as throttling, `LimitExceededException` included), `5xx` answers, dropped connections and requests unanswered after a minute are retried with backoff and lose nothing. Requests are spaced 500ms apart, under the smallest per-account quota for `FilterLogEvents` (5 a second in some regions), which every reader in the account shares. A denied call or a missing log group stops the collector with the error.
 
 ### Gaps and silent request classes
 

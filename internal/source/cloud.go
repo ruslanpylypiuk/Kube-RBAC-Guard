@@ -128,8 +128,9 @@ const cloudCursorVersion = 1
 type cloudCursor struct {
 	V        int      `json:"v"`
 	Lateness Lateness `json:"lateness"`
-	// LateFrom is the first start minus Late. Every older record had
-	// arrived before then, so the head pass owns them all.
+	// LateFrom is the first start minus Late, or where the first start
+	// began reading if that is later. Every older record had arrived before
+	// then, so the head pass owns them all.
 	LateFrom int64    `json:"lateFrom"`
 	Head     position `json:"head"`
 	Late     position `json:"late"`
@@ -334,11 +335,21 @@ func (s *Cloud) Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1
 	}
 	for {
 		now := s.now().UnixMilli()
-		if err := s.read(ctx, cur, headPass, now-s.Lateness.Settle.Milliseconds(), emit); err != nil {
-			return stopped(err)
-		}
-		if err := s.read(ctx, cur, latePass, min(now-cur.Lateness.Late.Milliseconds(), cur.Head.T-1), emit); err != nil {
-			return stopped(err)
+		head := now - s.Lateness.Settle.Milliseconds()
+		// After a stop the head pass reads a slice of Late at a time and the
+		// late pass follows it, so silences are scanned as they are passed and
+		// the cursor, saved with every event, stays as small as when following.
+		for {
+			upper := min(head, max(cur.Head.T, cur.Late.T)+cur.Lateness.Late.Milliseconds())
+			if err := s.read(ctx, cur, headPass, upper, emit); err != nil {
+				return stopped(err)
+			}
+			if err := s.read(ctx, cur, latePass, min(now-cur.Lateness.Late.Milliseconds(), cur.Head.T-1), emit); err != nil {
+				return stopped(err)
+			}
+			if upper == head {
+				break
+			}
 		}
 		if s.Lag != nil {
 			s.Lag(s.now().Sub(time.UnixMilli(cur.Head.T)))
@@ -364,8 +375,8 @@ func stopped(err error) error {
 func (s *Cloud) resume(from rbac.Cursor) (*cloudCursor, error) {
 	now := s.now().UnixMilli()
 	if len(from.Position) == 0 {
-		lateFrom := now - s.Lateness.Late.Milliseconds()
 		start := now - max(s.Since, s.Lateness.Settle).Milliseconds()
+		lateFrom := max(now-s.Lateness.Late.Milliseconds(), start)
 		s.logf("no saved cursor: reading from %s, late records from %s", stampMs(start), stampMs(lateFrom))
 		return &cloudCursor{V: cloudCursorVersion, Lateness: s.Lateness, LateFrom: lateFrom, Head: position{T: start}, Late: position{T: lateFrom}}, nil
 	}
