@@ -248,6 +248,7 @@
         "why": "object names for secrets were not recorded for the whole window, so resourceNames cannot be checked"
       }
     ],
+    "kept": [],
     "hidden": 1,
     "managed": 0,
     "excepted": 0,

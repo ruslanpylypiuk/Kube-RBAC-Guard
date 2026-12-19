@@ -3,7 +3,7 @@ import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } fr
 import { loadView, changeException } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
-  subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText,
+  subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
@@ -552,6 +552,10 @@ const exceptBusy = () => !!dlg.querySelector('form.busy');
 function syncExcept() {
   const form = dlg.querySelector('form'), scope = form.elements.scope;
   const all = draft.target.kind === 'subject' || (!!scope && scope.value === 'subject');
+  // all findings of an identity must lapse
+  const durations = [...form.elements.duration];
+  for (const input of durations) input.disabled = all && !M.exceptionDurations.find(d => d.name === input.value).ms;
+  if (durations.some(input => input.checked && input.disabled)) durations.findLast(input => !input.disabled).checked = true;
   const t = exceptText(draft.target, draft.node, all, M.exceptionDurations.find(d => d.name === form.elements.duration.value));
   dlg.querySelector('.target').textContent = t.what;
   dlg.querySelector('.effect').textContent = t.effect;
@@ -803,11 +807,12 @@ function popover(btn, box) {
 addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidden && !p.btn.parentElement.contains(e.target)) p.show(false); });
 
 /* The dangerous permissions: what to remove, what to narrow, and what nobody can tell from the audit log, by identity, each
-   with the safe thing to do or why there is none. A pick flies to the identity and pins it. What is left out is always
-   counted, so an empty list does not read as nothing dangerous. */
+   with the safe thing to do or why there is none; then those an exception keeps, with who excepted them and until when, so
+   an exception never hides a danger. A pick flies to the identity and pins it. What is left out is always counted, so an
+   empty list does not read as nothing dangerous. */
 const riskBtn = $('#riskBtn'), riskList = $('#riskList'), risks = popover(riskBtn, riskList);
 function drawDangers() {
-  const d = dangerLists(M, st.hideSystem), { catalogue, managed, excepted } = M.report.risks, short = shortWindow();
+  const d = dangerLists(M, st.hideSystem), { catalogue, managed } = M.report.risks, short = shortWindow();
   $('#riskN').textContent = d.n;
   riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} to remove or narrow`);
   const row = (r, { text, note }) => {
@@ -823,12 +828,13 @@ function drawDangers() {
   };
   const part = (title, intro, rows, action) => rows.length ? `<section><h3>${title}<span>${esc(intro)}</span></h3>`
     + byIdentity(rows).map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') + '</section>' : '';
-  const left = [managed && `${managed} managed by Kubernetes`, excepted && `${excepted} excepted`].filter(Boolean).join(', ');
+  const left = managed ? `${managed} managed by Kubernetes` : '';
   $('#riskParts').innerHTML = (short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
     + (part('Remove', short ? '' : M.unusedLabel, d.remove, r => actionOf(r, false))
       + part('Narrow', 'wildcards whose dangerous part is unused', d.narrow, r => actionOf(r, true))
       + part('Review', 'the audit log cannot tell, or everyone holds it', d.review, r => ({ text: sentence(reasonsText(r.why)), note: '' }))
       || '<section><p>None to remove, narrow or review.</p></section>')
+    + part('Excepted', 'still dangerous, kept by an exception', d.kept, r => ({ text: keptText(r, M.exceptions), note: '' }))
     + `<div class="foot-row"><span>${left ? `Not listed: ${left}. ` : ''}Deletes and custom resources are not checked.</span>`
     + (d.hidden ? `<button type="button" data-unhide>Show ${d.hidden} in system identities</button>` : '') + '</div>';
 }

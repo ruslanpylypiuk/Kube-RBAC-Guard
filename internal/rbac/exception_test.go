@@ -69,6 +69,11 @@ func TestTargetValidate(t *testing.T) {
 		"role via cluster binding": func(t *Target) { t.Binding = ObjectRef{Kind: KindClusterRoleBinding, Name: "x"} },
 		"cluster role with ns":     func(t *Target) { t.Role.Kind = KindClusterRole },
 		"unknown binding kind":     func(t *Target) { t.Binding.Kind = "Binding" },
+		"line break in subject":    func(t *Target) { t.Subject.Name = "excess\nexception X added" },
+		"control in subject ns":    func(t *Target) { t.Subject.Namespace = "demo\r" },
+		"line break in binding":    func(t *Target) { t.Binding.Name = "excess\n" },
+		"tab in role":              func(t *Target) { t.Role.Name = "excess\t" },
+		"DEL in binding namespace": func(t *Target) { t.Binding.Namespace, t.Role.Namespace = "demo\x7f", "demo\x7f" },
 	} {
 		target := good
 		edit(&target)
@@ -86,6 +91,7 @@ func TestTargetValidate(t *testing.T) {
 		"subject scope with a role":    {Subject: sa, Role: role, Scope: SubjectScope()},
 		"binding scope without one":    {Subject: sa, Scope: BindingScope()},
 		"subject scope, no subject":    {Subject: Subject{Kind: KindServiceAccount, Namespace: "demo"}, Scope: SubjectScope()},
+		"subject scope, line break":    {Subject: Subject{Kind: KindGroup, Name: "ops\n"}, Scope: SubjectScope()},
 	} {
 		if err := bad.Validate(); err == nil {
 			t.Errorf("%s: accepted", name)

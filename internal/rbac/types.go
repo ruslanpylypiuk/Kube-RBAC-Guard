@@ -433,9 +433,12 @@ type Risks struct {
 	// Review holds dangers whose use the log cannot show, and all that
 	// everyone holds.
 	Review []RiskRow `json:"review"`
-	// Hidden, Managed and Excepted count the rows left out: the subject is a
-	// hidden control-plane identity, Kubernetes manages both the binding and
-	// the role, or an exception keeps the permissions.
+	// Kept holds the dangerous permissions an exception keeps, so that an
+	// exception never hides one. Each permission names its exception.
+	Kept []RiskRow `json:"kept"`
+	// Hidden and Managed count the rows left out: the subject is a hidden
+	// control-plane identity, or Kubernetes manages both the binding and the
+	// role. Excepted counts the rows of Kept.
 	Hidden   int `json:"hidden"`
 	Managed  int `json:"managed"`
 	Excepted int `json:"excepted"`

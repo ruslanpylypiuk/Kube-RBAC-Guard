@@ -147,6 +147,9 @@ ui:
       allowAny: false
     proxy:
       userHeader: X-Forwarded-Email
+      # Only the proxy's addresses: whoever connects from them can set
+      # userHeader. A /0 is refused, and any address beyond loopback needs
+      # networkPolicy.enabled with the proxy in networkPolicy.uiFrom.
       trustedCIDRs: [127.0.0.0/8, "::1/128"]
   service:
     type: ClusterIP
