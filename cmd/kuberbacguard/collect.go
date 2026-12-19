@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -67,7 +68,7 @@ func runCollect(ctx context.Context, args []string) error {
 	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
 	metricsListen := fs.String("metrics-listen", ":9090", "address for /metrics and /healthz; empty disables them")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	set := map[string]bool{}
@@ -105,6 +106,9 @@ func runCollect(ctx context.Context, args []string) error {
 		path, err := filepath.Abs(*auditLog)
 		if err != nil {
 			return err
+		}
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("collect: --audit-log: %w", err)
 		}
 		if *start != "beginning" && *start != "end" {
 			return fmt.Errorf("collect: --start must be beginning or end")
@@ -172,7 +176,7 @@ func runCollect(ctx context.Context, args []string) error {
 	if !*noSnapshot {
 		cs, err := kube.Client(*kubeconfig, *kubeContext)
 		if err != nil {
-			log.Printf("no Kubernetes client, object names are recorded only for known patterns: %v", err)
+			log.Printf("no Kubernetes client, object names are recorded only for known patterns (pass --no-snapshot to go without one): %v", err)
 		} else {
 			cfg.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		}
@@ -194,6 +198,10 @@ func runCollect(ctx context.Context, args []string) error {
 	_, w, err := st.Usage(context.WithoutCancel(ctx), *cluster)
 	if err != nil {
 		return err
+	}
+	if w.Start.IsZero() {
+		log.Printf("no events recorded for cluster %q yet: %d malformed, %d truncated", *cluster, w.EventsMalformed, w.EventsTruncated)
+		return nil
 	}
 	log.Printf("window %s to %s: %d events seen, %d counted, %d denied, %d malformed, %d truncated",
 		w.Start.Format(time.RFC3339), w.End.Format(time.RFC3339), w.EventsSeen, w.EventsCounted, w.EventsDenied, w.EventsMalformed, w.EventsTruncated)

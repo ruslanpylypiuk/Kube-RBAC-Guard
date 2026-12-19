@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
@@ -29,7 +31,7 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file (kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml) instead of the API")
 	includeSystem := fs.Bool("include-system", false, "report control-plane subjects that are hidden by default")
 	ignoreExceptions := fs.Bool("ignore-exceptions", false, "report permissions that exceptions keep as Unused, as if no exception existed")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if *format != "json" && *format != "markdown" {
@@ -45,7 +47,7 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	if window.EventsSeen == 0 {
-		return fmt.Errorf("report: no events recorded for cluster %q in %s", *cluster, *db)
+		return fmt.Errorf("report: no events recorded for cluster %q in %s%s", *cluster, *db, otherClusters(ctx, st, *cluster))
 	}
 	var exceptions []rbac.Exception
 	if !*ignoreExceptions {
@@ -62,7 +64,7 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	} else {
 		cs, cerr := kube.Client(*kubeconfig, *kubeContext)
 		if cerr != nil {
-			return cerr
+			return fmt.Errorf("report: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cerr)
 		}
 		snap, err = kube.LoadSnapshot(ctx, cs)
 	}
@@ -86,4 +88,14 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 		return report.WriteJSON(w, r)
 	}
 	return report.WriteMarkdown(w, r)
+}
+
+// otherClusters names the clusters the database has events for, when the
+// one asked for is not among them.
+func otherClusters(ctx context.Context, st *store.SQLite, cluster string) string {
+	all, err := st.Clusters(ctx)
+	if err != nil || len(all) == 0 || slices.Contains(all, cluster) {
+		return ""
+	}
+	return "; it has clusters " + strings.Join(all, ", ") + " (pass --cluster)"
 }
