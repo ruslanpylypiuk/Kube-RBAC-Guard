@@ -58,10 +58,10 @@ func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorde
 }
 
 // inputsWith are inputs of an hour's window without grants, collected with
-// object names recorded.
+// object names recorded, in which every event counted.
 func inputsWith(eventsSeen int64) Inputs {
 	return Inputs{Cluster: "kind", Workloads: []kube.Workload{}, At: t0,
-		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen,
+		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen, EventsCounted: eventsSeen,
 			NamedResources: []rbac.NamedResource{{Resource: "secrets"}}}}
 }
 

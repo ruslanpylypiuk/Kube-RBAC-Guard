@@ -47,6 +47,9 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	if window.EventsSeen == 0 {
 		return fmt.Errorf("report: no events recorded for cluster %q in %s", *cluster, *db)
 	}
+	if why := report.NothingCounted(window); why != "" {
+		return fmt.Errorf("report: cluster %q in %s: %s", *cluster, *db, why)
+	}
 	var exceptions []rbac.Exception
 	if !*ignoreExceptions {
 		all, err := st.Exceptions(ctx, *cluster)

@@ -199,8 +199,8 @@ func (s *Server) granted(t rbac.Target) (int, string) {
 	if err != nil {
 		return http.StatusServiceUnavailable, "cannot read the cluster's RBAC to check the exception: " + err.Error()
 	}
-	if cur.in.Window.EventsSeen == 0 {
-		return http.StatusServiceUnavailable, "the collector has recorded no events yet, so there is nothing to except"
+	if cur.in.Window.EventsCounted == 0 {
+		return http.StatusServiceUnavailable, "the collector has counted no request yet, so there is nothing to except"
 	}
 	for _, g := range rbac.ExpandGrants(cur.in.Snapshot) {
 		if g.Subject == t.Subject && (t.Scope.IsSubject() || g.Binding == t.Binding && g.Role == t.Role) {

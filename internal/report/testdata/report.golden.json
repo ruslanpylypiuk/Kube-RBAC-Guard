@@ -8,6 +8,8 @@
     "eventsSeen": 1200,
     "eventsCounted": 1100,
     "eventsDenied": 7,
+    "eventsDuplicate": 90,
+    "eventsUndecided": 3,
     "eventsMalformed": 0,
     "sources": [
       "file:/var/log/kubernetes/audit.log"

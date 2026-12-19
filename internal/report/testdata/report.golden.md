@@ -2,9 +2,11 @@
 
 Generated 2026-12-08T12:00:00Z.
 
-| Window | Events seen | Counted | Denied | Sources |
-|---|---|---|---|---|
-| 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z | 1200 | 1100 | 7 | file:/var/log/kubernetes/audit.log |
+| Window | Events seen | Counted | Denied | Ignored | Sources |
+|---|---|---|---|---|---|
+| 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z | 1200 | 1100 | 7 | 93 | file:/var/log/kubernetes/audit.log |
+
+Ignored events: 3 without an authorizer decision (annotation authorization.k8s.io/decision), 90 later stages of requests already counted.
 
 ## Confidence
 

@@ -107,6 +107,14 @@ type Window struct {
 	EventsSeen    int64     `json:"eventsSeen"`
 	EventsCounted int64     `json:"eventsCounted"`
 	EventsDenied  int64     `json:"eventsDenied"`
+	// The other events credited no one. EventsDuplicate are later stages of
+	// a request already counted, EventsReceived its RequestReceived stage,
+	// and EventsUndecided carry no authorizer decision or no stage. A window
+	// recorded before these were kept has them at 0, so they may add up to
+	// less than EventsSeen less EventsCounted and EventsDenied.
+	EventsDuplicate int64 `json:"eventsDuplicate,omitempty"`
+	EventsReceived  int64 `json:"eventsReceived,omitempty"`
+	EventsUndecided int64 `json:"eventsUndecided,omitempty"`
 	// EventsMalformed counts log lines that did not decode as an audit event.
 	EventsMalformed int64    `json:"eventsMalformed"`
 	Sources         []string `json:"sources,omitempty"`

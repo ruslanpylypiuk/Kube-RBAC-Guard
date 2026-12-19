@@ -91,7 +91,7 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("a valid line was salvaged as truncated: %q", line)
 		}
 		if ev.User.Username == "" || ev.Verb == "" || ev.ObjectRef == nil || ev.ObjectRef.Resource == "" ||
-			ev.Annotations[decisionAnnotation] != decisionAllow || ev.Annotations[TruncatedAnnotation] != "true" {
+			ev.Annotations[DecisionAnnotation] != decisionAllow || ev.Annotations[TruncatedAnnotation] != "true" {
 			t.Fatalf("salvaged event lacks the request or the marks: %+v", ev)
 		}
 		in := topLevelKeys(line)

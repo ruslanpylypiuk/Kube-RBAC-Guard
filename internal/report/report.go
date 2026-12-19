@@ -13,6 +13,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -20,8 +21,10 @@ type Report struct {
 	Cluster     string      `json:"cluster"`
 	GeneratedAt time.Time   `json:"generatedAt"`
 	Window      rbac.Window `json:"window"`
-	Confidence  []string    `json:"confidence"`
-	Summary     Summary     `json:"summary"`
+	// Warnings say the inputs may not support the findings. They come first.
+	Warnings   []string `json:"warnings,omitempty"`
+	Confidence []string `json:"confidence"`
+	Summary    Summary  `json:"summary"`
 	// Risks lists the dangerous permissions, to look at first.
 	Risks rbac.Risks `json:"risks"`
 	// RemovableBindings come first: they are the cheapest removals.
@@ -104,6 +107,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	}
 	if r.Risks.Catalogue == nil {
 		r.Risks.Catalogue = map[string]string{}
+	}
+	if w := Uncredited(res.Window); w != "" {
+		r.Warnings = append(r.Warnings, w)
 	}
 	if n := len(r.Exceptions); n > 0 {
 		r.Confidence = append(r.Confidence, fmt.Sprintf("%d exception(s) keep never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.", n))
@@ -207,6 +213,58 @@ func DataLoss(w rbac.Window) []string {
 		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))
 	}
 	return out
+}
+
+// decisionHint says where a missing authorizer decision comes from.
+const decisionHint = "The API server adds " + audit.DecisionAnnotation + " to every event it logs at level Metadata or above: " +
+	"check that the collector reads the API server's own audit log and that nothing on the way drops annotations."
+
+func ignored(w rbac.Window) int64 { return w.EventsSeen - w.EventsCounted - w.EventsDenied }
+
+// Ignored says how many events credited no one, and why, one phrase per
+// reason, so that with the counted and denied events they add up to the
+// events seen.
+func Ignored(w rbac.Window) []string {
+	var out []string
+	add := func(n int64, why string) {
+		if n > 0 {
+			out = append(out, fmt.Sprintf("%d %s", n, why))
+		}
+	}
+	add(w.EventsUndecided, "without an authorizer decision (annotation "+audit.DecisionAnnotation+")")
+	add(w.EventsReceived, "at stage RequestReceived, whose request counts at a later stage")
+	add(w.EventsDuplicate, "later stages of requests already counted")
+	add(ignored(w)-w.EventsUndecided-w.EventsReceived-w.EventsDuplicate, "not broken down by the version that recorded them")
+	return out
+}
+
+// NothingCounted explains why a window that saw events but credited no
+// request proves nothing: a report of it would call every permission
+// Unused. It is empty for any other window.
+func NothingCounted(w rbac.Window) string {
+	if w.EventsSeen == 0 || w.EventsCounted > 0 {
+		return ""
+	}
+	why := Ignored(w)
+	if w.EventsDenied > 0 {
+		why = append([]string{fmt.Sprintf("%d denied", w.EventsDenied)}, why...)
+	}
+	s := fmt.Sprintf("none of the %d events credited a request, so every permission would read Unused: %s.", w.EventsSeen, strings.Join(why, ", "))
+	if w.EventsUndecided > 0 {
+		s += " " + decisionHint
+	}
+	return s
+}
+
+// Uncredited warns when most requests in the window carry no authorizer
+// decision: the permissions they used may read Unused.
+func Uncredited(w rbac.Window) string {
+	requests := w.EventsCounted + w.EventsDenied + w.EventsUndecided
+	if w.EventsCounted == 0 || 2*w.EventsUndecided <= requests {
+		return ""
+	}
+	return fmt.Sprintf("Most requests in the log credited no one: %d of %d events carry no authorizer decision (annotation %s), so the permissions they used may read Unused. %s",
+		w.EventsUndecided, requests, audit.DecisionAnnotation, decisionHint)
 }
 
 func gapText(g rbac.Gap) string {
@@ -414,9 +472,15 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# KubeRBACGuard report: %s\n\n", r.Cluster)
 	fmt.Fprintf(&b, "Generated %s.\n\n", stamp(r.GeneratedAt))
-	b.WriteString("| Window | Events seen | Counted | Denied | Sources |\n|---|---|---|---|---|\n")
-	fmt.Fprintf(&b, "| %s to %s | %d | %d | %d | %s |\n\n", stamp(r.Window.Start), stamp(r.Window.End),
-		r.Window.EventsSeen, r.Window.EventsCounted, r.Window.EventsDenied, cell(strings.Join(r.Window.Sources, ", ")))
+	b.WriteString("| Window | Events seen | Counted | Denied | Ignored | Sources |\n|---|---|---|---|---|---|\n")
+	fmt.Fprintf(&b, "| %s to %s | %d | %d | %d | %d | %s |\n\n", stamp(r.Window.Start), stamp(r.Window.End),
+		r.Window.EventsSeen, r.Window.EventsCounted, r.Window.EventsDenied, ignored(r.Window), cell(strings.Join(r.Window.Sources, ", ")))
+	if why := Ignored(r.Window); len(why) > 0 {
+		fmt.Fprintf(&b, "Ignored events: %s.\n\n", strings.Join(why, ", "))
+	}
+	for _, w := range r.Warnings {
+		fmt.Fprintf(&b, "> **Warning:** %s\n\n", w)
+	}
 	b.WriteString("## Confidence\n\n")
 	for _, c := range r.Confidence {
 		fmt.Fprintf(&b, "- %s\n", c)

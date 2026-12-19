@@ -55,7 +55,7 @@ func Decode(line []byte, at time.Time) (*auditv1.Event, Decoded) {
 	if !ok {
 		return nil, Malformed
 	}
-	ev.Annotations = map[string]string{decisionAnnotation: decisionAllow, TruncatedAnnotation: "true"}
+	ev.Annotations = map[string]string{DecisionAnnotation: decisionAllow, TruncatedAnnotation: "true"}
 	if ev.RequestReceivedTimestamp.IsZero() && ev.StageTimestamp.IsZero() {
 		ev.StageTimestamp = metav1.NewMicroTime(at)
 	}

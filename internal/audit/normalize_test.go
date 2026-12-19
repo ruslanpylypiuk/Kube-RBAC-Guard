@@ -99,7 +99,7 @@ func TestStageCounting(t *testing.T) {
 			AuditID: types.UID("id-" + id), Stage: stage, Verb: "watch", RequestURI: "/api/v1/pods?watch=1",
 			User:        userInfo("system:serviceaccount:a:b", "system:serviceaccounts"),
 			ObjectRef:   &auditv1.ObjectReference{Resource: "pods"},
-			Annotations: map[string]string{decisionAnnotation: decisionAllow},
+			Annotations: map[string]string{DecisionAnnotation: decisionAllow},
 		}
 	}
 	tests := []struct {
@@ -146,7 +146,7 @@ func TestStageCounting(t *testing.T) {
 }
 
 func TestDeniedDropped(t *testing.T) {
-	denied := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.Annotations[decisionAnnotation] == decisionForbid })
+	denied := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.Annotations[DecisionAnnotation] == decisionForbid })
 	o, as := NewNormalizer("kind", nil, nil, 0).Normalize(denied[0])
 	if o != Denied || len(as) != 0 {
 		t.Fatalf("got %v with %v, want Denied with no accesses", o, keys(as))
@@ -157,14 +157,14 @@ func TestDeniedDropped(t *testing.T) {
 		User:           userInfo("alice", "system:authenticated"),
 		ObjectRef:      &auditv1.ObjectReference{Resource: "pods", Namespace: "a"},
 		ResponseStatus: statusCode(403),
-		Annotations:    map[string]string{decisionAnnotation: decisionAllow},
+		Annotations:    map[string]string{DecisionAnnotation: decisionAllow},
 	}
 	if o, as := NewNormalizer("kind", nil, nil, 0).Normalize(allowed403); o != Counted || len(as) != 1 {
 		t.Fatalf("403 after allow (admission rejected it): got %v %v, want Counted", o, keys(as))
 	}
 
 	noDecision := &auditv1.Event{AuditID: "y", Stage: auditv1.StageResponseComplete, Verb: "get", User: userInfo("bob"), RequestURI: "/api"}
-	if o, as := NewNormalizer("kind", nil, nil, 0).Normalize(noDecision); o != Ignored || len(as) != 0 {
+	if o, as := NewNormalizer("kind", nil, nil, 0).Normalize(noDecision); o != Undecided || len(as) != 0 {
 		t.Fatalf("event without decision: got %v %v", o, keys(as))
 	}
 }
@@ -215,7 +215,7 @@ func TestImpersonationSplit(t *testing.T) {
 		User:             userInfo("ops", "system:authenticated"),
 		ImpersonatedUser: impersonated("alice", "u-1", map[string][]string{"scopes": {"view"}}, "devs", "system:authenticated"),
 		ObjectRef:        &auditv1.ObjectReference{Resource: "secrets", Namespace: "a", Name: "s"},
-		Annotations:      map[string]string{decisionAnnotation: decisionForbid},
+		Annotations:      map[string]string{DecisionAnnotation: decisionForbid},
 	}
 	o, as = NewNormalizer("kind", keep, nil, 0).Normalize(legacy)
 	got = keys(as)
@@ -238,7 +238,7 @@ func TestConstrainedNodeImpersonation(t *testing.T) {
 		ImpersonatedUser:       impersonated("system:node:n1", "", nil),
 		AuthenticationMetadata: &auditv1.AuthenticationMetadata{ImpersonationConstraint: "impersonate:arbitrary-node"},
 		ObjectRef:              &auditv1.ObjectReference{Resource: "pods", Namespace: "a"},
-		Annotations:            map[string]string{decisionAnnotation: decisionAllow},
+		Annotations:            map[string]string{DecisionAnnotation: decisionAllow},
 	}
 	want := []string{
 		"User:system:node:n1 get /pods ns=a",
@@ -302,7 +302,7 @@ func TestCreateKeyHasTheNameTheAuthorizerSaw(t *testing.T) {
 				AuditID: "x", Stage: auditv1.StageResponseComplete, Verb: c.verb, User: userInfo("alice"),
 				ObjectRef:      &auditv1.ObjectReference{Resource: c.resource, Subresource: c.subresource, Namespace: "app", Name: "leader"},
 				ResponseStatus: statusCode(c.code),
-				Annotations:    map[string]string{decisionAnnotation: decisionAllow},
+				Annotations:    map[string]string{DecisionAnnotation: decisionAllow},
 			}
 			var want []string
 			for _, w := range c.want {
@@ -402,7 +402,7 @@ func TestPatchOrUpdateThatCreatesCountsAsCreate(t *testing.T) {
 		"patch of an existing one": {func(e *auditv1.Event) { e.ResponseStatus = statusCode(200) }, []string{"patch"}},
 		"patch of a missing one":   {func(e *auditv1.Event) { e.ResponseStatus = statusCode(404) }, []string{"patch"}},
 		"code lost with the line":  {func(e *auditv1.Event) { e.ResponseStatus = nil }, []string{"patch", "create"}},
-		"denied":                   {func(e *auditv1.Event) { e.Annotations[decisionAnnotation] = decisionForbid }, nil},
+		"denied":                   {func(e *auditv1.Event) { e.Annotations[DecisionAnnotation] = decisionForbid }, nil},
 		"plain create":             {func(e *auditv1.Event) { e.Verb = "create" }, []string{"create"}},
 	} {
 		t.Run(name, func(t *testing.T) {

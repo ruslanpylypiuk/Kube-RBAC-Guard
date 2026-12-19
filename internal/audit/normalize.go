@@ -20,7 +20,9 @@ import (
 )
 
 const (
-	decisionAnnotation = "authorization.k8s.io/decision"
+	// DecisionAnnotation carries the authorizer's decision on every event
+	// the API server logs. Without it an event credits no one.
+	DecisionAnnotation = "authorization.k8s.io/decision"
 	decisionAllow      = "allow"
 	decisionForbid     = "forbid"
 	authnGroup         = "authentication.k8s.io"
@@ -30,8 +32,12 @@ const (
 type Outcome uint8
 
 const (
-	// Ignored events carry no authorizer decision or a stage that is never counted.
+	// Ignored events are at the RequestReceived stage: the request is
+	// counted at a later stage.
 	Ignored Outcome = iota
+	// Undecided events carry no authorizer decision, or no stage at which a
+	// request is counted. They credit no one.
+	Undecided
 	// Duplicate is a later stage of a request already counted.
 	Duplicate
 	// Denied requests used no grant. Their impersonation checks still count.
@@ -117,7 +123,7 @@ func Accesses(cluster string, ev *auditv1.Event, keepName KeepNameFunc) []Access
 	request := requestKey(cluster, subject, ev, keepName)
 
 	var out []Access
-	if ev.Annotations[decisionAnnotation] == decisionAllow {
+	if ev.Annotations[DecisionAnnotation] == decisionAllow {
 		out = append(out, Access{Key: request, Groups: groups, Time: at})
 		for _, ic := range impliedChecks {
 			if request.NonResourceURL == "" && request.Verb == ic.Verb && request.APIGroup == ic.APIGroup &&
@@ -281,18 +287,20 @@ func (n *Normalizer) Normalize(ev *auditv1.Event) (Outcome, []Access) {
 		if n.pending.remove(id) {
 			return Duplicate, nil
 		}
-	default:
+	case ev.Stage == auditv1.StageRequestReceived:
 		return Ignored, nil
+	default:
+		return Undecided, nil
 	}
 
 	accesses := Accesses(n.cluster, ev, n.keepName)
-	switch ev.Annotations[decisionAnnotation] {
+	switch ev.Annotations[DecisionAnnotation] {
 	case decisionAllow:
 		return Counted, accesses
 	case decisionForbid:
 		return Denied, accesses
 	}
-	return Ignored, accesses
+	return Undecided, accesses
 }
 
 // Pending returns the in-flight RequestIDs, oldest first, for the cursor.
