@@ -264,9 +264,10 @@ func Ignored(w rbac.Window) []string {
 		}
 	}
 	add(w.EventsUndecided, "without an authorizer decision (annotation "+audit.DecisionAnnotation+")")
+	add(w.EventsUnauthenticated, "that failed authentication (code 401), so no authorizer saw them")
 	add(w.EventsReceived, "at stage RequestReceived, whose request counts at a later stage")
 	add(w.EventsDuplicate, "later stages of requests already counted")
-	add(ignored(w)-w.EventsUndecided-w.EventsReceived-w.EventsDuplicate, "not broken down by the version that recorded them")
+	add(ignored(w)-w.EventsUndecided-w.EventsUnauthenticated-w.EventsReceived-w.EventsDuplicate, "not broken down by the version that recorded them")
 	return out
 }
 

@@ -106,10 +106,12 @@ func assertWindow(t *testing.T, s scrape, w rbac.Window) {
 	counted := s.value(t, "kuberbacguard_events_total", "result", "counted")
 	denied := s.value(t, "kuberbacguard_events_total", "result", "denied")
 	skipped := s.value(t, "kuberbacguard_events_total", "result", "skipped")
+	unauthenticated := s.value(t, "kuberbacguard_events_total", "result", "unauthenticated")
 	malformed := s.value(t, "kuberbacguard_events_total", "result", "malformed")
 	if counted != float64(w.EventsCounted) || denied != float64(w.EventsDenied) || malformed != float64(w.EventsMalformed) ||
-		counted+denied+skipped != float64(w.EventsSeen) {
-		t.Errorf("events counted %v denied %v skipped %v malformed %v, window %+v", counted, denied, skipped, malformed, w)
+		unauthenticated != float64(w.EventsUnauthenticated) || counted+denied+skipped+unauthenticated != float64(w.EventsSeen) {
+		t.Errorf("events counted %v denied %v skipped %v unauthenticated %v malformed %v, window %+v",
+			counted, denied, skipped, unauthenticated, malformed, w)
 	}
 	ok, failed := s.value(t, "kuberbacguard_flush_total", "result", "ok"), s.value(t, "kuberbacguard_flush_total", "result", "error")
 	if ok < 1 || failed != 0 || s.value(t, "kuberbacguard_flush_duration_seconds") != ok+failed {

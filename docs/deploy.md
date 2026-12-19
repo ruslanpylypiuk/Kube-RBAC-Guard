@@ -442,7 +442,7 @@ Every mode serves `/metrics` and `/healthz` on port 9090 (Service `<release>-kub
 
 | Metric | Meaning |
 |---|---|
-| `kuberbacguard_events_total{result}` | events read: `counted`, `denied`, `skipped` (a later stage of a request already read, or no request), `malformed`; and `redelivered`: webhook events the API server sent again, dropped unread |
+| `kuberbacguard_events_total{result}` | events read: `counted`, `denied`, `skipped` (a later stage of a request already read, or no request), `unauthenticated` (failed authentication, so no authorizer saw it), `malformed`; and `redelivered`: webhook events the API server sent again, dropped unread |
 | `kuberbacguard_flush_total{result}` | store commits, `ok` or `error` |
 | `kuberbacguard_flush_duration_seconds` | commit latency |
 | `kuberbacguard_last_flush_timestamp_seconds` | time of the last successful commit; alert when it stops moving |

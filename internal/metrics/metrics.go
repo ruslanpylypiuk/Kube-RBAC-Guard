@@ -17,10 +17,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Event results, matching the window counters: counted, denied and skipped
-// add up to eventsSeen, malformed to eventsMalformed. redelivered events are
+// Event results, matching the window counters: counted, denied, skipped and
+// unauthenticated add up to eventsSeen, malformed to eventsMalformed. redelivered events are
 // dropped before they are read, so no window counter has them.
-var eventResults = []string{"counted", "denied", "skipped", "malformed", "redelivered"}
+var eventResults = []string{"counted", "denied", "skipped", "unauthenticated", "malformed", "redelivered"}
 
 type Metrics struct {
 	reg                *prometheus.Registry
@@ -43,8 +43,9 @@ func New() *Metrics {
 		reg: prometheus.NewRegistry(),
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kuberbacguard_events_total",
-			Help: "Audit events by result: counted, denied, skipped (a later stage of a request already read, or no request) or " +
-				"malformed, and redelivered (webhook events delivered before, dropped unread).",
+			Help: "Audit events by result: counted, denied, skipped (a later stage of a request already read, or no request), " +
+				"unauthenticated (failed authentication, so no authorizer saw it) or malformed, and redelivered (webhook events " +
+				"delivered before, dropped unread).",
 		}, []string{"result"}),
 		flushes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kuberbacguard_flush_total",
