@@ -8,12 +8,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 
@@ -148,6 +150,8 @@ func TestCloudWatchErrors(t *testing.T) {
 		retryable bool
 	}{
 		{400, "ThrottlingException", true},
+		{400, "LimitExceededException", true},
+		{400, "RequestThrottledException", true},
 		{500, "ServiceUnavailableException", true},
 		{503, "InternalFailure", true},
 		{400, "AccessDeniedException", false},
@@ -194,6 +198,43 @@ func TestCloudOverCloudWatch(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("emitted %v", got)
+	}
+}
+
+// A connection that stalls fails the search, which Cloud retries, instead of
+// holding the collector while /healthz answers 200.
+func TestNewEKSTimesOutAStalledSearch(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	none := filepath.Join(t.TempDir(), "none")
+	for k, v := range map[string]string{"AWS_CONFIG_FILE": none, "AWS_SHARED_CREDENTIALS_FILE": none, "AWS_PROFILE": "",
+		"AWS_ACCESS_KEY_ID": "AKIDEXAMPLE", "AWS_SECRET_ACCESS_KEY": "not-a-secret", "AWS_SESSION_TOKEN": "",
+		"AWS_REGION": "us-west-2", "AWS_ENDPOINT_URL": srv.URL} {
+		t.Setenv(k, v)
+	}
+	cw, err := NewEKS(context.Background(), "", "demo", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc, ok := cw.Client.Options().HTTPClient.(*awshttp.BuildableClient)
+	if !ok {
+		t.Fatalf("the AWS client's HTTP client is a %T", cw.Client.Options().HTTPClient)
+	}
+	if hc.GetTimeout() <= 0 || hc.GetTimeout() > 2*time.Minute {
+		t.Fatalf("the AWS client's request timeout is %v, want at most 2m: a stalled connection hangs the collector", hc.GetTimeout())
+	}
+	// The same client with a shorter timeout, so the test does not wait for it.
+	cw.Client = cloudwatchlogs.New(cw.Client.Options(), func(o *cloudwatchlogs.Options) { o.HTTPClient = hc.WithTimeout(100 * time.Millisecond) })
+	_, err = cw.Search(context.Background(), 0, 1, "")
+	var retry *RetryableError
+	if !errors.As(err, &retry) {
+		t.Fatalf("a stalled search returned %v, want a retryable error", err)
 	}
 }
 

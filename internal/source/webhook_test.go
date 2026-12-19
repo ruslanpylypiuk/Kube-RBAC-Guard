@@ -145,6 +145,10 @@ func TestWebhookRejectsBadRequests(t *testing.T) {
 		{"not JSON", []byte(`{"kind":"EventList",`), http.StatusBadRequest},
 		{"wrong kind", []byte(`{"kind":"Event","apiVersion":"audit.k8s.io/v1"}`), http.StatusBadRequest},
 		{"wrong version", []byte(`{"kind":"EventList","apiVersion":"audit.k8s.io/v1beta1","items":[]}`), http.StatusBadRequest},
+		// The API server always sends "items", null for none; events under
+		// another key would be acknowledged and lost.
+		{"items under another key", []byte(`{"kind":"EventList","apiVersion":"audit.k8s.io/v1","Items":[` + item("a", "ResponseComplete") + `]}`), http.StatusBadRequest},
+		{"no items", []byte(`{"kind":"EventList","apiVersion":"audit.k8s.io/v1"}`), http.StatusBadRequest},
 	} {
 		if got := post(t, http.DefaultClient, url, tc.body); got != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
@@ -166,7 +170,7 @@ func TestWebhookRejectsBadRequests(t *testing.T) {
 	if len(rec.events) != 0 || rec.commits != 0 {
 		t.Fatalf("rejected requests emitted %d events, %d commits", len(rec.events), rec.commits)
 	}
-	if fmt.Sprint(rec.batches) != "[false false false false]" || fmt.Sprint(rec.codes) != "[413 400 400 400 405]" {
+	if fmt.Sprint(rec.batches) != "[false false false false false false]" || fmt.Sprint(rec.codes) != "[413 400 400 400 400 400 405]" {
 		t.Fatalf("batches %v, codes %v", rec.batches, rec.codes)
 	}
 }
@@ -206,6 +210,50 @@ func TestWebhookServesTLS(t *testing.T) {
 	}
 	if code := post(t, http.DefaultClient, strings.Replace(url, "https", "http", 1), eventList()); code != http.StatusBadRequest || len(rec.batches) != 1 {
 		t.Fatalf("plain HTTP on the TLS port = %d, batches %v", code, rec.batches)
+	}
+}
+
+// A renewed certificate is served without a restart. The files are laid out
+// as the kubelet mounts a Secret: it renews them by pointing ..data at a new
+// directory.
+func TestWebhookServesARenewedCertificate(t *testing.T) {
+	dir := t.TempDir()
+	renew := func(name string) *x509.CertPool {
+		t.Helper()
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pool := x509.NewCertPool()
+		pool.AppendCertsFromPEM(writeSelfSigned(t, filepath.Join(dir, name)))
+		tmp := filepath.Join(dir, "..data_tmp")
+		if err := os.Symlink(name, tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, "..data")); err != nil {
+			t.Fatal(err)
+		}
+		return pool
+	}
+	first := renew("..2026_12_19_10_00_00.1")
+	for _, f := range []string{"tls.crt", "tls.key"} {
+		if err := os.Symlink(filepath.Join("..data", f), filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	url := serve(t, &Webhook{CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key")}, &hookRecorder{}, "https")
+	addr := strings.TrimSuffix(strings.TrimPrefix(url, "https://"), "/")
+	handshake := func(roots *x509.CertPool) error {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	}
+	if err := handshake(first); err != nil {
+		t.Fatalf("first certificate: %v", err)
+	}
+	if err := handshake(renew("..2026_12_19_11_00_00.2")); err != nil {
+		t.Fatalf("after renewal: %v; the API server's deliveries fail once the old certificate expires", err)
 	}
 }
 

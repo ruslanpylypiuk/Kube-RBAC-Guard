@@ -478,6 +478,94 @@ func TestCloudRecordsAnOngoingSilence(t *testing.T) {
 	}
 }
 
+// With --since shorter than --late both passes start at --since: nothing
+// older is read, and the history before it is no silence of the log.
+func TestCloudSinceShorterThanLate(t *testing.T) {
+	now := cloudT0.Add(2 * time.Hour)
+	recs := append(heartbeat(now.Add(-time.Hour), now.Add(time.Hour), 30*time.Second, nil),
+		rec("before-since", now.Add(-58*time.Minute), 10*time.Minute, "get"),
+		rec("after-since", now.Add(-8*time.Minute), 10*time.Minute, "get"))
+	f := &fakeLog{records: recs, size: 500}
+	r := &cloudRun{}
+	cursor := rbac.Cursor{}
+	for at := now; !at.After(now.Add(55 * time.Minute)); at = at.Add(5 * time.Minute) {
+		f.set(at)
+		c := newCloud(f, r, lateness)
+		c.Since = 10 * time.Minute
+		if err := c.Run(context.Background(), cursor, r.emit(f)); err != nil {
+			t.Fatal(err)
+		}
+		cursor = r.commits[len(r.commits)-1].cursor
+	}
+	if got := counts(r.ids); got["before-since"] != 0 || got["after-since"] != 1 {
+		t.Errorf("before-since emitted %d times, after-since %d, want 0 and 1", got["before-since"], got["after-since"])
+	}
+	for _, g := range joined(r.gaps) {
+		if g.Class == "" {
+			t.Errorf("whole-log gap %s to %s on a live log", g.From, g.To)
+		}
+	}
+}
+
+// A catch-up after a stop emits every record once, and the cursor saved
+// with each event does not grow with the length of the stop.
+func TestCloudCatchUpAfterAStop(t *testing.T) {
+	catchUp := func(stop time.Duration) (peak int) {
+		t0 := cloudT0.Add(2 * time.Hour)
+		f := &fakeLog{now: t0, records: []Record{rec("init", t0.Add(-10*time.Minute), time.Second, "get")}, size: 500}
+		r := &cloudRun{}
+		if err := newCloud(f, r, lateness).Run(context.Background(), rbac.Cursor{}, r.emit(f)); err != nil {
+			t.Fatal(err)
+		}
+		cursor := r.commits[len(r.commits)-1].cursor
+		want := map[string]int{}
+		for m := range int(stop / time.Minute) {
+			at := t0.Add(time.Duration(m) * time.Minute)
+			late := time.Second
+			if m%10 == 0 {
+				late = 20 * time.Minute
+			}
+			for i, verb := range []string{"get", "list", "watch"} {
+				id := fmt.Sprintf("%s%d", verb, m)
+				f.records = append(f.records, rec(id, at.Add(time.Duration(i)*time.Second), late, verb))
+				if at.Before(t0.Add(stop - time.Hour)) {
+					want[id] = 1
+				}
+			}
+		}
+		f.set(t0.Add(stop))
+		after := &cloudRun{}
+		c := newCloud(f, after, lateness)
+		if err := c.Run(context.Background(), cursor, func(ev *auditv1.Event, cur rbac.Cursor) error {
+			peak = max(peak, len(cur.Position))
+			return after.emit(f)(ev, cur)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := counts(after.ids)
+		for id, n := range want {
+			if got[id] != n {
+				t.Errorf("after a %s stop %s was emitted %d times", stop, id, got[id])
+			}
+		}
+		for id, n := range got {
+			if n != 1 {
+				t.Errorf("after a %s stop %s was emitted %d times", stop, id, n)
+			}
+		}
+		for _, g := range joined(after.gaps) {
+			if g.Class == "" {
+				t.Errorf("after a %s stop: whole-log gap %s to %s on a live log", stop, g.From, g.To)
+			}
+		}
+		return peak
+	}
+	short, long := catchUp(6*time.Hour), catchUp(24*time.Hour)
+	if long > short*5/4 {
+		t.Fatalf("the largest cursor is %d bytes after a 24h stop and %d after a 6h one: it grows with the stop", long, short)
+	}
+}
+
 func TestCloudCursorIsVersioned(t *testing.T) {
 	f := &fakeLog{now: cloudT0}
 	r := &cloudRun{}
