@@ -516,3 +516,32 @@ func TestExceptionRightAfterTheFirstEvents(t *testing.T) {
 		t.Errorf("after: %v", got.excess)
 	}
 }
+
+// Undo of a removal sends the removed exception back with its end date, so
+// it lapses when it would have; an end date is held to the longest duration.
+func TestExceptionRestoredWithItsEnd(t *testing.T) {
+	db := collected(t)
+	s, c, _ := exceptionServer(t, auth.None{}, db)
+	h := s.Handler()
+	end := c.now().Add(20 * 24 * time.Hour).UTC()
+	withEnd := func(until time.Time) string {
+		return strings.Replace(allExcess, `"duration":"30d"`, `"until":"`+until.Format(time.RFC3339)+`"`, 1)
+	}
+	for name, c := range map[string]struct{ body, want string }{
+		"past":             {withEnd(c.now().Add(-time.Minute)), "the end date must come within 30 days"},
+		"past the longest": {withEnd(c.now().Add(31 * 24 * time.Hour)), "the end date must come within 30 days"},
+		"and a duration":   {strings.Replace(withEnd(end), `"until"`, `"duration":"7d","until"`, 1), "a duration or an end date, not both"},
+		"neither":          {strings.Replace(allExcess, `,"duration":"30d"`, ``, 1), "duration must be one of 7d, 30d, never"},
+	} {
+		w := send(h, "POST", "/api/v1/exceptions", c.body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s: %d %s, want 400 with %q", name, w.Code, w.Body, c.want)
+		}
+	}
+	if w := send(h, "POST", "/api/v1/exceptions", withEnd(end)); w.Code != http.StatusCreated {
+		t.Fatalf("restore: %d %s", w.Code, w.Body)
+	}
+	if got := listed(t, h); len(got) != 1 || !got[0].Until.Equal(end) {
+		t.Errorf("listed %+v, want one until %s", got, end)
+	}
+}
