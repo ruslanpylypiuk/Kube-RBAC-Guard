@@ -26,7 +26,8 @@ function regionsOf(nodes) {
     if (r.identities.length && r.ns !== CLUSTER) bits.push(`${plural(r.identities.length, 'account')} without pods`);
     r.sub = bits.join(' · ');
     r.stats = { unused: 0, total: 0 };
-    for (const n of [...r.workloads, ...r.identities]) { r.stats.unused += n.stats.unused; r.stats.total += n.stats.total; }
+    r.atRisk = 0;
+    for (const n of [...r.workloads, ...r.identities]) { r.stats.unused += n.stats.unused; r.stats.total += n.stats.total; r.atRisk += n.atRisk ? 1 : 0; }
   }
   return regions.sort((a, b) => (a.ns === CLUSTER) - (b.ns === CLUSTER) || b.workloads.length - a.workloads.length || a.ns.localeCompare(b.ns));
 }

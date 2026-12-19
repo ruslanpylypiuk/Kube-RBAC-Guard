@@ -212,6 +212,7 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 #riskList section { margin-top: 12px; padding-block: 11px 4px; border-top: 1px solid var(--line); }
 #riskList h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 16px 4px; font-size: 12px; font-weight: 600; }
 #riskList h3 span { color: var(--muted); font-weight: 400; }
+#riskList h3 .n { font-weight: 650; font-variant-numeric: tabular-nums; }
 #riskList h4 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 16px 3px; font-size: 13px; font-weight: 600; }
 #riskList h4 b { flex: 0 1 auto; }
 #riskList h4 span { flex: 1 1 0; min-width: 72px; overflow: hidden; color: var(--faint); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
@@ -354,6 +355,8 @@ body.pinned .bar, body.pinned #foot, body.pinned #notices { right: min(var(--pan
 .node:hover .core, .node.is-focus .core { fill: var(--raised); }
 .node.is-focus .arc { filter: var(--glow); }
 .node.is-focus text { font-weight: 650; }
+.risk circle { fill: var(--bg); }
+.node:hover .risk circle, .node.is-focus .risk circle { fill: var(--raised); }
 
 .bubble { cursor: pointer; outline: none; transition: opacity .2s; }
 .bubble .disc { fill: var(--region); stroke: var(--region-line); transition: fill .2s; }
@@ -492,6 +495,18 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 .counts span { display: inline-flex; align-items: center; gap: 6px; }
 .counts b { color: var(--ink); font-weight: 650; }
 
+#panel h3.danger-head { display: flex; align-items: center; gap: 7px; color: var(--unused-ink); }
+.dangers { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dangers li { padding: 10px 12px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); box-shadow: inset 3px 0 0 var(--unused); font-size: 12.5px; }
+.dangers p { margin: 3px 0 0; color: var(--muted); text-wrap: pretty; overflow-wrap: anywhere; }
+.dangers p.what { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; }
+.dangers code { color: var(--ink); font: 500 12.5px/1.5 var(--mono); overflow-wrap: anywhere; }
+.dangers .uses { color: var(--ink); }
+.dangers .do { color: var(--ink); }
+.dangers .do b { font-weight: 650; }
+.dangers .from { color: var(--faint); font-size: 12px; }
+.rule .uses { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.rule .uses b { color: var(--ink); font-weight: 600; }
 #panel h3 { margin: 30px 0 12px; font-size: 11.5px; font-weight: 600; color: var(--faint); letter-spacing: .06em; text-transform: uppercase; }
 .path { list-style: none; margin: 0; padding: 0; }
 .path li { position: relative; display: flex; gap: 12px; padding-bottom: 14px; }

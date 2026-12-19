@@ -3,7 +3,7 @@ import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } fr
 import { loadView, changeException } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
-  subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText,
+  subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
@@ -86,7 +86,11 @@ function render() {
   $('#cluster').textContent = report.cluster || '';
   if (isEmpty(view)) {
     M = null;
-    showStatus('waiting', 'Waiting for the collector',
+    const others = (view && view.otherClusters) || [];
+    if (others.length) showStatus('waiting', `No events for cluster ${report.cluster}`,
+      `This database holds events for ${others.length === 1 ? 'cluster' : 'clusters'} ${others.join(', ')}, not for ${report.cluster}. `
+      + `Serve it with --cluster ${others[0]}, or wait for the collector of ${report.cluster}; this page checks again every few seconds.`);
+    else showStatus('waiting', 'Waiting for the collector',
       'No audit events have been stored yet. The map appears once the collector has processed its first requests; this page checks again every few seconds.');
     return;
   }
@@ -171,7 +175,8 @@ idleSel.addEventListener('blur', () => idleHints(false));
    Until the collector has seen a week, says that rarer use looks like no use: dismissed once per collection. */
 const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).start}`;
 function drawNotice() {
-  $('#lossText').innerHTML = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>Some activity is missing from the audit log.</b> '}${esc(line)}</p>`).join('');
+  // not every line is missing activity: object names not recorded is missing detail
+  $('#lossText').innerHTML = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>The audit data is incomplete.</b> '}${esc(line)}</p>`).join('');
   $('#loss').hidden = !M.dataLoss.length;
   const short = shortWindow();
   $('#noticeText').innerHTML = short && `<b>Observed for ${esc(short)}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
@@ -198,11 +203,12 @@ function drawLegend(focused) {
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
       + `<span><i class="chip unused">get</i>${M.unusedLabel}, removal candidate</span>`
       + (focused.stats.danger ? `<span><i class="chip unused danger">${markHtml('danger')}get</i>dangerous, look here first</span>` : '')
-      + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: never used, kept on purpose</span>` : '')
+      + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: unused, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}, roles Kubernetes manages aside</span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
+      + (L && L.visible.some(n => n.atRisk) ? `<span>${markHtml('danger')}dangerous access</span>` : '')
       + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(observedWindow(w))} of audit log${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
 }
 
@@ -814,19 +820,19 @@ const riskBtn = $('#riskBtn'), riskList = $('#riskList'), risks = popover(riskBt
 function drawDangers() {
   const d = dangerLists(M, st.hideSystem), { catalogue, managed } = M.report.risks, short = shortWindow();
   $('#riskN').textContent = d.n;
-  riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} to remove or narrow`);
+  riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} to remove, narrow or review`);
   const row = (r, { text, note }) => {
     const from = `${r.role.kind} ${r.role.name}, rule ${r.ruleIndex}, via ${r.binding.kind} ${r.binding.name}.`;
     return `<li><button type="button" data-id="${esc(r.node.id)}" title="${esc([...r.ids.slice(1).map(id => catalogue[id]), note, from].filter(Boolean).join(' '))}">`
       + `<code title="${esc(permissionsText(r.permissions, Infinity))}">${esc(permissionsText(r.permissions))}</code><em class="level ${esc(r.level)}">${esc(r.level)}</em>`
-      + `<small>${esc(catalogue[r.ids[0]])}</small><small class="do">${esc(text)}</small></button></li>`;
+      + `<small>${esc(dangerText(r.ids[0], catalogue, r.names))}</small><small class="do">${esc(text)}</small></button></li>`;
   };
   const identity = rows => {
     const { subject: s, node, everyone } = rows[0];
     const about = s.kind + (s.name === node.name ? '' : ` ${s.name}`) + (s.namespace ? ` in ${s.namespace}` : '') + (everyone ? ', everyone' : '');
     return `<h4>${iconHtml(node.kind)}<b>${esc(node.name)}</b><span title="${esc(about)}">${esc(about)}</span></h4>`;
   };
-  const part = (title, intro, rows, action) => rows.length ? `<section><h3>${title}<span>${esc(intro)}</span></h3>`
+  const part = (title, intro, rows, action) => rows.length ? `<section><h3>${title} <b class="n">${rows.length}</b><span>${esc(intro)}</span></h3>`
     + byIdentity(rows).map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') + '</section>' : '';
   const left = managed ? `${managed} managed by Kubernetes` : '';
   $('#riskParts').innerHTML = (short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
@@ -858,7 +864,7 @@ function drawCandidates() {
   $('#candsN').textContent = ranked.length;
   candsBtn.disabled = !all.length;
   candsBtn.setAttribute('aria-label', label);
-  candsBtn.title = ranked.length ? `${label}: identities with permissions never used${M.within}` : `No removal candidates${M.within}`;
+  candsBtn.title = ranked.length ? `${label}: identities with permissions ${M.unusedLabel}` : `No removal candidates${M.within}`;
   candList.querySelector('ol').innerHTML = ranked.map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
     + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('')
     + (hidden ? `<li class="unhide"><button type="button" data-unhide>${hidden} more in system identities</button></li>` : '');
@@ -885,14 +891,14 @@ function drawExceptions() {
   excList.querySelector('ol').innerHTML = list.length ? list.map(e => {
     const n = nodeOfSubject(e.subject), s = e.subject, identity = `${s.kind} ${s.namespace ? s.namespace + '/' : ''}${s.name}`;
     const what = e.scope.kind === 'subject' ? 'All findings, in every binding'
-      : (e.scope.kind === 'binding' ? 'Everything never used in' : e.scope.kind === 'rule' ? `Rule ${e.scope.ruleIndex} of` : scopeText(e.scope).replace(/, rule (\d+)$/, ', rule $1 of'))
+      : (e.scope.kind === 'binding' ? 'Everything unused in' : e.scope.kind === 'rule' ? `Rule ${e.scope.ruleIndex} of` : scopeText(e.scope).replace(/, rule (\d+)$/, ', rule $1 of'))
         + ` ${e.role.kind} ${e.role.name}`;
     const when = [e.reason && `“${e.reason}”`, `by ${e.createdBy || 'unknown'}`, `created ${dateText(e.createdAt)}`, e.until ? `expires ${dateText(e.until)}` : 'never expires'];
     return `<li><button type="button" class="go"${n ? ` data-id="${esc(n.id)}"` : ' disabled'} title="${esc(grantText(e))}">${iconHtml(n ? n.kind : s.kind)}<span>`
       + `<b>${esc(n ? n.name : s.name)} <i>${esc(identity)}</i></b><small>${esc(what)}</small><small class="when">${esc(when.filter(Boolean).join(' · '))}</small></span></button>`
       + (M.readOnly ? '' : `<button class="mini" type="button" data-drop="${esc(e.id)}" aria-label="${esc(`Remove the exception for ${s.name}: ${what}`)}">Remove</button>`)
       + `<p class="error" role="alert" hidden></p></li>`;
-  }).join('') : `<li class="none">No exceptions in force. Except a never-used permission from the panel of a pinned identity.</li>`;
+  }).join('') : `<li class="none">No exceptions in force. Except an unused permission from the panel of a pinned identity.</li>`;
 }
 excList.addEventListener('click', async e => {
   const go = e.target.closest('button[data-id]'), drop = e.target.closest('button[data-drop]');

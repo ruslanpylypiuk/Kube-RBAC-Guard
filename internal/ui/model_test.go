@@ -418,8 +418,8 @@ items:
 }
 
 // The Dangerous list follows "Hide system identities", counts the rows that
-// hides, and keeps what everyone holds. Its number leaves out the rows to
-// review, which have nothing to do.
+// hides, and keeps what everyone holds. Its number counts every row it
+// lists to remove, narrow or review, so the badge matches the list.
 func TestModelDangerLists(t *testing.T) {
 	var got map[string]struct {
 		N, Hidden              int
@@ -444,8 +444,8 @@ out({ on: lists(true), off: lists(false) });`, &got)
 		n, hidden int
 		remove    []string
 	}{
-		"on":  {4, 1, []string{everyone, ciRead, ciCreate}},
-		"off": {5, 0, []string{everyone, helm, ciRead, ciCreate}},
+		"on":  {5, 1, []string{everyone, ciRead, ciCreate}},
+		"off": {6, 0, []string{everyone, helm, ciRead, ciCreate}},
 	} {
 		g := got[name]
 		if g.N != want.n || g.Hidden != want.hidden {
@@ -490,7 +490,7 @@ out({
 	if want := "High: Reads every credential stored in a Secret in reach."; got.Tip != want {
 		t.Errorf("tooltip %q, want %q", got.Tip, want)
 	}
-	if want := "get a.x.io; get b.x.io; get c.x.io; +2 more"; got.Text != want {
+	if want := "get a.x.io, b.x.io, c.x.io; +2 more"; got.Text != want {
 		t.Errorf("permissions %q, want %q", got.Text, want)
 	}
 }
