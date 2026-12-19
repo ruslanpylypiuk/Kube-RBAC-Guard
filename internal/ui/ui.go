@@ -197,7 +197,7 @@ func (in Inputs) View(idle time.Duration) View {
 		return v
 	}
 	usage, older, window := recent(in.Usage, in.Window, idle)
-	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At)})
+	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle})
 	v.Report = report.Build(res, in.At)
 	v.DataLoss = report.DataLoss(window)
 	v.Used = ruleUses(res)

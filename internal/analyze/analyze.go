@@ -30,6 +30,9 @@ type Options struct {
 	// so Analyze needs no clock. A permission one covers reads Excepted
 	// where it would read Unused.
 	Exceptions []rbac.Exception
+	// Idle is how long a permission must go unused to read Unused. A
+	// window shorter than it cannot show that, so nothing reads Unused.
+	Idle time.Duration
 }
 
 type Result struct {
@@ -323,7 +326,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 
 	srcPlatforms := platforms(w)
 	silent := silences(w, srcPlatforms)
-	unread := unreadReason(w)
+	unread := slices.Concat(unreadReason(w), shortReason(w, opts.Idle))
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {

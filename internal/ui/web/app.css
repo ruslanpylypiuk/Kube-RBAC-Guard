@@ -556,11 +556,12 @@ body.pinned #panel { transform: none; visibility: visible; transition-delay: 0s;
 table.grid { border-collapse: separate; border-spacing: 2px; margin: -2px; font: 12.5px var(--ui); font-variant-numeric: tabular-nums; }
 table.grid th { font-weight: 400; color: var(--muted); padding: 0 4px 2px; text-align: center; white-space: nowrap; }
 table.grid thead th { color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-table.grid thead th.corner { text-align: left; padding-left: 0; }
+table.grid thead th.corner { text-align: left; padding-left: 0; width: 150px; min-width: 150px; }
 /* break-word, not anywhere: anywhere lets the table squeeze the column to one letter and split "configmaps" */
-table.grid th[scope="row"] { text-align: left; color: var(--ink); padding: 0 10px 0 0; max-width: 190px; overflow-wrap: break-word; white-space: normal; }
+/* one fixed resource column and verb width, so the grids of a role's rules line up */
+table.grid th[scope="row"] { text-align: left; color: var(--ink); padding: 0 10px 0 0; width: 150px; min-width: 150px; max-width: 150px; overflow-wrap: break-word; white-space: normal; }
 table.grid th[scope="row"] small { color: var(--faint); font-size: 10.5px; }
-table.grid td { min-width: 46px; height: 26px; text-align: center; border-radius: 4px; padding: 0 6px; }
+table.grid td { width: 52px; min-width: 52px; box-sizing: border-box; height: 26px; text-align: center; border-radius: 4px; padding: 0 6px; }
 td.used { background: var(--used-fill); color: var(--ink); font-weight: 500; }
 td.unused { background: var(--unused-fill); color: var(--unused-ink); }
 td.managed { background: var(--managed-fill); color: var(--managed-ink); }

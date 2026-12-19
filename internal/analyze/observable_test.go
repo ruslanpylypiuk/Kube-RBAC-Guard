@@ -151,3 +151,31 @@ func TestMostlyUnreadLogIsUnobservable(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowShorterThanIdleIsUnobservable(t *testing.T) {
+	s := rbac.Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{clusterRole("pod-reader", podsRead)},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("b", "pod-reader", saSubject("app", "x"))},
+	}
+	for _, tc := range []struct {
+		name   string
+		idle   time.Duration
+		want   rbac.Verdict
+		reason string
+	}{
+		{"7d threshold over a 24h log", 7 * 24 * time.Hour, rbac.Unobservable, "the audit log covers 24h, less than the 7d idle threshold"},
+		{"threshold equal to the log", 24 * time.Hour, rbac.Unused, ""},
+		{"no threshold", 0, rbac.Unused, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Analyze(s, nil, window(), Options{Idle: tc.idle})
+			f := findings(res, "b")[0]
+			if f.Verdict != tc.want || !strings.Contains(f.Reason, tc.reason) {
+				t.Errorf("verdict %s (%q), want %s (%q)", f.Verdict, f.Reason, tc.want, tc.reason)
+			}
+			if removed := len(res.Removals) > 0; removed != (tc.want == rbac.Unused) {
+				t.Errorf("removals %+v with verdict %s", res.Removals, f.Verdict)
+			}
+		})
+	}
+}

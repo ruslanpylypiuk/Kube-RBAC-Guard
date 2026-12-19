@@ -187,8 +187,11 @@ function drawNotice() {
   $('#lossText').innerHTML = warnings.concat(loss).join('');
   $('#loss').hidden = !warnings.length && !loss.length;
   const short = shortWindow();
-  $('#noticeText').innerHTML = short && `<b>Observed for ${esc(short)}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
-    + 'Collect for at least 7 days before removing anything.';
+  // a threshold longer than the log: the server calls nothing unused, so say why and how to see the short window
+  $('#noticeText').innerHTML = !short ? '' : M.preset && !M.idle
+    ? `<b>Observed for ${esc(short)}, less than the ${esc(M.preset.label)} threshold.</b> Nothing can be called unused yet. Pick Whole window to see what went unused in the ${esc(short)}.`
+    : `<b>Observed for ${esc(short)}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
+      + 'Collect for at least 7 days before removing anything.';
   $('#notice').hidden = !short || stored(NOTICE_KEY) === noticeKey();
 }
 /* The length of a window too short to act on, else ''. */
