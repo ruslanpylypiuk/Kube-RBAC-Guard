@@ -3,12 +3,14 @@ package audit
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
@@ -419,5 +421,48 @@ func TestPatchOrUpdateThatCreatesCountsAsCreate(t *testing.T) {
 				t.Errorf("got %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// The API server logs a request that failed authentication once, at
+// ResponseStarted with code 401 and no user, before any authorizer runs.
+func TestFailedAuthenticationIsUnauthenticated(t *testing.T) {
+	failed := func(id string) *auditv1.Event {
+		return &auditv1.Event{
+			AuditID: types.UID(id), Stage: auditv1.StageResponseStarted, Verb: "watch", RequestURI: "/api/v1/configmaps?watch=true",
+			ObjectRef: &auditv1.ObjectReference{Resource: "configmaps"}, ResponseStatus: &metav1.Status{Code: 401},
+		}
+	}
+	watch := &auditv1.Event{
+		AuditID: "watch", Stage: auditv1.StageResponseStarted, Verb: "watch", RequestURI: "/api/v1/pods?watch=1",
+		User: userInfo("system:serviceaccount:a:b"), ObjectRef: &auditv1.ObjectReference{Resource: "pods"},
+		Annotations: map[string]string{DecisionAnnotation: decisionAllow},
+	}
+	n := NewNormalizer("c", nil, nil, 1)
+	if o, a := n.Normalize(watch); o != Counted || len(a) != 1 {
+		t.Fatalf("watch: got %v with %d accesses", o, len(a))
+	}
+	for i := range 3 {
+		if o, a := n.Normalize(failed(fmt.Sprint(i))); o != Unauthenticated || len(a) != 0 {
+			t.Errorf("failed authentication: got %v with %d accesses, want Unauthenticated", o, len(a))
+		}
+	}
+	// A failed authentication is never in flight, so it does not push the
+	// open watch out of the pending set.
+	watch.Stage = auditv1.StageResponseComplete
+	if o, _ := n.Normalize(watch); o != Duplicate {
+		t.Errorf("watch completed after failed authentications: got %v, want Duplicate", o)
+	}
+
+	// A 401 the authorizer decided on, or one with a user, is a request.
+	decided := failed("decided")
+	decided.User = userInfo("system:serviceaccount:a:b")
+	decided.Annotations = map[string]string{DecisionAnnotation: decisionAllow}
+	withUser := failed("user")
+	withUser.User = userInfo("system:serviceaccount:a:b")
+	for name, ev := range map[string]*auditv1.Event{"decided": decided, "with a user": withUser} {
+		if o, _ := NewNormalizer("c", nil, nil, 0).Normalize(ev); o == Unauthenticated {
+			t.Errorf("%s: got Unauthenticated", name)
+		}
 	}
 }

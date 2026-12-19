@@ -45,7 +45,7 @@ func TestFlushMergesUsageWindowAndCursor(t *testing.T) {
 	}
 
 	w1 := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Minute), EventsSeen: 10, EventsCounted: 7, EventsDenied: 1,
-		Sources: []string{"file:/a"}, NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}},
+		EventsUndecided: 1, EventsUnauthenticated: 1, Sources: []string{"file:/a"}, NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}},
 		WebhookBatches: rbac.WebhookBatches{Received: 2, Rejected: 1, Throttled: 4}}
 	err = s.Flush(ctx, []rbac.Usage{usage("get", 2, t0, "b", "a"), usage("list", 1, t0)}, w1,
 		rbac.Cursor{Source: "file:/a", Position: []byte(`{"inode":1,"offset":10}`), Pending: []string{"x"}})
@@ -53,7 +53,7 @@ func TestFlushMergesUsageWindowAndCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	w2 := rbac.Window{Cluster: "kind", Start: t0.Add(2 * time.Minute), End: t0.Add(3 * time.Minute), EventsSeen: 5, EventsCounted: 5,
-		EventsMalformed: 1, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
+		EventsMalformed: 1, EventsUnauthenticated: 2, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
 		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
 		WebhookBatches: rbac.WebhookBatches{Received: 3}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
 		Seen: map[string]rbac.Span{"verb:get": {First: t0.Add(2 * time.Minute), Last: t0.Add(3 * time.Minute)}}}
@@ -79,7 +79,7 @@ func TestFlushMergesUsageWindowAndCursor(t *testing.T) {
 		t.Errorf("empty groups should read back as nil, got %v", us[1].Groups)
 	}
 	want := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(3 * time.Minute), EventsSeen: 15, EventsCounted: 12, EventsDenied: 1,
-		EventsMalformed: 1, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
+		EventsMalformed: 1, EventsUndecided: 1, EventsUnauthenticated: 3, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
 		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
 		WebhookBatches: rbac.WebhookBatches{Received: 5, Rejected: 1, Throttled: 4}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
 		Seen: map[string]rbac.Span{"verb:get": {First: t0.Add(2 * time.Minute), Last: t0.Add(3 * time.Minute)}}}

@@ -38,6 +38,10 @@ const (
 	// Undecided events carry no authorizer decision, or no stage at which a
 	// request is counted. They credit no one.
 	Undecided
+	// Unauthenticated events are requests that failed authentication. They
+	// never reach the authorizer, so they carry no decision and used no
+	// permission.
+	Unauthenticated
 	// Duplicate is a later stage of a request already counted.
 	Duplicate
 	// Denied requests used no grant. Their impersonation checks still count.
@@ -272,8 +276,21 @@ func NewNormalizer(cluster string, keepName KeepNameFunc, pending []string, capa
 	return n
 }
 
+// unauthenticated reports whether an event is a request that failed
+// authentication. The API server logs one at ResponseStarted, with code 401,
+// no user and no decision: it is written by the failed-authentication
+// handler, before any authorizer runs. It is never in flight, so it is
+// classified before the pending set sees it.
+func unauthenticated(ev *auditv1.Event) bool {
+	_, decided := ev.Annotations[DecisionAnnotation]
+	return !decided && ev.User.Username == "" && ev.ResponseStatus != nil && ev.ResponseStatus.Code == http.StatusUnauthorized
+}
+
 // Normalize classifies an event and returns the accesses it contributes.
 func (n *Normalizer) Normalize(ev *auditv1.Event) (Outcome, []Access) {
+	if unauthenticated(ev) {
+		return Unauthenticated, nil
+	}
 	id := RequestID(ev)
 	switch {
 	case id == "" && (ev.Stage == auditv1.StageResponseStarted || ev.Stage == auditv1.StageResponseComplete || ev.Stage == auditv1.StagePanic):

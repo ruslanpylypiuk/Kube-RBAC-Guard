@@ -324,6 +324,9 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	case audit.Ignored:
 		c.delta.EventsReceived++
 		c.cfg.Observer.Event("skipped")
+	case audit.Unauthenticated:
+		c.delta.EventsUnauthenticated++
+		c.cfg.Observer.Event("unauthenticated")
 	default:
 		c.delta.EventsUndecided++
 		c.cfg.Observer.Event("skipped")

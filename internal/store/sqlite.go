@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS windows (
 	settled_at       BIGINT NOT NULL DEFAULT 0,
 	events_duplicate BIGINT NOT NULL DEFAULT 0,
 	events_received  BIGINT NOT NULL DEFAULT 0,
-	events_undecided BIGINT NOT NULL DEFAULT 0
+	events_undecided BIGINT NOT NULL DEFAULT 0,
+	events_unauthenticated BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cursors (
 	cluster  TEXT NOT NULL,
@@ -195,6 +196,7 @@ var added = []struct{ table, name, def, zero string }{
 	{"windows", "events_duplicate", "BIGINT NOT NULL DEFAULT 0", "0"},
 	{"windows", "events_received", "BIGINT NOT NULL DEFAULT 0", "0"},
 	{"windows", "events_undecided", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "events_unauthenticated", "BIGINT NOT NULL DEFAULT 0", "0"},
 	{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'", "'[]'"},
 }
 
@@ -325,8 +327,8 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 	seen, _ := json.Marshal(nonNilSeen(merged.Seen))
 	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
-		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (cluster) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
 		events_seen = excluded.events_seen, events_counted = excluded.events_counted, events_denied = excluded.events_denied,
 		events_malformed = excluded.events_malformed, sources = excluded.sources, named_resources = excluded.named_resources,
@@ -334,12 +336,12 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		webhook_batches_rejected = excluded.webhook_batches_rejected, webhook_batches_throttled = excluded.webhook_batches_throttled,
 		events_truncated = excluded.events_truncated, seen = excluded.seen, settled_at = excluded.settled_at,
 		events_duplicate = excluded.events_duplicate, events_received = excluded.events_received,
-		events_undecided = excluded.events_undecided`,
+		events_undecided = excluded.events_undecided, events_unauthenticated = excluded.events_unauthenticated`,
 		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
 		merged.EventsMalformed, string(sources), string(named), string(gaps),
 		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected, merged.WebhookBatches.Throttled,
 		merged.EventsTruncated, string(seen), toNanos(merged.Settled), merged.EventsDuplicate, merged.EventsReceived,
-		merged.EventsUndecided); err != nil {
+		merged.EventsUndecided, merged.EventsUnauthenticated); err != nil {
 		return err
 	}
 
@@ -369,6 +371,7 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out.EventsDuplicate += delta.EventsDuplicate
 	out.EventsReceived += delta.EventsReceived
 	out.EventsUndecided += delta.EventsUndecided
+	out.EventsUnauthenticated += delta.EventsUnauthenticated
 	out.WebhookBatches.Received += delta.WebhookBatches.Received
 	out.WebhookBatches.Rejected += delta.WebhookBatches.Rejected
 	out.WebhookBatches.Throttled += delta.WebhookBatches.Throttled
@@ -434,11 +437,11 @@ func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rba
 	var sources, named, gaps, seen string
 	cols := s.columns("windows", "start_at", "end_at", "events_seen", "events_counted", "events_denied", "events_malformed",
 		"sources", "named_resources", "gaps", "webhook_batches_received", "webhook_batches_rejected", "webhook_batches_throttled",
-		"events_truncated", "seen", "settled_at", "events_duplicate", "events_received", "events_undecided")
+		"events_truncated", "seen", "settled_at", "events_duplicate", "events_received", "events_undecided", "events_unauthenticated")
 	err := q.QueryRowContext(ctx, `SELECT `+cols+` FROM windows WHERE cluster = ?`, cluster).
 		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps,
 			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &seen, &settled,
-			&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided)
+			&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided, &w.EventsUnauthenticated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
