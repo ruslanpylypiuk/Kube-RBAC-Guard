@@ -181,3 +181,45 @@ func TestReportWarnsWhenMostRequestsWereNotCredited(t *testing.T) {
 		t.Errorf("json window %+v", w)
 	}
 }
+
+// A snapshot without RBAC objects, such as an audit log or an empty List
+// passed by mistake, is refused instead of reading as a cluster where
+// nothing is granted.
+func TestReportRefusesSnapshotWithoutRBAC(t *testing.T) {
+	lines := events(4, "allow")
+	db, _ := collectLines(t, lines)
+	for name, content := range map[string]string{
+		"audit log":  strings.Join(lines, "\n"),
+		"empty list": "apiVersion: v1\nkind: List\nitems: []\n",
+		"empty file": "",
+	} {
+		out, err := reportOn(db, writeFile(t, "snap", content))
+		if err == nil || !strings.Contains(err.Error(), "no Role, ClusterRole, RoleBinding or ClusterRoleBinding") {
+			t.Errorf("%s: got %v, want a refusal\n%s", name, err, out)
+		}
+		if name == "audit log" && err != nil && !strings.Contains(err.Error(), "4 Event") {
+			t.Errorf("%s: error %q does not say what the file holds", name, err)
+		}
+	}
+}
+
+// Requests credited to subjects that no binding of the snapshot names, by
+// name or group, suggest a snapshot of another cluster.
+func TestReportWarnsWhenCountedSubjectsHaveNoBinding(t *testing.T) {
+	db, _ := collectLines(t, events(4, "allow"))
+	other := strings.ReplaceAll(inputsSnapshot, "name: app, namespace: demo}]", "name: web, namespace: shop}]")
+	md, err := reportOn(db, writeFile(t, "rbac.yaml", other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "> **Warning:** 1 subject made allowed requests but no binding in the RBAC snapshot names it or a group it was seen in: ServiceAccount:demo/app."; !strings.Contains(md, want) {
+		t.Errorf("markdown lacks %q:\n%s", want, md)
+	}
+	md, err = reportOn(db, writeFile(t, "rbac.yaml", inputsSnapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(md, "Warning") {
+		t.Errorf("a matching snapshot warns:\n%s", md)
+	}
+}
