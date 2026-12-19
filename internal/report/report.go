@@ -2,6 +2,7 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,8 +30,11 @@ type Report struct {
 	Risks rbac.Risks `json:"risks"`
 	// RemovableBindings come first: they are the cheapest removals.
 	RemovableBindings []analyze.Removal `json:"removableBindings"`
-	Subjects          []SubjectReport   `json:"subjects"`
-	ExcludedSubjects  int               `json:"excludedSubjects"`
+	// DanglingBindings name roles that do not exist: whoever creates one
+	// grants it to the binding's subjects at once.
+	DanglingBindings []rbac.DanglingBinding `json:"danglingBindings"`
+	Subjects         []SubjectReport        `json:"subjects"`
+	ExcludedSubjects int                    `json:"excludedSubjects"`
 	// ManagedBindings counts the bindings left out of RemovableBindings
 	// because Kubernetes manages them.
 	ManagedBindings int `json:"managedBindings"`
@@ -100,6 +104,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Window:            res.Window,
 		Confidence:        confidence(res.Window),
 		RemovableBindings: res.Removals,
+		DanglingBindings:  res.Dangling,
 		ExcludedSubjects:  res.Excluded,
 		ManagedBindings:   res.ManagedBindings,
 		Exceptions:        res.Exceptions,
@@ -124,6 +129,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	}
 	if r.RemovableBindings == nil {
 		r.RemovableBindings = []analyze.Removal{}
+	}
+	if r.DanglingBindings == nil {
+		r.DanglingBindings = []rbac.DanglingBinding{}
 	}
 	findings := slices.Clone(res.Findings)
 	slices.SortFunc(findings, func(a, b rbac.Finding) int { return rbac.CompareGrants(a.Grant, b.Grant) })
@@ -546,6 +554,20 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	}
 	if r.ManagedBindings > 0 {
 		fmt.Fprintf(&b, "Left out: %d built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.\n\n", r.ManagedBindings)
+	}
+
+	if len(r.DanglingBindings) > 0 {
+		b.WriteString("## Bindings to missing roles\n\n")
+		b.WriteString("These bindings name a role that does not exist, so they grant nothing now. Whoever creates a role of that name grants it to their subjects at once. Delete each one unless its role is on the way.\n\n")
+		b.WriteString("| Binding | Missing role | Subjects |\n|---|---|---|\n")
+		for _, d := range r.DanglingBindings {
+			subjects := []string{}
+			for _, s := range d.Subjects {
+				subjects = append(subjects, s.String())
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(d.Binding.String()), cell(d.Role.String()), cell(cmp.Or(strings.Join(subjects, ", "), "none")))
+		}
+		b.WriteString("\n")
 	}
 
 	exceptions := map[string]rbac.Exception{}

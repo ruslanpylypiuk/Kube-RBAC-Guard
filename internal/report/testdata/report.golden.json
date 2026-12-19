@@ -283,6 +283,26 @@
       ]
     }
   ],
+  "danglingBindings": [
+    {
+      "binding": {
+        "kind": "RoleBinding",
+        "namespace": "demo",
+        "name": "dangling"
+      },
+      "role": {
+        "kind": "Role",
+        "namespace": "demo",
+        "name": "missing"
+      },
+      "subjects": [
+        {
+          "kind": "User",
+          "name": "ghost"
+        }
+      ]
+    }
+  ],
   "subjects": [
     {
       "subject": {

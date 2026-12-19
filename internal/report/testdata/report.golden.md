@@ -58,6 +58,14 @@ Every grant below was unused in the window.
 
 Left out: 1 built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.
 
+## Bindings to missing roles
+
+These bindings name a role that does not exist, so they grant nothing now. Whoever creates a role of that name grants it to their subjects at once. Delete each one unless its role is on the way.
+
+| Binding | Missing role | Subjects |
+|---|---|---|
+| RoleBinding demo/dangling | Role demo/missing | User:ghost |
+
 ## Grants by subject
 
 ### Group:devs

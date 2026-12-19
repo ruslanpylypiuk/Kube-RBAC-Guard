@@ -57,6 +57,9 @@ type Result struct {
 	// directly or by a group they were seen in: a sign that the snapshot
 	// and the usage come from different clusters.
 	Unbound []rbac.Subject
+	// Dangling are the bindings to roles that do not exist. They grant
+	// nothing yet, so no finding shows them.
+	Dangling []rbac.DanglingBinding
 }
 
 type Removal struct {
@@ -358,7 +361,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	locations := locate(states, aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s)}
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {
