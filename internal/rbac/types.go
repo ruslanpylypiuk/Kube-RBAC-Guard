@@ -190,7 +190,8 @@ type WebhookBatches struct {
 
 // NamedResource is an (apiGroup, resource) pattern taken verbatim from a rule
 // that lists resourceNames. A zero Since means names were recorded from the
-// start of the window.
+// start of the window. Otherwise Since is the last event read before names
+// were recorded, so a request at Since itself may lack its name.
 type NamedResource struct {
 	APIGroup string    `json:"apiGroup"`
 	Resource string    `json:"resource"`

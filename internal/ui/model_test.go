@@ -29,12 +29,12 @@ kind: List
 items:
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: system:discovery, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
-  rules: [{nonResourceURLs: [/api, /version], verbs: [get]}]
+  metadata: {name: system:basic-user, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  rules: [{apiGroups: [authorization.k8s.io], resources: [selfsubjectaccessreviews, selfsubjectrulesreviews], verbs: [create]}]
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: system:discovery, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
-  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:discovery}
+  metadata: {name: system:basic-user, annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:basic-user}
   subjects: [{kind: ServiceAccount, name: ci, namespace: ci}]
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
@@ -59,14 +59,15 @@ items:
 		t.Fatal(err)
 	}
 	ci := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "ci", Name: "ci"}
-	api := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: "kind", Subject: ci, Verb: "get", NonResourceURL: "/api"}, Count: 3, FirstSeen: t0, LastSeen: t0}
+	review := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: "kind", Subject: ci, Verb: "create", APIGroup: "authorization.k8s.io", Resource: "selfsubjectaccessreviews"},
+		Count: 3, FirstSeen: t0, LastSeen: t0}
 	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 5, EventsCounted: 5}
-	usage := []rbac.Usage{api, use(ci, "list", "pods", "ci")}
+	usage := []rbac.Usage{review, use(ci, "list", "pods", "ci")}
 	nodes := modelNodes(t, analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}))
 	if len(nodes) != 1 || nodes[0].ID != "ci/ci" {
 		t.Fatalf("nodes %+v", nodes)
 	}
-	// system:discovery: get /api used, get /version managed.
+	// system:basic-user: create selfsubjectaccessreviews used, create selfsubjectrulesreviews managed.
 	// edit, bound by ci-edit, which is the operator's: list used, get and delete unused.
 	// reader: list used, get unused.
 	n := nodes[0]
