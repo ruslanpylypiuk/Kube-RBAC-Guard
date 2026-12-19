@@ -27,7 +27,7 @@ func lists(r rbac.Risks) []string {
 	for _, l := range []struct {
 		name string
 		rows []rbac.RiskRow
-	}{{"remove", r.Remove}, {"narrow", r.Narrow}, {"review", r.Review}} {
+	}{{"remove", r.Remove}, {"narrow", r.Narrow}, {"review", r.Review}, {"kept", r.Kept}} {
 		for _, row := range l.rows {
 			var perms []string
 			for _, p := range row.Permissions {
@@ -219,8 +219,9 @@ func TestRisks(t *testing.T) {
 		},
 		{
 			name: "excepted", roles: []rbacv1.ClusterRole{clusterRole("r", rule("get,create", "", "secrets,pods/exec"))}, crbs: []rbacv1.ClusterRoleBinding{crb("b", "r", toApp)},
-			opts: Options{Exceptions: []rbac.Exception{{ID: "x", Target: rbac.Target{Subject: app, Scope: rbac.SubjectScope()}}}},
-			want: nil, leftOut: [3]int{0, 0, 1},
+			opts:    Options{Exceptions: []rbac.Exception{{ID: "x", Target: rbac.Target{Subject: app, Scope: rbac.SubjectScope()}}}},
+			want:    []string{"kept b Critical read-secrets,exec-pods [get secrets, get pods/exec, create pods/exec]"},
+			leftOut: [3]int{0, 0, 1},
 		},
 		{
 			name: "an unused danger inside a Redundant rule", roles: []rbacv1.ClusterRole{clusterRole("r", rule("get", "", "pods")), clusterRole("wide", rule("get", "", "pods,secrets"))},
@@ -285,6 +286,13 @@ func TestRisks(t *testing.T) {
 				for _, p := range r.Permissions {
 					if p.Verdict != rbac.Unused {
 						t.Errorf("%s %s reads %v and is listed for removal", p.Verb, p.Resource, p.Verdict)
+					}
+				}
+			}
+			for _, r := range res.Risks.Kept {
+				for _, p := range r.Permissions {
+					if p.Verdict != rbac.Excepted || p.Exception == "" {
+						t.Errorf("%s %s is kept but reads %v, exception %q", p.Verb, p.Resource, p.Verdict, p.Exception)
 					}
 				}
 			}

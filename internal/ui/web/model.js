@@ -106,7 +106,11 @@ export function dangerLists(model, hideSystem) {
     return shown;
   });
   const risks = model.report.risks, remove = pick(risks.remove), narrow = pick(risks.narrow), review = pick(risks.review);
-  return { remove, narrow, review, hidden, n: remove.length + narrow.length };
+  return { remove, narrow, review, kept: pick(risks.kept || []), hidden, n: remove.length + narrow.length };
+}
+/* Who keeps a row of the excepted dangers and until when, once per exception: "Excepted until 21 Dec by ruslan: monthly backup". */
+export function keptText(row, exceptions) {
+  return [...new Set(row.permissions.map(p => p.exception))].map(id => exceptedTip(exceptions.get(id))).join('; ');
 }
 /* "a; b; +3 more": the first of the reasons the audit log cannot show something. */
 export function reasonsText(why, max = 2) {

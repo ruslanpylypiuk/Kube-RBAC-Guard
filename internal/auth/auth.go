@@ -40,7 +40,7 @@ func withUser(r *http.Request, user string) *http.Request {
 }
 
 // User is the name the request was authenticated as: "local" with none,
-// the htpasswd user with basic, the email (else the subject) with oidc,
+// the htpasswd user with basic, the verified email (else the subject) with oidc,
 // and the header's value with proxy. Writes record it.
 func User(r *http.Request) (string, bool) {
 	u, ok := r.Context().Value(userKey{}).(string)
