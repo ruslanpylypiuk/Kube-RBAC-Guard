@@ -112,6 +112,38 @@ func TestReportHonoursExceptions(t *testing.T) {
 	}
 }
 
+// report only reads, so it works on a database file it may not write, such
+// as a read-only copy, and leaves its mode alone.
+func TestReportReadsReadOnlyDatabase(t *testing.T) {
+	ctx := context.Background()
+	db := filepath.Join(t.TempDir(), "kbg.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.Flush(ctx, nil, rbac.Window{Cluster: "fixture", EventsSeen: 1}, rbac.Cursor{Source: "file"})
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(db, 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err = runReport(ctx, []string{"--db", db, "--cluster", "fixture", "--snapshot-file", "../../internal/report/testdata/snapshot.yaml"}, &out)
+	if err != nil {
+		t.Fatalf("report on a read-only database: %v", err)
+	}
+	fi, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o444 {
+		t.Fatalf("report changed the database's mode to %v", fi.Mode().Perm())
+	}
+}
+
 // An exception for all findings of a subject keeps every never-used
 // permission of it, in every binding, and the Markdown lists it as such.
 func TestReportHonoursSubjectExceptions(t *testing.T) {
