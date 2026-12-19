@@ -156,6 +156,54 @@ func TestFlushWaitsForAnotherWriter(t *testing.T) {
 	}
 }
 
+// A flush that finds the database locked for longer than the store waits
+// fails with an error the collector retries; other errors are not.
+func TestFlushLockedPastTheWaitIsTemporary(t *testing.T) {
+	defer func(d time.Duration) { busyTimeout = d }(busyTimeout)
+	busyTimeout = 50 * time.Millisecond
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	other, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	conn, err := other.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM exceptions`); err != nil {
+		t.Fatal(err)
+	}
+	temporary := func(err error) bool {
+		var temp interface{ Temporary() bool }
+		return errors.As(err, &temp) && temp.Temporary()
+	}
+	err = s.Flush(ctx, []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "a"})
+	if err == nil || !temporary(err) {
+		t.Fatalf("flush while another connection holds the lock: %v, want a temporary error", err)
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(ctx, []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatalf("flush once the lock is free: %v", err)
+	}
+	err = s.Flush(ctx, []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "other"}, rbac.Cursor{Source: "a"})
+	if err == nil || temporary(err) {
+		t.Fatalf("flush of a usage for another cluster: %v, want a permanent error", err)
+	}
+}
+
 // The database is the file named, whatever URI characters its name holds.
 func TestOpenPathWithURICharacters(t *testing.T) {
 	ctx := context.Background()
@@ -341,6 +389,58 @@ func TestMergeWindowJoinsGaps(t *testing.T) {
 		rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(1), Last: at(2)}, "verb:list": {First: at(3), Last: at(4)}}}).Seen
 	if !reflect.DeepEqual(seen, map[string]rbac.Span{"verb:get": {First: at(1), Last: at(6)}, "verb:list": {First: at(3), Last: at(4)}}) {
 		t.Fatalf("seen = %+v", seen)
+	}
+}
+
+// report and serve read a database an older collector wrote, before a
+// collector of this version has migrated it: the columns added since read
+// as their defaults, and the schema is left as it is.
+func TestOpenReadOnlyReadsAnOlderDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE usage (cluster TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_namespace TEXT NOT NULL,
+		subject_name TEXT NOT NULL, verb TEXT NOT NULL, api_group TEXT NOT NULL, resource TEXT NOT NULL, subresource TEXT NOT NULL,
+		namespace TEXT NOT NULL, name TEXT NOT NULL, non_resource_url TEXT NOT NULL, count BIGINT NOT NULL, first_seen BIGINT NOT NULL,
+		last_seen BIGINT NOT NULL, groups TEXT NOT NULL,
+		PRIMARY KEY (cluster, subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url));
+		CREATE TABLE windows (cluster TEXT NOT NULL PRIMARY KEY, start_at BIGINT NOT NULL, end_at BIGINT NOT NULL,
+		events_seen BIGINT NOT NULL, events_counted BIGINT NOT NULL, events_denied BIGINT NOT NULL, events_malformed BIGINT NOT NULL,
+		sources TEXT NOT NULL, named_resources TEXT NOT NULL, gaps TEXT NOT NULL);
+		INSERT INTO usage VALUES ('kind', 'ServiceAccount', 'demo', 'excess', 'get', '', 'pods', '', 'demo', '', '', 3, 1, 1, '["devs"]');
+		INSERT INTO windows VALUES ('kind', 1, 2, 7, 5, 1, 0, '["file:/a"]', '[]', '[]');`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	ctx := context.Background()
+	us, w, err := ro.Usage(ctx, "kind")
+	if err != nil {
+		t.Fatalf("usage of an older database: %v", err)
+	}
+	if len(us) != 1 || us[0].Count != 3 || !reflect.DeepEqual(us[0].Groups, []string{"devs"}) || us[0].CommonGroups != nil {
+		t.Errorf("usage = %+v", us)
+	}
+	if w.EventsSeen != 7 || w.EventsCounted != 5 || w.WebhookBatches != (rbac.WebhookBatches{}) || w.EventsTruncated != 0 ||
+		w.Seen != nil || !w.Settled.IsZero() || !reflect.DeepEqual(w.Sources, []string{"file:/a"}) {
+		t.Errorf("window = %+v", w)
+	}
+	if ex, err := ro.Exceptions(ctx, "kind"); err != nil || ex != nil {
+		t.Errorf("exceptions = %v, %v", ex, err)
+	}
+	var columns int
+	if err := ro.db.QueryRow(`SELECT count(*) FROM pragma_table_info('windows')`).Scan(&columns); err != nil {
+		t.Fatal(err)
+	}
+	if columns != 10 {
+		t.Fatalf("read-only open changed the schema: %d columns in windows", columns)
 	}
 }
 

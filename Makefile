@@ -1,6 +1,7 @@
 CLUSTER ?= kuberbacguard
 BIN := bin/kuberbacguard
 IMAGE ?= kuberbacguard:dev
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 
 .PHONY: build test vet e2e kind-up kind-down image chart-check
 
@@ -9,7 +10,7 @@ ACTIONLINT ?= go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 build:
-	go build -o $(BIN) ./cmd/kuberbacguard
+	go build -ldflags "-X main.version=$(VERSION)" -o $(BIN) ./cmd/kuberbacguard
 
 test:
 	go test ./...
@@ -18,7 +19,7 @@ vet:
 	go vet ./...
 
 image:
-	docker build -t $(IMAGE) .
+	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
 
 chart-check:
 	./hack/chart-check.sh

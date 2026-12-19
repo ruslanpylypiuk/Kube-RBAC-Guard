@@ -69,11 +69,13 @@ kuberbacguard report --cluster prod --db rbac.db --format markdown
 
 #### RoleBinding demo/excess → Role demo/excess
 
-| # | Rule                                 | Verdict | Requests | Observed verbs   | Suggestion                                 |
-|---|--------------------------------------|---------|----------|------------------|--------------------------------------------|
-| 0 | get,list,watch,create,delete on pods | Used    | 5        | get, list, watch | Replace rule 0 with get,list,watch on pods |
-| 1 | get on secrets                       | Unused  | 0        |                  | Remove Role demo/excess rule 1             |
-| 2 | get,create on pods/exec              | Used    | 2        | create, get      |                                            |
+| # | Rule | Verdict | Requests | Observed verbs | Suggestion |
+|---|---|---|---|---|---|
+| 0 | `get,list,watch,create,delete on pods` | Used | 6 | get, list, watch | Replace Role demo/excess rule 0 with `get,list,watch on pods` |
+| 1 | `get on secrets` | Unused | 0 |  | Remove Role demo/excess rule 1 |
+| 2 | `get,create on pods/exec` | Used | 2 | create, get |  |
+
+- Rule 0 unused permissions: create pods, delete pods.
 ```
 
 &nbsp;

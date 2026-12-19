@@ -107,6 +107,14 @@ type Window struct {
 	EventsSeen    int64     `json:"eventsSeen"`
 	EventsCounted int64     `json:"eventsCounted"`
 	EventsDenied  int64     `json:"eventsDenied"`
+	// The other events credited no one. EventsDuplicate are later stages of
+	// a request already counted, EventsReceived its RequestReceived stage,
+	// and EventsUndecided carry no authorizer decision or no stage. A window
+	// recorded before these were kept has them at 0, so they may add up to
+	// less than EventsSeen less EventsCounted and EventsDenied.
+	EventsDuplicate int64 `json:"eventsDuplicate,omitempty"`
+	EventsReceived  int64 `json:"eventsReceived,omitempty"`
+	EventsUndecided int64 `json:"eventsUndecided,omitempty"`
 	// EventsMalformed counts log lines that did not decode as an audit event.
 	EventsMalformed int64    `json:"eventsMalformed"`
 	Sources         []string `json:"sources,omitempty"`
@@ -463,6 +471,17 @@ type Permission struct {
 	Risk Risk `json:"risk,omitzero"`
 }
 
+// Observed is one kind of request a grant allowed: its verb and resource,
+// with the subresource as RBAC names it, or its non-resource URL.
+type Observed struct {
+	Verb           string    `json:"verb"`
+	APIGroup       string    `json:"apiGroup"`
+	Resource       string    `json:"resource,omitempty"`
+	NonResourceURL string    `json:"nonResourceURL,omitempty"`
+	Count          int64     `json:"count"`
+	LastSeen       time.Time `json:"lastSeen"`
+}
+
 type Finding struct {
 	Grant         Grant        `json:"grant"`
 	Verdict       Verdict      `json:"verdict"`
@@ -482,4 +501,7 @@ type Finding struct {
 	// System is true when the default exclusion list matched the subject.
 	// Such findings appear only with Options.IncludeSystem.
 	System bool `json:"system,omitempty"`
+	// Observed are the requests the grant allowed, one per verb and
+	// resource or URL, across namespaces and object names.
+	Observed []Observed `json:"observed,omitempty"`
 }

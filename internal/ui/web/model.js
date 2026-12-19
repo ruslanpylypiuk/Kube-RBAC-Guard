@@ -37,13 +37,13 @@ export function lengthText(ms) {
   return { label: `${h} hour${h === 1 ? '' : 's'}`, last: h === 1 ? 'the last hour' : `the last ${h} hours` };
 }
 
-/* Kubernetes maintains a role or binding that carries rbac.authorization.kubernetes.io/autoupdate=true: the API server
-   restores it on restart, so edits to it are reverted. When it maintains both the binding and its role, nothing the operator
-   does lasts, and the binding's unused permissions are not removal candidates. A binding of the operator's own to such a role
-   still is one: it can be removed, or pointed at a narrower role. */
+/* Kubernetes manages its built-in roles and bindings, labelled kubernetes.io/bootstrapping=rbac-defaults or annotated
+   rbac.authorization.kubernetes.io/autoupdate=true: it relies on them, and the API server restores the annotated ones on
+   restart. When it manages both the binding and its role, the binding's unused permissions are not removal candidates. A
+   binding of the operator's own to such a role still is one: it can be removed, or pointed at a narrower role. */
 export const roleManaged = b => !!(b.managed && b.managed.role);
 export const managedBinding = b => !!(b.managed && b.managed.role && b.managed.binding);
-export const MANAGED_TIP = 'Managed by Kubernetes: the API server restores roles annotated rbac.authorization.kubernetes.io/autoupdate=true on restart, so edits to them are reverted.';
+export const MANAGED_TIP = 'Managed by Kubernetes: a built-in role (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true). Kubernetes relies on it and restores it on restart, so edits are reverted.';
 
 /* The class of a permission's mark: used, unused (a removal candidate), managed (unused, but Kubernetes restores it),
    excepted (unused, kept on purpose by an exception) or unobs. */
@@ -51,8 +51,15 @@ export const verdictClass = (verdict, managed = false) => verdict === 'Used' ? '
   : verdict === 'Excepted' ? 'excepted' : 'unobs';
 
 /* What marks a permission as dangerous: its High or Critical risk, when nobody uses it and the operator can remove it. */
-export const dangerOf = (p, managed = false) => p.risk && p.risk.level !== 'Medium' && verdictClass(p.verdict, managed) === 'unused' ? p.risk : null;
-export const dangerTip = (risk, catalogue) => `${risk.level}: ${catalogue[risk.id]}`;
+export const dangerOf = (p, managed = false, names = null) => p.risk && p.risk.level !== 'Medium' && verdictClass(p.verdict, managed) === 'unused'
+  ? (names ? { ...p.risk, names } : p.risk) : null;
+/* What a danger gives, from the catalogue; a rule that names its objects (resourceNames) reaches only those. */
+export function dangerText(id, catalogue, names) {
+  if (!(names && names.length)) return catalogue[id];
+  const list = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+  return id === 'read-secrets' ? `Reads the credentials in the Secrets it names: ${list}.` : `${catalogue[id]} Only for the objects it names: ${list}.`;
+}
+export const dangerTip = (risk, catalogue) => `${risk.level}: ${dangerText(risk.id, catalogue, risk.names)}`;
 
 /* unused counts only the unused permissions the operator can remove; managed and excepted count the rest. danger counts
    the unused ones marked as dangerous. */
@@ -95,18 +102,21 @@ export function candidateText(n, unusedLabel = 'never used') {
 
 /* The dangerous permissions as the switch leaves them, each row with the node of its identity. A broad group, such as
    system:authenticated, is never hidden: everyone holds what it holds. hidden counts the rows the switch hides, n the
-   ones with something to do. */
+   ones to remove, narrow or review: every row but those an exception keeps. */
 export function dangerLists(model, hideSystem) {
   const nodes = new Map();
   for (const n of model.nodes) if (!nodes.has(n.skey)) nodes.set(n.skey, n);
   let hidden = 0;
-  const pick = rows => rows.map(row => ({ ...row, node: nodes.get(subjectKey(row.subject)) })).filter(row => {
+  const pick = rows => rows.map(row => {
+    const node = nodes.get(subjectKey(row.subject));
+    return { ...row, node, names: namesOf(ruleOfRow(row, node.subject)) };
+  }).filter(row => {
     const shown = row.everyone || !hideSystem || !row.node.system;
     if (!shown) hidden++;
     return shown;
   });
   const risks = model.report.risks, remove = pick(risks.remove), narrow = pick(risks.narrow), review = pick(risks.review);
-  return { remove, narrow, review, kept: pick(risks.kept || []), hidden, n: remove.length + narrow.length };
+  return { remove, narrow, review, kept: pick(risks.kept || []), hidden, n: remove.length + narrow.length + review.length };
 }
 /* Who keeps a row of the excepted dangers and until when, once per exception: "Excepted until 21 Dec by ruslan: monthly backup". */
 export function keptText(row, exceptions) {
@@ -138,12 +148,20 @@ export function byIdentity(rows) {
   return [...groups.values()];
 }
 export const permName = p => p.nonResourceURL || p.resource + (p.apiGroup ? '.' + p.apiGroup : '');
-/* "get, list secrets; create pods; +2 more" */
+/* The rule a risk row is about, from the identity's report: its resourceNames limit the danger. */
+export function ruleOfRow(row, subject) {
+  const b = bindingsOf(subject).find(x => bindingKey(x.binding) === bindingKey(row.binding));
+  return b && (b.rules || []).find(r => r.ruleIndex === row.ruleIndex);
+}
+export const namesOf = rule => (rule && rule.rule && rule.rule.resourceNames) || null;
+/* "get, list secrets, configmaps; create pods; +2 more": resources that share their verbs go together, max of them shown. */
 export function permissionsText(permissions, max = 3) {
-  const verbs = new Map();
-  for (const p of permissions) verbs.set(permName(p), [...(verbs.get(permName(p)) || []), p.verb]);
-  const all = [...verbs].map(([name, list]) => `${list.join(', ')} ${name}`);
-  return (all.length > max ? [...all.slice(0, max), `+${all.length - max} more`] : all).join('; ');
+  const verbs = new Map(), names = new Map();
+  for (const p of permissions) verbs.set(permName(p), [...new Set([...(verbs.get(permName(p)) || []), p.verb])]);
+  for (const [name, list] of verbs) { const k = list.join(', '); names.set(k, [...(names.get(k) || []), name]); }
+  let room = max;
+  const shown = [...names].flatMap(([list, of]) => { const take = of.slice(0, room); room -= take.length; return take.length ? [`${list} ${take.join(', ')}`] : []; });
+  return [...shown, ...(verbs.size > max ? [`+${verbs.size - max} more`] : [])].join('; ');
 }
 
 /* One row per set of resources that share an API group and the same verdict and danger for every verb. A verb granted by
@@ -157,7 +175,7 @@ export function groupRows(binding) {
     const key = group + '|' + name;
     if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
     const verbs = resources.get(key).verbs, seen = verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
-    const danger = dangerOf(p, managed);
+    const danger = dangerOf(p, managed, namesOf(rule));
     if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger });
     else {
       seen.count += p.count || 0;
@@ -211,6 +229,23 @@ export function search(nodes, query) {
   return hits.sort((a, b) => a.rank - b.rank || (b.node.type === 'workload') - (a.node.type === 'workload') || a.node.name.localeCompare(b.node.name));
 }
 
+/* Where a subject's requests are kept: per binding and rule, as the server folded them. */
+export const useKey = (subject, binding, ruleIndex) => `${subjectKey(subject)}|${bindingKey(binding)}|${ruleIndex}`;
+const usesBy = list => new Map((list || []).map(u => [useKey(u.subject, u.binding, u.ruleIndex), u.observed]));
+/* Whether permission p, as a rule grants it, allowed the request o: a * or a resource/* pattern covers it. */
+export function covers(p, o) {
+  if (p.verb !== '*' && p.verb !== o.verb) return false;
+  if (p.nonResourceURL || o.nonResourceURL) {
+    const url = p.nonResourceURL || '';
+    return !!o.nonResourceURL && (url === '*' || url === o.nonResourceURL || (url.endsWith('*') && o.nonResourceURL.startsWith(url.slice(0, -1))));
+  }
+  if (p.apiGroup !== '*' && p.apiGroup !== o.apiGroup) return false;
+  const [res, sub] = o.resource.split('/');
+  return p.resource === '*' || p.resource === o.resource || p.resource === res + '/*' || (!!sub && p.resource === '*/' + sub);
+}
+/* The latest of when the requests were last seen, or null. */
+export const lastSeen = list => (list || []).reduce((at, o) => !at || o.lastSeen > at ? o.lastSeen : at, null);
+
 /* "21 Dec", or with the year when it is not this one. */
 export function dateText(iso) {
   const d = new Date(iso), opts = { day: 'numeric', month: 'short' };
@@ -246,21 +281,31 @@ export function buildModel(view, idle) {
   const report = view.report;
   const subjects = report.subjects || [];
   const subjectBy = new Map(subjects.map(s => [subjectKey(s.subject), s]));
-  // subject -> binding -> { whole, note }: a binding nothing of which the subject used. Whole: no subject used it,
+  // subject -> binding -> { whole }: a binding nothing of which the subject used. Whole: no subject used it,
   // so it can be deleted; otherwise only the subject leaves it.
   const removable = new Map();
   for (const r of report.removableBindings || []) {
     for (const s of r.subjects || []) {
       const k = subjectKey(s);
       if (!removable.has(k)) removable.set(k, new Map());
-      removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding, note: r.note || '' });
+      removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding });
     }
+  }
+  // subject -> its dangerous rows, in the lists of the Dangerous button
+  const risks = report.risks || {}, dangers = new Map();
+  for (const part of ['remove', 'narrow', 'review', 'kept']) for (const row of risks[part] || []) {
+    const k = subjectKey(row.subject);
+    if (!dangers.has(k)) dangers.set(k, { remove: [], narrow: [], review: [], kept: [] });
+    dangers.get(k)[part].push({ ...row, names: namesOf(ruleOfRow(row, subjectBy.get(k))) });
   }
   const nodes = [], byId = new Map(), running = new Set();
   const add = (node, ...ids) => {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
     node.stats = countPerms(node.subject);
     node.actions = countActions(node.subject);
+    node.dangers = dangers.get(node.skey) || { remove: [], narrow: [], review: [], kept: [] };
+    // dangerous access to remove, narrow or review: the map marks it
+    node.atRisk = node.dangers.remove.length + node.dangers.narrow.length + node.dangers.review.length > 0;
     // the bindings to delete or leave, those Kubernetes maintains along with their role aside: it restores them
     const mine = removable.get(node.skey);
     node.removals = bindingsOf(node.subject).flatMap(b => {
@@ -304,6 +349,8 @@ export function buildModel(view, idle) {
   const within = applied ? ` in ${preset.last}` : preset ? ` in the ${observed} observed` : '';
   return {
     report, nodes, byId, shares, systemCount: nodes.filter(n => n.system).length,
+    // the requests each rule allowed: in the view's window, and before an idle threshold
+    used: usesBy(view.used), earlier: usesBy(view.earlier),
     idlePresets, exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
     // preset: the threshold asked for; idle: its name when it applies

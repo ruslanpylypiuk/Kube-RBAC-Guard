@@ -52,7 +52,7 @@ func runServe(ctx context.Context, args []string) error {
 	allowAny := fs.Bool("oidc-allow-any", false, "oidc: admit every user of the issuer when no allow list is set")
 	sessionKeyFile := fs.String("session-key-file", "", "oidc: file holding 32 random bytes, base64-encoded (openssl rand -base64 32)")
 	sessionTTL := fs.Duration("session-ttl", 8*time.Hour, "oidc: how long a sign-in lasts")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if *refresh <= 0 {
@@ -118,7 +118,7 @@ func runServe(ctx context.Context, args []string) error {
 	} else {
 		cs, err := kube.Client(*kubeconfig, *kubeContext)
 		if err != nil {
-			return fmt.Errorf("serve: %w", err)
+			return fmt.Errorf("serve: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", err)
 		}
 		l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }

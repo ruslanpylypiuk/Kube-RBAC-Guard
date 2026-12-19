@@ -6,14 +6,17 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/collect"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/metrics"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
@@ -66,8 +69,8 @@ func runCollect(ctx context.Context, args []string) error {
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
-	metricsListen := fs.String("metrics-listen", ":9090", "address for /metrics and /healthz; empty disables them")
-	if err := fs.Parse(args); err != nil {
+	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address for /metrics and /healthz; empty disables them")
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	set := map[string]bool{}
@@ -106,6 +109,9 @@ func runCollect(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("collect: --audit-log: %w", err)
+		}
 		if *start != "beginning" && *start != "end" {
 			return fmt.Errorf("collect: --start must be beginning or end")
 		}
@@ -127,7 +133,8 @@ func runCollect(ctx context.Context, args []string) error {
 			return fmt.Errorf("collect: webhook mode needs --tls-cert-file and --tls-key-file, or --insecure-http")
 		}
 		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, MaxBodyBytes: *maxBody,
-			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Logf: log.Printf}
+			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Redelivered: m.Redelivered,
+			HandshakeFailed: m.TLSHandshakeFailed, CertificateLoaded: m.WebhookCertificate, Logf: log.Printf}
 		cfg.SourceID = w.ID()
 		cfg.IdleGap = webhookIdleGap
 		src, what = w, "audit webhook on "+*listen
@@ -172,7 +179,7 @@ func runCollect(ctx context.Context, args []string) error {
 	if !*noSnapshot {
 		cs, err := kube.Client(*kubeconfig, *kubeContext)
 		if err != nil {
-			log.Printf("no Kubernetes client, object names are recorded only for known patterns: %v", err)
+			log.Printf("no Kubernetes client, object names are recorded only for known patterns (pass --no-snapshot to go without one): %v", err)
 		} else {
 			cfg.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		}
@@ -195,7 +202,25 @@ func runCollect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("window %s to %s: %d events seen, %d counted, %d denied, %d malformed, %d truncated",
-		w.Start.Format(time.RFC3339), w.End.Format(time.RFC3339), w.EventsSeen, w.EventsCounted, w.EventsDenied, w.EventsMalformed, w.EventsTruncated)
+	if w.EventsSeen == 0 {
+		log.Printf("no events recorded for cluster %q yet: %d malformed, %d truncated", *cluster, w.EventsMalformed, w.EventsTruncated)
+		return nil
+	}
+	span := "no event times recorded"
+	if !w.Start.IsZero() {
+		span = "window " + w.Start.Format(time.RFC3339) + " to " + w.End.Format(time.RFC3339)
+	}
+	why := ""
+	if ignored := report.Ignored(w); len(ignored) > 0 {
+		why = " (" + strings.Join(ignored, ", ") + ")"
+	}
+	log.Printf("%s: %d events seen: %d counted, %d denied, %d ignored%s; %d malformed, %d truncated",
+		span, w.EventsSeen, w.EventsCounted, w.EventsDenied,
+		w.EventsSeen-w.EventsCounted-w.EventsDenied, why, w.EventsMalformed, w.EventsTruncated)
+	for _, warning := range []string{report.NothingCounted(w), report.Uncredited(w)} {
+		if warning != "" {
+			log.Printf("warning: %s", warning)
+		}
+	}
 	return nil
 }

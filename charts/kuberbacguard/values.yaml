@@ -29,7 +29,8 @@ file:
   # Host directory holding the audit log (--audit-log-path), mounted read-only.
   auditLogDir: /var/log/kubernetes
   auditLogFile: audit.log
-  # Where to start without a saved cursor: beginning or end.
+  # Where to start without a saved cursor: beginning (the oldest rotated
+  # backup) or end (of the live log).
   start: beginning
   pollInterval: 1s
   # The API server writes the log as root with mode 0600, so the collector

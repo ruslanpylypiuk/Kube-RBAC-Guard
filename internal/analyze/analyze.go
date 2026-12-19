@@ -15,7 +15,13 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
-const autoupdateAnnotation = "rbac.authorization.kubernetes.io/autoupdate"
+const (
+	autoupdateAnnotation = "rbac.authorization.kubernetes.io/autoupdate"
+	bootstrapLabel       = "kubernetes.io/bootstrapping"
+	// managedRole explains why a built-in role gets no suggestion.
+	managedRole = "built-in role that Kubernetes manages (label " + bootstrapLabel + "=rbac-defaults or annotation " +
+		autoupdateAnnotation + "=true), so it is never proposed for removal or narrowing"
+)
 
 type Options struct {
 	// IncludeSystem reports control-plane subjects that are excluded by default.
@@ -33,15 +39,27 @@ type Result struct {
 	Removals []Removal
 	// Excluded counts binding subjects hidden by the default exclusion list.
 	Excluded int
-	// Managed holds the roles and bindings the API server reconciles
-	// (rbac.authorization.kubernetes.io/autoupdate=true). It restores them on
-	// restart, so edits to them do not last.
+	// ManagedBindings counts the bindings left out of Removals because
+	// Kubernetes manages them.
+	ManagedBindings int
+	// Managed holds Kubernetes' built-in roles and bindings: those labelled
+	// kubernetes.io/bootstrapping=rbac-defaults, or annotated
+	// rbac.authorization.kubernetes.io/autoupdate=true, which the API
+	// server restores on restart. Kubernetes relies on them, so none is
+	// proposed for removal or narrowing.
 	Managed map[rbac.ObjectRef]bool
 	// Exceptions are Options.Exceptions, whether or not they covered anything.
 	Exceptions []rbac.Exception
 	// Risks lists the dangerous permissions. They follow from the verdicts
 	// and change none.
 	Risks rbac.Risks
+	// Unbound are the subjects with recorded usage that no binding names,
+	// directly or by a group they were seen in: a sign that the snapshot
+	// and the usage come from different clusters.
+	Unbound []rbac.Subject
+	// Dangling are the bindings to roles that do not exist. They grant
+	// nothing yet, so no finding shows them.
+	Dangling []rbac.DanglingBinding
 }
 
 type Removal struct {
@@ -51,7 +69,6 @@ type Removal struct {
 	// binding itself can be deleted. Otherwise remove only Subjects from it.
 	WholeBinding bool           `json:"wholeBinding"`
 	Subjects     []rbac.Subject `json:"subjects"`
-	Note         string         `json:"note,omitempty"`
 }
 
 // tuple is one element of a rule's cross product.
@@ -230,7 +247,7 @@ func lifetimeReason(g rbac.Grant, created map[rbac.ObjectRef]time.Time, w rbac.W
 		return nil
 	}
 	return []string{ref.String() + " was created at " + at.UTC().Format(time.RFC3339) + ", so it existed for only " +
-		short(max(w.End.Sub(at), 0)) + " of the " + short(w.End.Sub(w.Start)) + " window"}
+		Short(max(w.End.Sub(at), 0)) + " of the " + Short(w.End.Sub(w.Start)) + " window"}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
@@ -240,7 +257,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	created := map[rbac.ObjectRef]time.Time{}
 	object := func(ref rbac.ObjectRef, m *metav1.ObjectMeta) {
 		created[ref] = m.CreationTimestamp.Time
-		if m.Annotations[autoupdateAnnotation] == "true" {
+		if m.Annotations[autoupdateAnnotation] == "true" || m.Labels[bootstrapLabel] == "rbac-defaults" {
 			bootstrap[ref] = true
 		}
 	}
@@ -342,9 +359,9 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 
 	coveredBy := markRedundant(states, applying, usage)
 	locations := locate(states, aggregated)
-	suggestions, notes := suggest(states, locations, bootstrap)
+	suggestions, notes := suggest(states, locations, bootstrap, coveredBy)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s)}
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {
@@ -355,6 +372,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			Verdict:       st.verdict,
 			MatchedCount:  st.count,
 			ObservedVerbs: observedVerbs(usage, st.matched),
+			Observed:      observed(usage, st.matched),
 			Permissions:   st.permissions,
 			Reason:        st.reason,
 			CoveredBy:     coveredBy[gi],
@@ -365,10 +383,35 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 		res.Findings = append(res.Findings, f)
 	}
-	res.Removals, res.Excluded = removals(states, groupsOf, bootstrap, opts)
+	res.Unbound = unbound(grants, usage, groupsOf)
+	res.Removals, res.Excluded, res.ManagedBindings = removals(states, groupsOf, bootstrap, opts)
 	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
 	res.Risks.Catalogue = describe(res)
 	return res
+}
+
+// unbound returns the subjects of usage that no grant's subject covers.
+func unbound(grants []rbac.Grant, usage []rbac.Usage, groupsOf map[string][]string) []rbac.Subject {
+	var holders []rbac.Subject
+	for _, g := range grants {
+		if !slices.Contains(holders, g.Subject) {
+			holders = append(holders, g.Subject)
+		}
+	}
+	seen := map[rbac.Subject]bool{}
+	var out []rbac.Subject
+	for _, u := range usage {
+		s := u.Subject
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		if !slices.ContainsFunc(holders, func(h rbac.Subject) bool { return h.Covers(s, groupsOf[s.Username()]) }) {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, rbac.CompareSubjects)
+	return out
 }
 
 type exceptionKey struct {
@@ -559,7 +602,7 @@ func locate(states []*grantState, aggregated map[string]bool) []location {
 // suggest computes role edits per rule location. An edit is derived from the
 // usage of every grant at the location, so it cannot break another binding of
 // the same role.
-func suggest(states []*grantState, locations []location, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]ruleNote) {
+func suggest(states []*grantState, locations []location, bootstrap map[rbac.ObjectRef]bool, coveredBy map[int][]rbac.GrantRef) (map[int]*rbac.Suggestion, map[int]ruleNote) {
 	suggestions := map[int]*rbac.Suggestion{}
 	notes := map[int]ruleNote{}
 	for _, l := range locations {
@@ -587,15 +630,13 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 			}
 		}
 
-		for _, t := range targets {
-			if bootstrap[t.Role] {
-				note = strings.TrimPrefix(note+"; ", "; ") + "bootstrap roles (" + autoupdateAnnotation + "=true) are restored by the API server on restart; set the annotation to false before editing"
-				break
-			}
+		managed := slices.ContainsFunc(targets, func(t rbac.RuleRef) bool { return bootstrap[t.Role] })
+		if managed {
+			note = strings.TrimPrefix(note+"; ", "; ") + managedRole
 		}
 
 		var sug *rbac.Suggestion
-		if len(targets) > 0 {
+		if len(targets) > 0 && !managed {
 			if allUnused {
 				sug = &rbac.Suggestion{Action: rbac.RemoveRule, Targets: targets, Note: note}
 			} else if rules, implied, changed := narrow(states, gis); changed {
@@ -611,14 +652,18 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 				suggestions[gi] = sug
 			}
 			var parts []string
-			stays := states[gi].verdict == rbac.Unused && (anyOtherUse || anyExcepted)
+			// A subject leaves a built-in binding only to be put back, or to
+			// break what Kubernetes relies on.
+			own := !bootstrap[states[gi].grant.Binding]
+			unused := own && states[gi].verdict == rbac.Unused
+			stays := unused && (anyOtherUse || anyExcepted)
 			switch {
-			case states[gi].verdict == rbac.Unused && anyOtherUse:
+			case unused && anyOtherUse:
 				parts = append(parts, "this rule is used through other bindings of the same role, so it stays in the role; remove this subject from the binding instead")
-			case states[gi].verdict == rbac.Unused && anyExcepted:
+			case unused && anyExcepted:
 				parts = append(parts, "this rule is excepted through another binding of the same role, so it stays in the role; remove this subject from the binding instead")
-			case states[gi].verdict == rbac.Redundant:
-				parts = append(parts, "every request this grant allowed was also allowed by the grants in coveredBy; it can go only while those stay")
+			case own && states[gi].verdict == rbac.Redundant:
+				parts = append(parts, coverText(coveredBy[gi]))
 			}
 			if sug == nil && note != "" {
 				parts = append(parts, note)
@@ -627,6 +672,19 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 		}
 	}
 	return suggestions, notes
+}
+
+// coverText names the grants that allowed every request a Redundant grant did.
+func coverText(covers []rbac.GrantRef) string {
+	var names []string
+	for _, c := range covers {
+		names = append(names, c.Binding.String()+" → "+c.Role.String()+" rule "+strconv.Itoa(c.RuleIndex))
+	}
+	stays := "that stays"
+	if len(names) > 1 {
+		stays = "those stay"
+	}
+	return "every request this grant allowed was also allowed by " + strings.Join(names, " and ") + "; it can go only while " + stays
 }
 
 // narrow keeps every tuple that is unobservable or excepted (for any grant
@@ -736,6 +794,34 @@ func observedVerbs(usage []rbac.Usage, matched []int) []string {
 	return out
 }
 
+// observed folds the matched usage into one entry per verb and resource or
+// URL, in a stable order.
+func observed(usage []rbac.Usage, matched []int) []rbac.Observed {
+	var out []rbac.Observed
+	at := map[rbac.Observed]int{}
+	for _, ui := range matched {
+		u := usage[ui]
+		key := rbac.Observed{Verb: u.Verb, APIGroup: u.APIGroup, NonResourceURL: u.NonResourceURL}
+		if u.NonResourceURL == "" {
+			key.Resource = u.CombinedResource()
+		}
+		i, ok := at[key]
+		if !ok {
+			i, at[key] = len(out), len(out)
+			out = append(out, key)
+		}
+		out[i].Count += u.Count
+		if u.LastSeen.After(out[i].LastSeen) {
+			out[i].LastSeen = u.LastSeen
+		}
+	}
+	slices.SortFunc(out, func(a, b rbac.Observed) int {
+		return cmp.Or(cmp.Compare(a.APIGroup, b.APIGroup), cmp.Compare(a.Resource, b.Resource),
+			cmp.Compare(a.NonResourceURL, b.NonResourceURL), cmp.Compare(a.Verb, b.Verb))
+	})
+	return out
+}
+
 func permissions(st *grantState) []rbac.Permission {
 	out := make([]rbac.Permission, len(st.tuples))
 	for ti, t := range st.tuples {
@@ -758,7 +844,9 @@ func permissions(st *grantState) []rbac.Permission {
 	return out
 }
 
-func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[rbac.ObjectRef]bool, opts Options) ([]Removal, int) {
+// removals returns the bindings, or their subjects, whose every grant is
+// Unused, with the number of hidden subjects and of built-in bindings left out.
+func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[rbac.ObjectRef]bool, opts Options) ([]Removal, int, int) {
 	type bindingInfo struct {
 		role     rbac.ObjectRef
 		subjects []rbac.Subject
@@ -782,6 +870,7 @@ func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[
 	}
 
 	var out []Removal
+	managed := 0
 	excludedSubjects := map[rbac.Subject]bool{}
 	for ref, b := range bindings {
 		whole := true
@@ -800,13 +889,13 @@ func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[
 		if len(subjects) == 0 {
 			continue
 		}
-		slices.SortFunc(subjects, rbac.CompareSubjects)
-		rm := Removal{Binding: ref, Role: b.role, WholeBinding: whole, Subjects: subjects}
 		if bootstrap[ref] {
-			rm.Note = "bootstrap binding (" + autoupdateAnnotation + "=true): the API server restores it on restart; set the annotation to false before removing"
+			managed++
+			continue
 		}
-		out = append(out, rm)
+		slices.SortFunc(subjects, rbac.CompareSubjects)
+		out = append(out, Removal{Binding: ref, Role: b.role, WholeBinding: whole, Subjects: subjects})
 	}
 	slices.SortFunc(out, func(a, b Removal) int { return rbac.CompareRefs(a.Binding, b.Binding) })
-	return out, len(excludedSubjects)
+	return out, len(excludedSubjects), managed
 }

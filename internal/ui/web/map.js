@@ -1,7 +1,7 @@
 /* The calm map: regions, one ring per workload with its Kubernetes icon inside, smaller rings for identities. */
 import { CLUSTER } from './model.js';
 import { PAD } from './layout.js';
-import { esc, clamp, plural, f1, iconSvg } from './util.js';
+import { esc, clamp, plural, f1, iconSvg, markSvg } from './util.js';
 
 const MIN_ICON = 10;
 
@@ -12,11 +12,14 @@ export function ring(r, pct, width) {
   return track + `<circle class="arc" r="${f1(r)}" stroke-width="${f1(width)}" pathLength="100" stroke-dasharray="${f1(Math.max(1.5, pct))} 100" transform="rotate(-90)"/>`;
 }
 
+/* A danger triangle on the ring's shoulder, on a disc of the page's colour so the ring does not run through it. */
+const riskMark = (r, size) => `<g class="risk" transform="translate(${f1(r * .74)},${f1(-r * .74)})"><circle r="${f1(size * 1.45)}"/>${markSvg('danger', 0, size * .1, size)}</g>`;
+
 function nodeMarkup(it, bx, by) {
   const n = it.n, c = n.stats, workload = n.type === 'workload';
   const pct = c.total ? c.unused / c.total * 100 : 0;
   const what = workload ? `${n.kind} ${n.name} in ${n.ns}` : `${n.kind} ${n.name}${n.ns === CLUSTER ? '' : ' in ' + n.ns}, no running pod`;
-  const aria = c.total ? `${what}, ${c.unused} of ${c.total} permissions unused` : `${what}, no RBAC grants`;
+  const aria = (c.total ? `${what}, ${c.unused} of ${c.total} permissions unused` : `${what}, no RBAC grants`) + (n.atRisk ? ', dangerous access' : '');
   const width = !workload ? 1.6 : it.compact ? 2.2 : Math.max(2.6, it.r * .15);
   const iconSize = (it.r - width / 2 - (it.compact || !workload ? 1.8 : 3.2)) * 2;
   // one map item at a time is in the tab order (app.js moves it); the arrow keys move between them
@@ -24,6 +27,7 @@ function nodeMarkup(it, bx, by) {
     + (it.label === n.name ? '' : `<title>${esc(n.name)}</title>`) + `<circle class="hit" r="${f1(it.r + 12)}"/><circle class="halo" r="${f1(it.r + 6)}"/><circle class="core" r="${f1(it.r)}"/>`
     + (c.total ? ring(it.r, pct, width) : `<circle class="bare" r="${f1(it.r)}" stroke-width="1.3"/>`)
     + (iconSize >= MIN_ICON ? iconSvg(n.kind, 0, 0, iconSize) : '')
+    + (n.atRisk ? riskMark(it.r, Math.max(3.2, it.r * .26)) : '')
     + (it.label ? `<text y="${f1(it.r + (workload ? 18 : 15))}">${esc(it.label)}</text>` : '')
     + `</g>`;
 }
@@ -39,8 +43,9 @@ function bubbleMarkup(b) {
   }
   const pct = region.stats.total ? region.stats.unused / region.stats.total * 100 : 0;
   const sub = region.workloads.length ? plural(region.workloads.length, 'workload') : plural(region.identities.length, 'identity', 'identities');
-  return `<g class="bubble${region.workloads.length ? '' : ' secondary'}" data-ns="${esc(region.ns)}" tabindex="-1" role="button" aria-label="Open ${esc(region.title)}, ${sub}" transform="translate(${f1(cx)},${f1(cy)})">`
-    + `<circle class="disc" r="${f1(R)}"/>${dots}` + (region.workloads.length ? ring(R + 6, pct, 3) : '')
+  const risky = region.atRisk ? `, ${region.atRisk} with dangerous access` : '';
+  return `<g class="bubble${region.workloads.length ? '' : ' secondary'}" data-ns="${esc(region.ns)}" tabindex="-1" role="button" aria-label="Open ${esc(region.title)}, ${sub}${risky}" transform="translate(${f1(cx)},${f1(cy)})">`
+    + `<circle class="disc" r="${f1(R)}"/>${dots}` + (region.workloads.length ? ring(R + 6, pct, 3) : '') + (region.atRisk ? riskMark(R + 6, 5) : '')
     + `<text y="${f1(R + 28)}">${esc(region.title)}</text><text class="sub" y="${f1(R + 44)}">${sub}</text></g>`;
 }
 

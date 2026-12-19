@@ -66,8 +66,8 @@ func TestDecode(t *testing.T) {
 			if ev.ResponseStatus != nil {
 				status = ev.ResponseStatus.Code
 			}
-			if status != tc.status || ev.Annotations[decisionAnnotation] != tc.decision {
-				t.Errorf("status %d decision %q, want %d %q", status, ev.Annotations[decisionAnnotation], tc.status, tc.decision)
+			if status != tc.status || ev.Annotations[DecisionAnnotation] != tc.decision {
+				t.Errorf("status %d decision %q, want %d %q", status, ev.Annotations[DecisionAnnotation], tc.status, tc.decision)
 			}
 			if ev.RequestObject != nil || ev.ResponseObject != nil {
 				t.Error("a body was kept")

@@ -253,14 +253,82 @@ items:
 		" more in the JSON report. |",
 		"read-secrets | held by every signed-in identity and every ServiceAccount. |",
 		"- **full-control**: ",
-		"Left out: 0 of control-plane subjects hidden by default, 0 that Kubernetes manages, 0 that an exception keeps.",
+		"Left out: 0 row(s) of the 0 control-plane subject(s) hidden by default, 0 row(s) that Kubernetes manages, 0 row(s) that an exception keeps.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
 	empty := markdown("kube-system", "system:nodes")
-	if strings.Count(empty, "None.") != 3 || !strings.Contains(empty, "Left out: 2 of control-plane subjects hidden by default") || strings.Contains(empty, "| Critical") {
+	if strings.Count(empty, "None.") != 3 || !strings.Contains(empty, "Left out: 2 row(s) of the 2 control-plane subject(s) hidden by default") || strings.Contains(empty, "| Critical") {
 		t.Errorf("with only control-plane subjects\n%s", empty)
+	}
+}
+
+// One duration format everywhere: a 24s window reads 24s, never 0s or
+// empty, and a 71h window reads 71h in the confidence line and the risks.
+func TestWindowDurationsAgree(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	row := rbac.RiskRow{Subject: rbac.Subject{Kind: rbac.KindUser, Name: "u"}, Level: rbac.High, IDs: []string{"read-secrets"}}
+	for _, c := range []struct {
+		d    time.Duration
+		want string
+	}{{24 * time.Second, "24s"}, {71 * time.Hour, "71h"}, {7 * 24 * time.Hour, "7d"}} {
+		for _, observedFrom := range []time.Time{{}, start.Add(-time.Hour)} {
+			w := rbac.Window{Cluster: "c", Start: start, End: start.Add(c.d), ObservedFrom: observedFrom, EventsSeen: 1}
+			r := Build(analyze.Result{Window: w, Risks: rbac.Risks{Remove: []rbac.RiskRow{row}}}, start)
+			var b bytes.Buffer
+			if err := WriteMarkdown(&b, r); err != nil {
+				t.Fatal(err)
+			}
+			md := b.String()
+			for _, bad := range []string{"()", "0s)", "0m0s", "h0m"} {
+				if strings.Contains(md, bad) {
+					t.Errorf("%v window: markdown has %q", c.d, bad)
+				}
+			}
+			inConfidence := "(" + c.want + ")"
+			if !observedFrom.IsZero() {
+				inConfidence = "in the last " + c.want + " before"
+			}
+			if !strings.Contains(r.Confidence[0], inConfidence) {
+				t.Errorf("%v window: confidence %q lacks %q", c.d, r.Confidence[0], inConfidence)
+			}
+			if !strings.Contains(md, "Z ("+c.want+").") {
+				t.Errorf("%v window: the risks lack %q:\n%s", c.d, "("+c.want+")", md)
+			}
+		}
+	}
+}
+
+// The summary counts hidden subjects and the risks count rows; each says
+// which, and the risks line names the same subject count.
+func TestHiddenCountsAgree(t *testing.T) {
+	r := Build(analyze.Result{Window: rbac.Window{Cluster: "c", EventsSeen: 1}, Excluded: 1}, time.Time{})
+	var b bytes.Buffer
+	if err := WriteMarkdown(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"1 control-plane subject(s) hidden.",
+		"Left out: 0 row(s) of the 1 control-plane subject(s) hidden by default,",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("markdown lacks %q:\n%s", want, b.String())
+		}
+	}
+}
+
+// A webhook collector reads no log lines, and one delivery is singular.
+func TestConfidenceWebhookWording(t *testing.T) {
+	got := strings.Join(DataLoss(rbac.Window{Sources: []string{"webhook"}, EventsMalformed: 2,
+		NamedResources: []rbac.NamedResource{{}}, WebhookBatches: rbac.WebhookBatches{Throttled: 1}}), "\n")
+	for _, want := range []string{"1 webhook delivery was refused with 429", "2 webhook event(s) were not valid audit events"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "log line") {
+		t.Errorf("webhook data loss names log lines:\n%s", got)
 	}
 }

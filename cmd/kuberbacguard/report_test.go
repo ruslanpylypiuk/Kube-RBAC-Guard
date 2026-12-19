@@ -121,7 +121,7 @@ func TestReportReadsReadOnlyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = st.Flush(ctx, nil, rbac.Window{Cluster: "fixture", EventsSeen: 1}, rbac.Cursor{Source: "file"})
+	err = st.Flush(ctx, nil, rbac.Window{Cluster: "fixture", EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "file"})
 	st.Close()
 	if err != nil {
 		t.Fatal(err)

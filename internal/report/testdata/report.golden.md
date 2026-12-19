@@ -2,17 +2,19 @@
 
 Generated 2026-12-08T12:00:00Z.
 
-| Window | Events seen | Counted | Denied | Sources |
-|---|---|---|---|---|
-| 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z | 1200 | 1100 | 7 | file:/var/log/kubernetes/audit.log |
+| Window | Events seen | Counted | Denied | Ignored | Sources |
+|---|---|---|---|---|---|
+| 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z | 1200 | 1100 | 7 | 93 | file:/var/log/kubernetes/audit.log |
+
+Ignored events: 3 without an authorizer decision (annotation authorization.k8s.io/decision), 90 later stages of requests already counted.
 
 ## Confidence
 
-- Usage was observed from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (168h0m0s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.
+- Usage was observed from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.
 - Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.
 - Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.
 
-19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subjects hidden.
+19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subject(s) hidden.
 
 ## Dangerous permissions
 
@@ -44,7 +46,7 @@ Whether these were used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d) i
 - **escalate-roles**: Writes a role that grants more than its author holds.
 - **read-secrets**: Reads every credential stored in a Secret in reach.
 
-Left out: 1 of control-plane subjects hidden by default, 0 that Kubernetes manages, 0 that an exception keeps. These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.
+Left out: 1 row(s) of the 2 control-plane subject(s) hidden by default, 0 row(s) that Kubernetes manages, 0 row(s) that an exception keeps. These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.
 
 ## Removable bindings
 
@@ -52,8 +54,17 @@ Every grant below was unused in the window.
 
 | Binding | Role | Action |
 |---|---|---|
-| ClusterRoleBinding self-review | ClusterRole self-review | Delete the binding (subjects: Group:system:authenticated). bootstrap binding (rbac.authorization.kubernetes.io/autoupdate=true): the API server restores it on restart; set the annotation to false before removing |
 | RoleBinding shared/readers | Role shared/reader | Remove subjects User:carol |
+
+Left out: 1 built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.
+
+## Bindings to missing roles
+
+These bindings name a role that does not exist, so they grant nothing now. Whoever creates a role of that name grants it to their subjects at once. Delete each one unless its role is on the way.
+
+| Binding | Missing role | Subjects |
+|---|---|---|
+| RoleBinding demo/dangling | Role demo/missing | User:ghost |
 
 ## Grants by subject
 
@@ -89,9 +100,9 @@ Every grant below was unused in the window.
 
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
-| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  | Remove ClusterRole self-review rule 0 |
+| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  |  |
 
-- Rule 0: bootstrap roles (rbac.authorization.kubernetes.io/autoupdate=true) are restored by the API server on restart; set the annotation to false before editing.
+- Rule 0: built-in role that Kubernetes manages (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true), so it is never proposed for removal or narrowing.
 
 ### ServiceAccount:ci/deployer
 
@@ -163,7 +174,7 @@ Every grant below was unused in the window.
 |---|---|---|---|---|---|
 | 0 | `get on configmaps` | Redundant | 5 | get |  |
 
-- Rule 0: every request this grant allowed was also allowed by the grants in coveredBy; it can go only while those stay.
+- Rule 0: every request this grant allowed was also allowed by ClusterRoleBinding dave-cm-all → ClusterRole cm-read-all rule 0; it can go only while that stays.
 
 ### User:erin
 

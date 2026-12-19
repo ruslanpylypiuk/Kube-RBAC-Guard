@@ -84,6 +84,54 @@ func ExpandGrants(s Snapshot) []Grant {
 	return grants
 }
 
+// DanglingBinding is a binding whose role does not exist. It grants nothing
+// now; whoever creates the role grants its rules to Subjects at once.
+type DanglingBinding struct {
+	Binding  ObjectRef `json:"binding"`
+	Role     ObjectRef `json:"role"`
+	Subjects []Subject `json:"subjects"`
+}
+
+// DanglingBindings returns the bindings whose role is missing, by binding.
+func DanglingBindings(s Snapshot) []DanglingBinding {
+	roles := map[[2]string]bool{}
+	for _, r := range s.Roles {
+		roles[[2]string{r.Namespace, r.Name}] = true
+	}
+	clusterRoles := map[string]bool{}
+	for _, r := range s.ClusterRoles {
+		clusterRoles[r.Name] = true
+	}
+	var out []DanglingBinding
+	add := func(binding ObjectRef, subjects []rbacv1.Subject, roleRef rbacv1.RoleRef) {
+		var role ObjectRef
+		switch {
+		case roleRef.Kind == KindRole && binding.Kind == KindRoleBinding && !roles[[2]string{binding.Namespace, roleRef.Name}]:
+			role = ObjectRef{Kind: KindRole, Namespace: binding.Namespace, Name: roleRef.Name}
+		case roleRef.Kind == KindClusterRole && !clusterRoles[roleRef.Name]:
+			role = ObjectRef{Kind: KindClusterRole, Name: roleRef.Name}
+		default:
+			return
+		}
+		d := DanglingBinding{Binding: binding, Role: role, Subjects: []Subject{}}
+		for _, bs := range subjects {
+			if subject, ok := bindingSubject(bs, binding); ok && !slices.Contains(d.Subjects, subject) {
+				d.Subjects = append(d.Subjects, subject)
+			}
+		}
+		slices.SortFunc(d.Subjects, CompareSubjects)
+		out = append(out, d)
+	}
+	for _, b := range s.RoleBindings {
+		add(ObjectRef{Kind: KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, b.Subjects, b.RoleRef)
+	}
+	for _, b := range s.ClusterRoleBindings {
+		add(ObjectRef{Kind: KindClusterRoleBinding, Name: b.Name}, b.Subjects, b.RoleRef)
+	}
+	slices.SortFunc(out, func(a, b DanglingBinding) int { return CompareRefs(a.Binding, b.Binding) })
+	return out
+}
+
 // bindingSubject mirrors the authorizer's appliesToUser: a ServiceAccount
 // without a namespace defaults to the RoleBinding's namespace, and never
 // matches in a ClusterRoleBinding.

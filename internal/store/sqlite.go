@@ -14,9 +14,11 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+	"modernc.org/sqlite" // also registers the "sqlite" database/sql driver
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
@@ -58,7 +60,10 @@ CREATE TABLE IF NOT EXISTS windows (
 	webhook_batches_throttled BIGINT NOT NULL DEFAULT 0,
 	events_truncated BIGINT NOT NULL DEFAULT 0,
 	seen             TEXT   NOT NULL DEFAULT '{}',
-	settled_at       BIGINT NOT NULL DEFAULT 0
+	settled_at       BIGINT NOT NULL DEFAULT 0,
+	events_duplicate BIGINT NOT NULL DEFAULT 0,
+	events_received  BIGINT NOT NULL DEFAULT 0,
+	events_undecided BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cursors (
 	cluster  TEXT NOT NULL,
@@ -86,7 +91,15 @@ CREATE TABLE IF NOT EXISTS exceptions (
 	created_at        BIGINT NOT NULL
 );`
 
-type SQLite struct{ db *sql.DB }
+// busyTimeout is how long a write waits for another connection's write lock.
+var busyTimeout = 10 * time.Second
+
+type SQLite struct {
+	db *sql.DB
+	// missing maps "table.column" to the value a column a later version
+	// added reads as, for a read-only open of a database not yet migrated.
+	missing map[string]string
+}
 
 // Open opens the database for writing, creating the file, its schema and any
 // missing columns. A new file gets mode 0660, and SQLite gives the -wal and
@@ -100,7 +113,7 @@ func Open(path string) (*SQLite, error) {
 	}
 	// A deferred transaction that reads before it writes gets SQLITE_BUSY at
 	// once, without busy_timeout, when another connection writes meanwhile.
-	db, err := sql.Open("sqlite", uri(path, "_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_txlock=immediate"))
+	db, err := sql.Open("sqlite", uri(path, fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_txlock=immediate", busyTimeout.Milliseconds())))
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +145,8 @@ func create(path string) error {
 
 // OpenReadOnly opens an existing database for reading only. It never creates
 // the file, its schema or columns, and the connection refuses every write.
-// A missing file is an error wrapping fs.ErrNotExist.
+// A missing file is an error wrapping fs.ErrNotExist. A database an older
+// collector wrote is read as it is, columns added since at their defaults.
 func OpenReadOnly(path string) (*SQLite, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
@@ -146,7 +160,20 @@ func OpenReadOnly(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db}, nil
+	// Until a collector of this version migrates it, a database an older one
+	// wrote lacks the columns added since; they read as their defaults.
+	missing := map[string]string{}
+	for _, col := range added {
+		have, err := hasColumn(db, col.table, col.name)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		if !have {
+			missing[col.table+"."+col.name] = col.zero
+		}
+	}
+	return &SQLite{db: db, missing: missing}, nil
 }
 
 // uri escapes path, so a name holding #, ? or % opens that file.
@@ -154,19 +181,27 @@ func uri(path, query string) string {
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + query
 }
 
+// added lists the columns later phases introduced, with their definition and
+// the value a row stored before them has. A usage row stored before
+// common_groups has none, so no Group binding stands in for another grant on
+// its key.
+var added = []struct{ table, name, def, zero string }{
+	{"windows", "webhook_batches_received", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "events_truncated", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "seen", "TEXT NOT NULL DEFAULT '{}'", "'{}'"},
+	{"windows", "settled_at", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "events_duplicate", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "events_received", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "events_undecided", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'", "'[]'"},
+}
+
 // migrate adds the columns later phases introduced to a database created
-// before them. A usage row stored before common_groups has none, so no
-// Group binding stands in for another grant on its key.
+// before them.
 func migrate(db *sql.DB) error {
-	for _, col := range []struct{ table, name, def string }{
-		{"windows", "webhook_batches_received", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "events_truncated", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "seen", "TEXT NOT NULL DEFAULT '{}'"},
-		{"windows", "settled_at", "BIGINT NOT NULL DEFAULT 0"},
-		{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'"},
-	} {
+	for _, col := range added {
 		have, err := hasColumn(db, col.table, col.name)
 		if err != nil {
 			return err
@@ -178,6 +213,18 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// columns lists names for a SELECT from table, each column this database
+// lacks replaced by its default.
+func (s *SQLite) columns(table string, names ...string) string {
+	out := slices.Clone(names)
+	for i, n := range out {
+		if zero, ok := s.missing[table+"."+n]; ok {
+			out[i] = zero + " AS " + n
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func hasColumn(db *sql.DB, table, column string) (bool, error) {
@@ -198,7 +245,22 @@ func keyArgs(k rbac.AccessKey) []any {
 
 // Flush adds deltas to the stored counts, merges the window delta and saves
 // the cursor, all in one transaction. w carries counters since the last flush.
-func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) (err error) {
+// A flush that found the database locked by another connection for longer
+// than busyTimeout fails with an error whose Temporary method reports true.
+func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
+	err := s.flush(ctx, deltas, w, c)
+	if se := (*sqlite.Error)(nil); errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY {
+		return busyError{err}
+	}
+	return err
+}
+
+type busyError struct{ error }
+
+func (e busyError) Unwrap() error { return e.error }
+func (busyError) Temporary() bool { return true }
+
+func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -249,7 +311,7 @@ func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		}
 	}
 
-	stored, found, err := readWindow(ctx, tx, w.Cluster)
+	stored, found, err := s.readWindow(ctx, tx, w.Cluster)
 	if err != nil {
 		return err
 	}
@@ -263,18 +325,21 @@ func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 	seen, _ := json.Marshal(nonNilSeen(merged.Seen))
 	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
-		events_truncated, seen, settled_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (cluster) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
 		events_seen = excluded.events_seen, events_counted = excluded.events_counted, events_denied = excluded.events_denied,
 		events_malformed = excluded.events_malformed, sources = excluded.sources, named_resources = excluded.named_resources,
 		gaps = excluded.gaps, webhook_batches_received = excluded.webhook_batches_received,
 		webhook_batches_rejected = excluded.webhook_batches_rejected, webhook_batches_throttled = excluded.webhook_batches_throttled,
-		events_truncated = excluded.events_truncated, seen = excluded.seen, settled_at = excluded.settled_at`,
+		events_truncated = excluded.events_truncated, seen = excluded.seen, settled_at = excluded.settled_at,
+		events_duplicate = excluded.events_duplicate, events_received = excluded.events_received,
+		events_undecided = excluded.events_undecided`,
 		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
 		merged.EventsMalformed, string(sources), string(named), string(gaps),
 		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected, merged.WebhookBatches.Throttled,
-		merged.EventsTruncated, string(seen), toNanos(merged.Settled)); err != nil {
+		merged.EventsTruncated, string(seen), toNanos(merged.Settled), merged.EventsDuplicate, merged.EventsReceived,
+		merged.EventsUndecided); err != nil {
 		return err
 	}
 
@@ -301,6 +366,9 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out.EventsCounted += delta.EventsCounted
 	out.EventsDenied += delta.EventsDenied
 	out.EventsMalformed += delta.EventsMalformed
+	out.EventsDuplicate += delta.EventsDuplicate
+	out.EventsReceived += delta.EventsReceived
+	out.EventsUndecided += delta.EventsUndecided
 	out.WebhookBatches.Received += delta.WebhookBatches.Received
 	out.WebhookBatches.Rejected += delta.WebhookBatches.Rejected
 	out.WebhookBatches.Throttled += delta.WebhookBatches.Throttled
@@ -360,15 +428,17 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
+func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
 	w := rbac.Window{Cluster: cluster}
 	var start, end, settled int64
 	var sources, named, gaps, seen string
-	err := q.QueryRowContext(ctx, `SELECT start_at, end_at, events_seen, events_counted, events_denied, events_malformed,
-		sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
-		events_truncated, seen, settled_at FROM windows WHERE cluster = ?`, cluster).
+	cols := s.columns("windows", "start_at", "end_at", "events_seen", "events_counted", "events_denied", "events_malformed",
+		"sources", "named_resources", "gaps", "webhook_batches_received", "webhook_batches_rejected", "webhook_batches_throttled",
+		"events_truncated", "seen", "settled_at", "events_duplicate", "events_received", "events_undecided")
+	err := q.QueryRowContext(ctx, `SELECT `+cols+` FROM windows WHERE cluster = ?`, cluster).
 		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps,
-			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &seen, &settled)
+			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &seen, &settled,
+			&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
@@ -410,13 +480,69 @@ func (s *SQLite) Cursor(ctx context.Context, cluster, source string) (rbac.Curso
 	if err != nil {
 		return c, err
 	}
+	err = decodePending(&c, pending)
+	return c, err
+}
+
+func decodePending(c *rbac.Cursor, pending string) error {
 	if err := json.Unmarshal([]byte(pending), &c.Pending); err != nil {
-		return c, err
+		return err
 	}
 	if len(c.Pending) == 0 {
 		c.Pending = nil
 	}
-	return c, nil
+	return nil
+}
+
+// Cursors returns every cursor saved for the cluster, ordered by source.
+func (s *SQLite) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = ? ORDER BY source`, cluster)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []rbac.Cursor
+	for rows.Next() {
+		var c rbac.Cursor
+		var pending string
+		if err := rows.Scan(&c.Source, &c.Position, &pending); err != nil {
+			return nil, err
+		}
+		if err := decodePending(&c, pending); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// MoveCursor saves the cursor of source from as that of source to, which
+// loses any cursor it had, and removes it from from, in one transaction.
+func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			tx.Rollback()
+		}
+	}()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cursors WHERE cluster = ? AND source = ?`, cluster, to); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE cursors SET source = ? WHERE cluster = ? AND source = ?`, to, cluster, from)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("no cursor saved for %s in cluster %q", from, cluster)
+	}
+	return tx.Commit()
 }
 
 // Usage returns every stored usage row of the cluster, ordered by key, and its
@@ -427,12 +553,14 @@ func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.
 		return nil, rbac.Window{Cluster: cluster}, err
 	}
 	defer tx.Rollback()
-	w, _, err := readWindow(ctx, tx, cluster)
+	w, _, err := s.readWindow(ctx, tx, cluster)
 	if err != nil {
 		return nil, w, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT subject_kind, subject_namespace, subject_name, verb, api_group, resource,
-		subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups, common_groups FROM usage WHERE cluster = ?
+	cols := s.columns("usage", "subject_kind", "subject_namespace", "subject_name", "verb", "api_group", "resource",
+		"subresource", "namespace", "name", "non_resource_url", "count", "first_seen", "last_seen", "groups", "common_groups")
+	//nolint:gosec // G202: cols holds only constant column names and defaults
+	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM usage WHERE cluster = ?
 		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
 	if err != nil {
 		return nil, w, err

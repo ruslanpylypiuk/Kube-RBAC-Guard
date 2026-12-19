@@ -67,11 +67,35 @@ func (x *Exceptions) remove(ctx context.Context, id string) (bool, error) {
 	return w.Delete(ctx, x.Cluster, id)
 }
 
-// exceptionRequest is the body of POST /api/v1/exceptions.
+// exceptionRequest is the body of POST /api/v1/exceptions. It lapses after
+// Duration, or at Until, which restores a removed exception (Undo).
 type exceptionRequest struct {
 	rbac.Target
-	Duration string `json:"duration"`
-	Reason   string `json:"reason"`
+	Duration string    `json:"duration,omitempty"`
+	Until    time.Time `json:"until,omitzero"`
+	Reason   string    `json:"reason"`
+}
+
+// end is when the exception lapses, zero for never: Duration from now, or
+// Until, which must come within the longest duration that lapses.
+func (r exceptionRequest) end(now time.Time) (time.Time, error) {
+	if r.Until.IsZero() {
+		d, ok := exceptionDurations[r.Duration]
+		if !ok {
+			return time.Time{}, errors.New("duration must be one of " + names(durationList))
+		}
+		if d == 0 {
+			return time.Time{}, nil
+		}
+		return now.Add(d), nil
+	}
+	if r.Duration != "" {
+		return time.Time{}, errors.New("give a duration or an end date, not both")
+	}
+	if !r.Until.After(now) || r.Until.After(now.Add(longest())) {
+		return time.Time{}, fmt.Errorf("the end date must come within %d days", int(longest().Hours()/24))
+	}
+	return r.Until.UTC(), nil
 }
 
 func (s *Server) listExceptions(w http.ResponseWriter, r *http.Request) {
@@ -136,9 +160,10 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, http.StatusBadRequest, "body: one JSON object expected")
 		return
 	}
-	d, ok := exceptionDurations[req.Duration]
-	if !ok {
-		jsonError(w, http.StatusBadRequest, "duration must be one of "+names(durationList))
+	now := s.Now().UTC()
+	until, err := req.end(now)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := req.Validate(); err != nil {
@@ -150,7 +175,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.Scope.IsSubject() && d == 0 {
+	if req.Scope.IsSubject() && until.IsZero() {
 		jsonError(w, http.StatusBadRequest, "all findings of an identity can be excepted for "+lasting()+", not never")
 		return
 	}
@@ -158,11 +183,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, code, msg)
 		return
 	}
-	now := s.Now().UTC()
-	e := rbac.Exception{ID: rand.Text(), Cluster: s.Exceptions.Cluster, Target: req.Target, Reason: req.Reason, CreatedBy: user, CreatedAt: now}
-	if d > 0 {
-		e.Until = now.Add(d)
-	}
+	e := rbac.Exception{ID: rand.Text(), Cluster: s.Exceptions.Cluster, Target: req.Target, Reason: req.Reason, CreatedBy: user, CreatedAt: now, Until: until}
 	if err := s.Exceptions.put(r.Context(), e); err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrNoExceptionsTable) {
@@ -173,8 +194,21 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		return
 	}
 	s.invalidate()
-	s.Logf("exception %s added by %q: %q, for %s", e.ID, user, e.Target, req.Duration)
+	lapses := "never"
+	if !until.IsZero() {
+		lapses = until.Format(time.RFC3339)
+	}
+	s.Logf("exception %s added by %q: %q, until %s", e.ID, user, e.Target, lapses)
 	writeJSON(w, http.StatusCreated, e)
+}
+
+// longest is the longest duration that lapses.
+func longest() time.Duration {
+	var d time.Duration
+	for _, l := range durationList {
+		d = max(d, time.Duration(l.Seconds)*time.Second)
+	}
+	return d
 }
 
 // lasting names the durations that lapse: "7d or 30d".
@@ -196,11 +230,16 @@ func (s *Server) granted(t rbac.Target) (int, string) {
 	gen := s.gen
 	s.mu.Unlock()
 	cur, err := s.current(gen)
+	if err == nil && cur.in.Window.EventsSeen == 0 {
+		// read while the collector had recorded nothing: it may have since
+		s.expire(cur)
+		cur, err = s.current(gen)
+	}
 	if err != nil {
 		return http.StatusServiceUnavailable, "cannot read the cluster's RBAC to check the exception: " + err.Error()
 	}
-	if cur.in.Window.EventsSeen == 0 {
-		return http.StatusServiceUnavailable, "the collector has recorded no events yet, so there is nothing to except"
+	if cur.in.Window.EventsCounted == 0 {
+		return http.StatusServiceUnavailable, "the collector has counted no request yet, so there is nothing to except"
 	}
 	for _, g := range rbac.ExpandGrants(cur.in.Snapshot) {
 		if g.Subject == t.Subject && (t.Scope.IsSubject() || g.Binding == t.Binding && g.Role == t.Role) {
