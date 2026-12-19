@@ -336,3 +336,18 @@ func TestErrDoesNotWaitForAFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A gap of the whole log has no class, and its log line no stray space.
+func TestGapLogLine(t *testing.T) {
+	var got []string
+	c := New(Config{Logf: func(format string, args ...any) { got = append(got, fmt.Sprintf(format, args...)) }}, nil)
+	c.RecordGap(rbac.Gap{From: base, To: base.Add(time.Minute), Msg: "no events"})
+	c.RecordGap(rbac.Gap{From: base, To: base.Add(time.Minute), Class: "verb:get", Msg: "no get requests"})
+	want := []string{
+		"gap from 2026-12-14T09:00:00Z to 2026-12-14T09:01:00Z: no events",
+		"gap from 2026-12-14T09:00:00Z to 2026-12-14T09:01:00Z (get): no get requests",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

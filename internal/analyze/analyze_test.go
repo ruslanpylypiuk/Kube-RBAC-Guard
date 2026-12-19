@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -168,6 +169,13 @@ func TestRedundantKeepsOneCover(t *testing.T) {
 			redundant++
 			if len(f.CoveredBy) != 1 {
 				t.Errorf("coveredBy %+v", f.CoveredBy)
+			}
+			other := "b1 → ClusterRole r1 rule 0"
+			if f.Grant.Binding.Name == "b1" {
+				other = "b2 → ClusterRole r2 rule 0"
+			}
+			if want := "also allowed by ClusterRoleBinding " + other + ";"; !strings.Contains(f.Note, want) || strings.Contains(f.Note, "coveredBy") {
+				t.Errorf("note %q, want it to name %q", f.Note, want)
 			}
 		}
 	}

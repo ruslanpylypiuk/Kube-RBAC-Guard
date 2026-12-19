@@ -264,3 +264,62 @@ items:
 		t.Errorf("with only control-plane subjects\n%s", empty)
 	}
 }
+
+// One duration format everywhere: a 24s window reads 24s, never 0s or
+// empty, and a 71h window reads 71h in the confidence line and the risks.
+func TestWindowDurationsAgree(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		d    time.Duration
+		want string
+	}{{24 * time.Second, "(24s)"}, {71 * time.Hour, "(71h)"}, {7 * 24 * time.Hour, "(7d)"}} {
+		for _, observedFrom := range []time.Time{{}, start.Add(-time.Hour)} {
+			w := rbac.Window{Cluster: "c", Start: start, End: start.Add(c.d), ObservedFrom: observedFrom, EventsSeen: 1}
+			var b bytes.Buffer
+			if err := WriteMarkdown(&b, Build(analyze.Result{Window: w}, start)); err != nil {
+				t.Fatal(err)
+			}
+			md := b.String()
+			for _, bad := range []string{"()", "(0s)", "0m0s", "h0m"} {
+				if strings.Contains(md, bad) {
+					t.Errorf("%v window: markdown has %q", c.d, bad)
+				}
+			}
+			if strings.Count(md, c.want) < 3 {
+				t.Errorf("%v window: %q appears %d times, want it in the confidence line and the risks:\n%s", c.d, c.want, strings.Count(md, c.want), md)
+			}
+		}
+	}
+}
+
+// The summary counts hidden subjects and the risks count rows; each says
+// which, and the risks line names the same subject count.
+func TestHiddenCountsAgree(t *testing.T) {
+	r := Build(analyze.Result{Window: rbac.Window{Cluster: "c", EventsSeen: 1}, Excluded: 1}, time.Time{})
+	var b bytes.Buffer
+	if err := WriteMarkdown(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"1 control-plane subject(s) hidden.",
+		"Left out: 0 row(s) of the 1 control-plane subject(s) hidden by default,",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("markdown lacks %q:\n%s", want, b.String())
+		}
+	}
+}
+
+// A webhook collector reads no log lines, and one delivery is singular.
+func TestConfidenceWebhookWording(t *testing.T) {
+	got := strings.Join(DataLoss(rbac.Window{Sources: []string{"webhook"}, EventsMalformed: 2,
+		NamedResources: []rbac.NamedResource{{}}, WebhookBatches: rbac.WebhookBatches{Throttled: 1}}), "\n")
+	for _, want := range []string{"1 webhook delivery was refused with 429", "2 webhook event(s) were not valid audit events"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "log line") {
+		t.Errorf("webhook data loss names log lines:\n%s", got)
+	}
+}
