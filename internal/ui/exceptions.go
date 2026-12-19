@@ -165,7 +165,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		return
 	}
 	s.invalidate()
-	s.Logf("exception %s added by %s: %s, for %s", e.ID, user, e.Target, req.Duration)
+	s.Logf("exception %s added by %q: %q, for %s", e.ID, user, e.Target, req.Duration)
 	writeJSON(w, http.StatusCreated, e)
 }
 
@@ -186,7 +186,7 @@ func (s *Server) deleteException(w http.ResponseWriter, r *http.Request, user st
 		return
 	}
 	s.invalidate()
-	s.Logf("exception %s removed by %s", id, user)
+	s.Logf("exception %s removed by %q", id, user)
 	w.WriteHeader(http.StatusNoContent)
 }
 

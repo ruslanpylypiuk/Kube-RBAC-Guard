@@ -9,6 +9,15 @@ import { esc, plural, sentence, fmt, iconHtml, markHtml } from './util.js';
 const GRID_ROWS = 12;
 
 /* ---------- YAML ---------- */
+/* Kubernetes takes an RBAC name with quotes, $( ), ; and spaces, and these names go into commands an admin pastes into a
+   shell: each is single-quoted there, and double-quoted as a YAML value. A line break, which YAML also reads in U+0085,
+   U+2028 and U+2029, would start a command or a YAML line of its own, so with a control character there is nothing to copy. */
+const sh = s => /^[\w.:@+,\/-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+const unsafe = (...names) => names.some(s => /[\p{Cc}\u2028\u2029]/u.test(s || ''));
+const NO_COPY = '<p class="note">Nothing to copy: a name here has control characters, such as a line break.</p>';
+/* An advice with a copy button and the block it copies, or without them when one of names is unsafe. */
+const withCopy = (advice, label, block, names) => unsafe(...names) ? `<p class="advice">${advice}</p>${NO_COPY}`
+  : `<p class="advice has-copy"><span>${advice}</span><button class="copy" type="button">${label}</button></p>${block}`;
 const yamlList = list => list.length > 4 ? '\n' + list.map(v => `    - ${JSON.stringify(v)}`).join('\n') : ' [' + list.map(v => JSON.stringify(v)).join(', ') + ']';
 function yamlRule(rule) {
   const lines = [];
@@ -27,7 +36,7 @@ function narrowedRules(b) {
   }
   return [`# ${b.role.kind} ${namespace ? namespace + '/' : ''}${b.role.name} with every suggestion applied. Only its rules change: save this`,
     '# as narrowed.yaml and patch the role, which keeps its labels, annotations and the rest of its metadata:',
-    `#   kubectl patch ${b.role.kind.toLowerCase()} ${b.role.name}${namespace ? ' -n ' + namespace : ''} --type merge --patch-file narrowed.yaml`,
+    `#   kubectl patch ${b.role.kind.toLowerCase()} ${sh(b.role.name)}${namespace ? ' -n ' + sh(namespace) : ''} --type merge --patch-file narrowed.yaml`,
     rules.length ? 'rules:' : 'rules: []', ...rules].join('\n');
 }
 /* Where a rule's edit goes: the rule itself, or for a rule an aggregated ClusterRole copies, the roles it copies it from. */
@@ -129,8 +138,8 @@ function ruleSection(b, r, model, bi, ri) {
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
   else if (sg && sg.action === 'NarrowRule') {
     const head = elsewhere(b, r) ? `# Replace ${targetsText(sg)} with:` : `# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]`;
-    h += `<p class="advice has-copy"><span><b>Narrow it</b> to what was observed${exceptedIn(r) ? ' and what is excepted' : ''}:</span><button class="copy" type="button">Copy YAML</button></p>`
-      + yamlBlock(head + '\n' + sg.rules.map(yamlRule).join('\n'));
+    h += withCopy(`<b>Narrow it</b> to what was observed${exceptedIn(r) ? ' and what is excepted' : ''}:`, 'Copy YAML',
+      yamlBlock(head + '\n' + sg.rules.map(yamlRule).join('\n')), [b.role.name, ...sg.targets.flatMap(t => [t.role.name, t.role.namespace])]);
   } else if (sg && sg.action === 'RemoveRule') {
     h += `<p class="advice"><b>Remove this rule${elsewhere(b, r) ? ` from ${esc(targetsText(sg))}` : ''}.</b> No request matched it${model.within}.</p>`;
   }
@@ -144,17 +153,17 @@ function ruleSection(b, r, model, bi, ri) {
 
 /* A binding nothing of which this identity used: delete it when no subject used it, or take the identity out of it. */
 function removalAdvice(node, removal, within) {
-  const b = removal.binding.binding, kind = b.kind.toLowerCase(), where = b.namespace ? ` -n ${b.namespace}` : '';
+  const b = removal.binding.binding, kind = b.kind.toLowerCase(), where = b.namespace ? ` -n ${sh(b.namespace)}` : '';
   const note = removal.note ? `<p class="note">${esc(sentence(removal.note))}.</p>` : '';
   if (removal.whole) {
-    return `<p class="advice has-copy"><span><b>Delete the binding.</b> Nothing it grants was used${within}.</span><button class="copy" type="button">Copy command</button></p>`
-      + `<pre class="yaml">kubectl delete ${esc(kind)} ${esc(b.name)}${esc(where)}</pre>` + note;
+    return withCopy(`<b>Delete the binding.</b> Nothing it grants was used${within}.`, 'Copy command',
+      `<pre class="yaml">${esc(`kubectl delete ${kind} ${sh(b.name)}${where}`)}</pre>`, [b.name, b.namespace]) + note;
   }
   const s = node.subject.subject;
-  const entry = [`- kind: ${s.kind}`, ...(s.kind === 'ServiceAccount' ? [] : ['  apiGroup: rbac.authorization.k8s.io']), `  name: ${s.name}`, ...(s.namespace ? [`  namespace: ${s.namespace}`] : [])];
-  return `<p class="advice has-copy"><span><b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of the binding.</b> It used nothing the binding grants${within}; other subjects of it did.</span>`
-    + `<button class="copy" type="button">Copy</button></p>`
-    + yamlBlock([`# kubectl edit ${kind} ${b.name}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')) + note;
+  const entry = [`- kind: ${s.kind}`, ...(s.kind === 'ServiceAccount' ? [] : ['  apiGroup: rbac.authorization.k8s.io']), `  name: ${JSON.stringify(s.name)}`, ...(s.namespace ? [`  namespace: ${JSON.stringify(s.namespace)}`] : [])];
+  return withCopy(`<b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of the binding.</b> It used nothing the binding grants${within}; other subjects of it did.`,
+    'Copy', yamlBlock([`# kubectl edit ${kind} ${sh(b.name)}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')),
+    [b.name, b.namespace, s.name, s.namespace]) + note;
 }
 
 function roleSection(node, model, b, index) {
@@ -165,7 +174,8 @@ function roleSection(node, model, b, index) {
   const removal = node.removals.find(r => r.binding === b);
   let h = `<section class="role" data-b="${index}"><div class="role-head">${iconHtml(b.role.kind)}<h4>${esc(b.role.name)}</h4>${roleManaged(b) ? '<span class="badge">managed</span>' : ''}</div>`
     + `<p class="via">${esc(b.role.kind)} via ${esc(b.binding.kind)} ${esc(b.binding.name)}${others > 0 ? ` · also granted to ${plural(others, 'other identity', 'other identities')}` : ''}</p>`
-    + (canNarrow ? `<p class="via"><button class="copy" type="button" data-binding="${index}">Copy narrowed rules</button></p>` : '');
+    + (!canNarrow ? '' : unsafe(b.role.name, b.role.namespace, b.binding.namespace) ? NO_COPY
+      : `<p class="via"><button class="copy" type="button" data-binding="${index}">Copy narrowed rules</button></p>`);
   if (aggregated(b) && !roleManaged(b)) h += `<p class="advice"><b>Aggregated ClusterRole.</b> Kubernetes rebuilds its rules from the roles it selects and overwrites any edit, so each rule below names the role to edit instead.</p>`;
   if (managedBinding(b)) h += `<p class="advice"><b>Managed by Kubernetes.</b> The API server restores this role and its binding on restart, so edits are reverted. Their unused permissions are not removal candidates.</p>`;
   else if (roleManaged(b)) h += `<p class="advice"><b>${esc(b.role.name)} is managed by Kubernetes.</b> The API server restores it on restart, so it cannot be narrowed. The binding is yours: remove it, or bind a role of your own that grants only what was used.</p>`;
