@@ -56,6 +56,9 @@ type Position struct {
 
 func (f *File) ID() string { return "file:" + f.Path }
 
+// Adopt picks, from cursors other sources saved, one to resume from.
+func (f *File) Adopt([]rbac.Cursor) (rbac.Cursor, bool) { return rbac.Cursor{}, false }
+
 type openFile struct {
 	file *os.File
 	// zr decompresses a .gz backup, from offset on; nil for a plain file.

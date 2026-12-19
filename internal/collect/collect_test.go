@@ -392,3 +392,34 @@ func TestStoreBusyTooLongStops(t *testing.T) {
 		t.Fatalf("%d flushes tried, Err %v; want 3 and the busy error", st.calls, c.Err())
 	}
 }
+
+// Changing the path the collector reads the same log through, as a new
+// auditLogDir in the chart does, resumes where the old path stopped instead
+// of counting the log again from its start.
+func TestSameLogUnderAnotherPathCountsOnce(t *testing.T) {
+	lines := stream(30)
+	wantU, wantW := uninterrupted(t, lines)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	appendFile(t, path, lines[:18])
+	st := openStore(t, dir)
+	old := &source.File{Path: path}
+	if err := collect(t, st, old, old.ID()); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, path, lines[18:])
+
+	link := filepath.Join(t.TempDir(), "mnt")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	moved := &source.File{Path: filepath.Join(link, "audit.log")}
+	if err := collect(t, st, moved, moved.ID()); err != nil {
+		t.Fatal(err)
+	}
+	gotU, gotW := result(t, st)
+	compare(t, gotU, gotW, wantU, wantW)
+	if c, err := st.Cursor(context.Background(), "kind", old.ID()); err != nil || len(c.Position) != 0 {
+		t.Fatalf("the old path keeps a position %s (%v): going back to it would count again", c.Position, err)
+	}
+}
