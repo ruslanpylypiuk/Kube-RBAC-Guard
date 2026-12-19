@@ -198,6 +198,39 @@ check "NOTES for eks name the log group and the IAM action" \
 	bash -c 'grep -q "log group /aws/eks/demo/cluster in us-west-2" <<<"$1" && grep -q "logs:FilterLogEvents" <<<"$1"' _ \
 	"$(notes --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2)"
 
+# The webhook address in NOTES follows the Service: a NodePort on loopback
+# only when there is one to name.
+# shellcheck disable=SC2016
+check "NOTES for a ClusterIP webhook name no NodePort" \
+	bash -c '! grep -q "127.0.0.1" <<<"$1" && grep -q "kubectl -n default get service kbg-kuberbacguard-webhook" <<<"$1"' _ \
+	"$(notes --set mode=webhook --set webhook.tls.secretName=s --set webhook.service.type=ClusterIP)"
+# shellcheck disable=SC2016
+check "NOTES for a NodePort Kubernetes assigns tell how to find it" \
+	bash -c '! grep -q "127.0.0.1:/" <<<"$1" && grep -q "jsonpath=.{.spec.ports\[0\].nodePort}" <<<"$1"' _ \
+	"$(notes --set mode=webhook --set webhook.tls.secretName=s --set webhook.service.nodePort=null)"
+# One ReadWriteOnce volume: a file-mode pod on a second control-plane node
+# cannot mount it.
+# shellcheck disable=SC2016
+check "NOTES for file mode warn that it supports one API server" \
+	bash -c 'grep -q "one API server" <<<"$1" && grep -q "webhook mode" <<<"$1"' _ "$(notes --set mode=file)"
+
+# Two containers of the pod cannot listen on one port.
+check "port collisions are refused" bash -c "for set in 'mode=webhook,webhook.insecureHTTP=true,webhook.port=9090' \
+	'ui.enabled=true,ui.port=9090' 'ui.enabled=true,ui.healthPort=9090' 'ui.enabled=true,ui.port=8081'; do
+	helm template kbg '$CHART' --set \"\$set\" 2>&1 | grep -q 'are both port' || exit 1
+done"
+check "a port a mode does not use may repeat another" \
+	bash -c "helm template kbg '$CHART' --set mode=file --set webhook.port=9090 >/dev/null"
+
+# The pod's grace period covers the collector's worst shutdown: the webhook
+# server waits up to 30s for batches in flight, the final flush up to 30s,
+# the metrics server up to 5s.
+check "grace periods cover the shutdown: 75s webhook, 45s file and eks" \
+	test "$(yq 'select(.kind == "Deployment") | .spec.template.spec.terminationGracePeriodSeconds' <<<"$hook")/$(yq 'select(.kind == "DaemonSet") | .spec.template.spec.terminationGracePeriodSeconds' <<<"$file")/$(yq 'select(.kind == "Deployment") | .spec.template.spec.terminationGracePeriodSeconds' <<<"$eks")" = 75/45/45
+# The probes reach metrics on the pod IP whatever the binary's default.
+check "the chart sets the metrics address" \
+	test "$(yq 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].args[] | select(. == "--metrics-listen=*")' <<<"$file")" = --metrics-listen=:9090
+
 if [[ $failures -ne 0 ]]; then
 	echo "chart-check: $failures check(s) failed"
 	exit 1
