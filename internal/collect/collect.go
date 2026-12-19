@@ -254,8 +254,9 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	return runErr
 }
 
-// adopt moves to this source the cursor a, which has none, picks from those
-// saved under other source IDs, so the position stays with one source.
+// adopt returns the cursor a picks among those saved under other source IDs,
+// for this source, which has none, to resume from. The store moves it to this
+// source, so only one source keeps the position.
 func (c *Collector) adopt(ctx context.Context, a Adopter, from rbac.Cursor) (rbac.Cursor, error) {
 	all, err := c.store.Cursors(ctx, c.cfg.Cluster)
 	if err != nil {

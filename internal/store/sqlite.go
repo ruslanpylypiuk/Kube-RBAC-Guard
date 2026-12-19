@@ -522,8 +522,12 @@ func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err 
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return cmp.Or(err, fmt.Errorf("no cursor saved for %s in cluster %q", from, cluster))
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("no cursor saved for %s in cluster %q", from, cluster)
 	}
 	return tx.Commit()
 }
