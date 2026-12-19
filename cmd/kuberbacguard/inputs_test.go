@@ -223,3 +223,73 @@ func TestReportWarnsWhenCountedSubjectsHaveNoBinding(t *testing.T) {
 		t.Errorf("a matching snapshot warns:\n%s", md)
 	}
 }
+
+// failedAuth is the event the API server logs for a request that failed
+// authentication: one ResponseStarted stage with code 401, no user and no
+// annotations, since the request never reached the authorizer.
+func failedAuth(i int) string {
+	at := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Second).Format("2006-01-02T15:04:05.000000Z07:00")
+	b, _ := json.Marshal(map[string]any{
+		"kind": "Event", "apiVersion": "audit.k8s.io/v1", "level": "Metadata", "auditID": fmt.Sprintf("authn-%d", i),
+		"stage": "ResponseStarted", "requestURI": "/api/v1/namespaces/demo/configmaps?watch=true", "verb": "watch",
+		"user": map[string]any{}, "sourceIPs": []string{"10.0.0.1"},
+		"objectRef":                map[string]any{"resource": "configmaps", "namespace": "demo", "apiVersion": "v1"},
+		"responseStatus":           map[string]any{"metadata": map[string]any{}, "code": 401},
+		"requestReceivedTimestamp": at, "stageTimestamp": at,
+	})
+	return string(b)
+}
+
+// Requests that failed authentication never reach the authorizer, so they
+// carry no decision and use no permission. A log full of them is not a
+// broken audit pipeline: collect and report break them out and do not warn.
+func TestFailedAuthenticationIsNotUncredited(t *testing.T) {
+	snapshot := writeFile(t, "rbac.yaml", inputsSnapshot)
+	lines := events(2, "allow")
+	for i := range 8 {
+		lines = append(lines, failedAuth(i))
+	}
+	db, logged := collectLines(t, lines)
+	if want := "10 events seen: 2 counted, 0 denied, 8 ignored (8 that failed authentication (code 401)"; !strings.Contains(logged, want) {
+		t.Errorf("collect logged %q, want %q", logged, want)
+	}
+	if strings.Contains(logged, "warning:") {
+		t.Errorf("collect warned about failed authentication: %q", logged)
+	}
+	md, err := reportOn(db, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Ignored events: 8 that failed authentication (code 401)"; !strings.Contains(md, want) {
+		t.Errorf("markdown lacks %q:\n%s", want, md)
+	}
+	if strings.Contains(md, "Warning") || strings.Contains(md, "authorization.k8s.io/decision") {
+		t.Errorf("markdown warns about failed authentication:\n%s", md)
+	}
+	js, err := reportOn(db, snapshot, "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r struct {
+		Warnings []string `json:"warnings"`
+		Window   struct {
+			EventsSeen, EventsCounted, EventsUndecided, EventsUnauthenticated int64
+		} `json:"window"`
+	}
+	if err := json.Unmarshal([]byte(js), &r); err != nil {
+		t.Fatal(err)
+	}
+	if w := r.Window; len(r.Warnings) != 0 || w.EventsSeen != 10 || w.EventsCounted != 2 || w.EventsUndecided != 0 || w.EventsUnauthenticated != 8 {
+		t.Errorf("json warnings %q, window %+v", r.Warnings, w)
+	}
+
+	// With nothing counted the report still refuses, but does not send the
+	// admin to check the audit pipeline.
+	db, logged = collectLines(t, lines[2:])
+	if !strings.Contains(logged, "warning: none of the 8 events") || strings.Contains(logged, "authorization.k8s.io/decision") {
+		t.Errorf("collect logged %q", logged)
+	}
+	if _, err := reportOn(db, snapshot); err == nil || strings.Contains(err.Error(), "authorization.k8s.io/decision") {
+		t.Errorf("report error %v", err)
+	}
+}
