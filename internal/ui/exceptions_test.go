@@ -488,3 +488,31 @@ func TestWriteInvalidatesCachedViews(t *testing.T) {
 		t.Fatalf("a view read before a write was cached: %v", got)
 	}
 }
+
+// The page can offer an exception as soon as the collector records its first
+// events. A view cached while it had recorded none must not refuse the
+// write until that view expires.
+func TestExceptionRightAfterTheFirstEvents(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "kbg.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s, _, _ := exceptionServer(t, auth.None{}, db)
+	h := s.Handler()
+	if w := get(h, "/api/v1/view"); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"excess"`) {
+		t.Fatalf("view before any event: %d %s", w.Code, w.Body)
+	}
+	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
+	if err := st.Flush(context.Background(), []rbac.Usage{use(excess, "get", "pods", "demo")},
+		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(h, "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusCreated {
+		t.Fatalf("create right after the first events: %d %s", w.Code, w.Body)
+	}
+	if got := facts(t, h); got.excess["delete"] != rbac.Excepted {
+		t.Errorf("after: %v", got.excess)
+	}
+}
