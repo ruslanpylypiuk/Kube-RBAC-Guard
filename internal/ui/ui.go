@@ -56,6 +56,32 @@ type View struct {
 	// DataLoss are the report's confidence lines that say activity is
 	// missing from the window, which the page puts in front.
 	DataLoss []string `json:"dataLoss,omitempty"`
+	// Used are the requests each rule allowed, for the rules that allowed any.
+	Used []RuleUse `json:"used,omitempty"`
+	// Earlier are, with an idle threshold, the requests each rule allowed
+	// before it: when a permission idle that long was last used.
+	Earlier []RuleUse `json:"earlier,omitempty"`
+	// OtherClusters are the clusters with events in the database while the
+	// served one has none: a likely wrong --cluster.
+	OtherClusters []string `json:"otherClusters,omitempty"`
+}
+
+// RuleUse is what one rule, through one binding, allowed a subject.
+type RuleUse struct {
+	Subject   rbac.Subject    `json:"subject"`
+	Binding   rbac.ObjectRef  `json:"binding"`
+	RuleIndex int             `json:"ruleIndex"`
+	Observed  []rbac.Observed `json:"observed"`
+}
+
+func ruleUses(res analyze.Result) []RuleUse {
+	var out []RuleUse
+	for _, f := range res.Findings {
+		if len(f.Observed) > 0 {
+			out = append(out, RuleUse{Subject: f.Grant.Subject, Binding: f.Grant.Binding, RuleIndex: f.Grant.RuleIndex, Observed: f.Observed})
+		}
+	}
+	return out
 }
 
 // Length is a named length the API accepts.
@@ -89,6 +115,8 @@ type Inputs struct {
 	Exceptions []rbac.Exception
 	Snapshot   rbac.Snapshot
 	Workloads  []kube.Workload
+	// OtherClusters are set only while the cluster has no events.
+	OtherClusters []string
 	// At is when they were read: views are dated by it and exceptions lapse by it.
 	At time.Time
 }
@@ -101,6 +129,10 @@ type Loader struct {
 	Workloads func(ctx context.Context) ([]kube.Workload, error)
 	Now       func() time.Time
 	Logf      func(format string, args ...any)
+
+	mu sync.Mutex
+	// told is the list of other clusters last logged, so each change is logged once.
+	told string
 }
 
 // Fetch reads the inputs. Until the collector has counted a request they
@@ -108,7 +140,7 @@ type Loader struct {
 // workloads are read.
 func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	in := Inputs{Cluster: l.Cluster, Window: rbac.Window{Cluster: l.Cluster}, Workloads: []kube.Workload{}, At: l.Now().UTC()}
-	usage, window, exceptions, err := readStore(ctx, l.DB, l.Cluster)
+	usage, window, exceptions, others, err := readStore(ctx, l.DB, l.Cluster)
 	if errors.Is(err, fs.ErrNotExist) {
 		return in, nil
 	}
@@ -117,6 +149,11 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	}
 	if window.EventsCounted == 0 {
 		in.Window = window
+		if window.EventsSeen == 0 {
+			in.Window = rbac.Window{Cluster: l.Cluster}
+			in.OtherClusters = others
+			l.tell(others)
+		}
 		return in, nil
 	}
 	if in.Snapshot, err = l.Snapshot(ctx); err != nil {
@@ -133,6 +170,21 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	return in, nil
 }
 
+// tell logs the clusters the database holds instead of the served one, once
+// per change.
+func (l *Loader) tell(others []string) {
+	list := strings.Join(others, ", ")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if list == l.told {
+		return
+	}
+	l.told = list
+	if list != "" {
+		l.Logf("no events for cluster %q in %s; it holds events for %s: pass one of those to --cluster", l.Cluster, l.DB, list)
+	}
+}
+
 // View derives the view. With idle > 0 a permission counts as used only if
 // it was used within idle before the window's end. It only reads in, so
 // views for several presets can be derived from the same inputs at once.
@@ -141,49 +193,61 @@ func (in Inputs) View(idle time.Duration) View {
 	if in.Window.EventsCounted == 0 {
 		v.Report = report.Build(analyze.Result{Window: in.Window}, in.At)
 		v.Unusable = report.NothingCounted(in.Window)
+		v.OtherClusters = in.OtherClusters
 		return v
 	}
-	usage, window := recent(in.Usage, in.Window, idle)
+	usage, older, window := recent(in.Usage, in.Window, idle)
 	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At)})
 	v.Report = report.Build(res, in.At)
 	v.DataLoss = report.DataLoss(window)
+	v.Used = ruleUses(res)
+	if len(older) > 0 {
+		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true}))
+	}
 	return v
 }
 
 // recent keeps the usage last seen within idle before the window's end and
-// starts the window there. The end, not the clock, anchors it, so a stopped
-// collector still gives a meaningful view.
-func recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) ([]rbac.Usage, rbac.Window) {
+// starts the window there; older is the rest. The end, not the clock,
+// anchors it, so a stopped collector still gives a meaningful view.
+func recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) (kept, older []rbac.Usage, _ rbac.Window) {
 	from := w.End.Add(-idle)
 	if idle <= 0 || !from.After(w.Start) {
-		return usage, w
+		return usage, nil, w
 	}
-	var kept []rbac.Usage
 	for _, u := range usage {
-		if !u.LastSeen.Before(from) {
+		if u.LastSeen.Before(from) {
+			older = append(older, u)
+		} else {
 			kept = append(kept, u)
 		}
 	}
 	w.ObservedFrom, w.Start = w.Start, from
-	return kept, w
+	return kept, older, w
 }
 
-func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Window, []rbac.Exception, error) {
+func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Window, []rbac.Exception, []string, error) {
 	st, err := store.OpenReadOnly(path)
 	if err != nil {
-		return nil, rbac.Window{}, nil, err
+		return nil, rbac.Window{}, nil, nil, err
 	}
 	defer st.Close()
 	usage, w, err := st.Usage(ctx, cluster)
 	// The collector creates the file a moment before its schema.
 	if err != nil && strings.Contains(err.Error(), "no such table") {
-		return nil, rbac.Window{}, nil, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
+		return nil, rbac.Window{}, nil, nil, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
 	}
 	if err != nil {
-		return nil, w, nil, err
+		return nil, w, nil, nil, err
+	}
+	var others []string
+	if w.EventsSeen == 0 {
+		if others, err = st.Clusters(ctx); err != nil {
+			return nil, w, nil, nil, err
+		}
 	}
 	exceptions, err := st.Exceptions(ctx, cluster)
-	return usage, w, exceptions, err
+	return usage, w, exceptions, others, err
 }
 
 const (
@@ -521,6 +585,18 @@ func (s *Server) replace(next *inputs) *inputs {
 	s.cur = next
 	s.mu.Unlock()
 	return next
+}
+
+// expire makes cur stale if it is still the cached inputs, so the next
+// view reads them anew.
+func (s *Server) expire(cur *inputs) {
+	s.mu.Lock()
+	if s.cur == cur {
+		stale := *cur
+		stale.expires = time.Time{}
+		s.cur = &stale
+	}
+	s.mu.Unlock()
 }
 
 // invalidate makes the cached inputs stale, so the next view rereads the

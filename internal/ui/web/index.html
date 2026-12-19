@@ -25,7 +25,7 @@
   </div>
   <div class="tools">
     <div class="risks">
-      <button id="riskBtn" class="btn counted" type="button" title="Dangerous permissions to remove or narrow first" aria-expanded="false" aria-controls="riskList">
+      <button id="riskBtn" class="btn counted" type="button" title="Dangerous permissions to remove, narrow or review" aria-expanded="false" aria-controls="riskList">
         <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><path class="mark danger" d="M0,-3.8L4.2,3.2H-4.2Z"/></svg>
         <span class="count-label">Dangerous</span><b id="riskN">0</b>
       </button>
@@ -54,27 +54,37 @@
         <ol></ol>
       </div>
     </div>
-    <label class="idle" id="idleBox" title="A permission not used for this long before the end of the audit window counts as unused">
-      <span class="idle-label">Unused if idle for</span>
-      <span class="select">
-        <select id="idle" aria-label="Unused if idle for"><option value="">Whole window</option></select>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
-      </span>
-    </label>
-    <label class="switch" title="Hides control-plane identities and every workload and account in kube-system, from the map, the removal candidates and search.">
-      <input id="sys" type="checkbox" checked>
-      <span class="track" aria-hidden="true"></span>
-      <span id="sysLabel">Hide system identities</span>
-    </label>
-    <button id="theme" class="btn icon" type="button" aria-label="Switch between dark and light">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 0 0 11z" class="fill"/></svg>
+    <button id="menuBtn" class="btn icon menu" type="button" aria-label="View settings" aria-expanded="false" aria-controls="settings">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>
     </button>
-    <form id="signout" method="post" action="auth/logout" hidden>
-      <button class="btn" type="submit">Sign out</button>
-    </form>
+    <div id="settings" class="settings">
+      <label class="idle" id="idleBox" title="A permission not used for this long before the end of the audit window counts as unused">
+        <span class="idle-label">Unused if idle for</span>
+        <span class="select">
+          <select id="idle" aria-label="Unused if idle for"><option value="">Whole window</option></select>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
+        </span>
+      </label>
+      <label class="switch" title="Hides control-plane identities and every workload and account in kube-system, from the map, the removal candidates and search.">
+        <input id="sys" type="checkbox" checked>
+        <span class="track" aria-hidden="true"></span>
+        <span id="sysLabel">Hide system identities</span>
+      </label>
+      <button id="theme" class="btn icon" type="button" aria-label="Switch between dark and light">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 0 0 11z" class="fill"/></svg>
+      </button>
+      <form id="signout" method="post" action="auth/logout" hidden>
+        <button class="btn" type="submit">Sign out</button>
+      </form>
+    </div>
   </div>
 </header>
 <div id="notices">
+  <div id="stale" role="alert" hidden>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.6v4M8 11.2v.1"/></svg>
+    <p id="staleText"></p>
+    <button id="staleRetry" class="btn" type="button">Try again</button>
+  </div>
   <div id="loss" role="status" hidden>
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.3 13.3H1.7z"/><path d="M8 6.5v3.1M8 11.4v.1"/></svg>
     <div id="lossText"></div>
