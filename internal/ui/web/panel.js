@@ -10,8 +10,9 @@ const GRID_ROWS = 12;
 
 /* ---------- YAML ---------- */
 /* Kubernetes takes an RBAC name with quotes, $( ), ; and spaces, and these names go into commands an admin pastes into a
-   shell: each is single-quoted there, and double-quoted as a YAML value. A line break, which YAML also reads in U+0085,
-   U+2028 and U+2029, would start a command or a YAML line of its own, so with a control character there is nothing to copy. */
+   shell: each is single-quoted there, written as kind/name so that a name such as --all is no flag, and double-quoted as
+   a YAML value. A line break, which YAML also reads in U+0085, U+2028 and U+2029, would start a command or a YAML line
+   of its own, so with a control character there is nothing to copy. */
 const sh = s => /^[\w.:@+,\/-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 const unsafe = (...names) => names.some(s => /[\p{Cc}\u2028\u2029]/u.test(s || ''));
 const NO_COPY = '<p class="note">Nothing to copy: a name here has control characters, such as a line break.</p>';
@@ -36,7 +37,7 @@ function narrowedRules(b) {
   }
   return [`# ${b.role.kind} ${namespace ? namespace + '/' : ''}${b.role.name} with every suggestion applied. Only its rules change: save this`,
     '# as narrowed.yaml and patch the role, which keeps its labels, annotations and the rest of its metadata:',
-    `#   kubectl patch ${b.role.kind.toLowerCase()} ${sh(b.role.name)}${namespace ? ' -n ' + sh(namespace) : ''} --type merge --patch-file narrowed.yaml`,
+    `#   kubectl patch ${sh(b.role.kind.toLowerCase() + '/' + b.role.name)}${namespace ? ' -n ' + sh(namespace) : ''} --type merge --patch-file narrowed.yaml`,
     rules.length ? 'rules:' : 'rules: []', ...rules].join('\n');
 }
 /* Where a rule's edit goes: the rule itself, or for a rule an aggregated ClusterRole copies, the roles it copies it from. */
@@ -157,12 +158,12 @@ function removalAdvice(node, removal, within) {
   const note = removal.note ? `<p class="note">${esc(sentence(removal.note))}.</p>` : '';
   if (removal.whole) {
     return withCopy(`<b>Delete the binding.</b> Nothing it grants was used${within}.`, 'Copy command',
-      `<pre class="yaml">${esc(`kubectl delete ${kind} ${sh(b.name)}${where}`)}</pre>`, [b.name, b.namespace]) + note;
+      `<pre class="yaml">${esc(`kubectl delete ${sh(kind + '/' + b.name)}${where}`)}</pre>`, [b.name, b.namespace]) + note;
   }
   const s = node.subject.subject;
   const entry = [`- kind: ${s.kind}`, ...(s.kind === 'ServiceAccount' ? [] : ['  apiGroup: rbac.authorization.k8s.io']), `  name: ${JSON.stringify(s.name)}`, ...(s.namespace ? [`  namespace: ${JSON.stringify(s.namespace)}`] : [])];
   return withCopy(`<b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of the binding.</b> It used nothing the binding grants${within}; other subjects of it did.`,
-    'Copy', yamlBlock([`# kubectl edit ${kind} ${sh(b.name)}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')),
+    'Copy', yamlBlock([`# kubectl edit ${sh(kind + '/' + b.name)}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')),
     [b.name, b.namespace, s.name, s.namespace]) + note;
 }
 

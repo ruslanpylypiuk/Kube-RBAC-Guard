@@ -38,6 +38,11 @@ items:
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}
   subjects: [{kind: ServiceAccount, name: nl, namespace: demo}]
 - apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: "--all", namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}
+  subjects: [{kind: ServiceAccount, name: flag, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
   kind: Role
   metadata: {name: "r$(id)", namespace: demo}
   rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
@@ -67,9 +72,10 @@ items:
 	got := panelCopies(t, view)
 
 	for _, c := range []struct{ id, copy string }{
-		{"demo/evil", `kubectl delete rolebinding 'x$(id);rm -rf ~'\''q' -n demo`},
-		{"demo/app", `#   kubectl patch role 'r$(id)' -n demo --type merge --patch-file narrowed.yaml`},
-		{"group/ops: #1", `# kubectl edit rolebinding 'r$(id)' -n demo`},
+		{"demo/evil", `kubectl delete 'rolebinding/x$(id);rm -rf ~'\''q' -n demo`},
+		{"demo/flag", `kubectl delete rolebinding/--all -n demo`},
+		{"demo/app", `#   kubectl patch 'role/r$(id)' -n demo --type merge --patch-file narrowed.yaml`},
+		{"group/ops: #1", `# kubectl edit 'rolebinding/r$(id)' -n demo`},
 		{"group/ops: #1", `  name: "ops: #1"`},
 	} {
 		if !slices.ContainsFunc(got[c.id].Copies, func(s string) bool { return slices.Contains(strings.Split(s, "\n"), c.copy) }) {
