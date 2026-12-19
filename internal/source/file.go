@@ -6,6 +6,7 @@ package source
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,8 +29,10 @@ import (
 
 // File tails an API server audit log file across rotation. The API server
 // (lumberjack) rotates by renaming audit.log to audit-<timestamp>.log and
-// creating a new audit.log, so the cursor records the file's inode, not its
-// name, plus a hash of its first line to detect inode reuse.
+// creating a new audit.log, and with --audit-log-compress gzips that backup
+// into audit-<timestamp>.log.gz and removes it. So the cursor records the
+// file's inode, not its name, plus its head (see readHead), which detects
+// inode reuse and finds the file again once compressed under a new inode.
 type File struct {
 	Path string
 	// Follow keeps polling the live file after reaching its end.
@@ -42,7 +46,8 @@ type File struct {
 	Logf func(format string, args ...any)
 }
 
-// Position is the file source's cursor payload.
+// Position is the file source's cursor payload. In a .gz backup, Offset
+// counts decompressed bytes.
 type Position struct {
 	Inode  uint64 `json:"inode"`
 	Offset int64  `json:"offset"`
@@ -52,7 +57,9 @@ type Position struct {
 func (f *File) ID() string { return "file:" + f.Path }
 
 type openFile struct {
-	file   *os.File
+	file *os.File
+	// zr decompresses a .gz backup, from offset on; nil for a plain file.
+	zr     *gzip.Reader
 	name   string
 	inode  uint64
 	offset int64
@@ -63,6 +70,7 @@ type candidate struct {
 	path  string
 	inode uint64
 	mod   time.Time
+	gz    bool
 }
 
 var errStopped = errors.New("stopped")
@@ -120,14 +128,15 @@ func (f *File) Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.
 		if !f.Follow {
 			return nil
 		}
-		if f.truncated(cur) {
-			f.gap(fmt.Sprintf("%s was truncated or replaced in place after offset %d; lines written before that were not read", cur.name, cur.offset))
-			cur.offset, cur.head = 0, ""
-		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(poll):
+		}
+		// Before the next drain, which would read new content from the old offset.
+		if f.truncated(cur) {
+			f.gap(fmt.Sprintf("%s was truncated or replaced in place after offset %d; lines written before that were not read", cur.name, cur.offset))
+			cur.offset, cur.head = 0, ""
 		}
 	}
 }
@@ -135,6 +144,9 @@ func (f *File) Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.
 // truncated detects copy-and-truncate rotation: the file shrank below the
 // offset, or its first line changed.
 func (f *File) truncated(cur *openFile) bool {
+	if cur.zr != nil {
+		return false // a .gz backup is written once
+	}
 	fi, err := cur.file.Stat()
 	if err != nil {
 		return false
@@ -142,7 +154,7 @@ func (f *File) truncated(cur *openFile) bool {
 	if fi.Size() < cur.offset {
 		return true
 	}
-	return cur.head != "" && readHead(cur.file) != cur.head
+	return cur.head != "" && readHead(cur) != cur.head
 }
 
 func (f *File) logf(format string, args ...any) {
@@ -160,10 +172,13 @@ func (f *File) gap(msg string) {
 // drain reads complete lines from the current offset to the end of the file.
 // A trailing partial line stays unread until the writer finishes it.
 func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Event, rbac.Cursor) error) error {
-	if _, err := cur.file.Seek(cur.offset, io.SeekStart); err != nil {
+	src := io.Reader(cur.file)
+	if cur.zr != nil {
+		src = cur.zr
+	} else if _, err := cur.file.Seek(cur.offset, io.SeekStart); err != nil {
 		return err
 	}
-	r := bufio.NewReaderSize(cur.file, 1<<20)
+	r := bufio.NewReaderSize(src, 1<<20)
 	for {
 		if ctx.Err() != nil {
 			return errStopped
@@ -176,7 +191,7 @@ func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Even
 			return err
 		}
 		if cur.offset == 0 {
-			cur.head = headHash(line)
+			cur.head = readHead(cur)
 		}
 		cur.offset += int64(len(line))
 		trimmed := bytes.TrimSpace(line)
@@ -205,6 +220,8 @@ func headHash(line []byte) string {
 }
 
 // candidates lists rotated backups oldest first, then the live file.
+// lumberjack removes a backup only once its .gz is complete, so while both
+// exist the plain one is listed.
 func (f *File) candidates() ([]candidate, error) {
 	dir := filepath.Dir(f.Path)
 	base := filepath.Base(f.Path)
@@ -217,7 +234,8 @@ func (f *File) candidates() ([]candidate, error) {
 	var names []string
 	for _, e := range entries {
 		n := e.Name()
-		if n != base && strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ext) && e.Type().IsRegular() {
+		stem := strings.TrimSuffix(n, ".gz")
+		if stem != base && strings.HasPrefix(stem, prefix) && strings.HasSuffix(stem, ext) && e.Type().IsRegular() {
 			names = append(names, n)
 		}
 	}
@@ -226,11 +244,14 @@ func (f *File) candidates() ([]candidate, error) {
 	var out []candidate
 	for _, n := range names {
 		p := filepath.Join(dir, n)
+		if len(out) > 0 && out[len(out)-1].path+".gz" == p {
+			continue
+		}
 		fi, err := os.Stat(p)
 		if err != nil {
 			continue
 		}
-		out = append(out, candidate{path: p, inode: inode(fi), mod: fi.ModTime()})
+		out = append(out, candidate{path: p, inode: inode(fi), mod: fi.ModTime(), gz: strings.HasSuffix(n, ".gz")})
 	}
 	return out, nil
 }
@@ -246,18 +267,51 @@ func (f *File) open(path string, offset int64) (*openFile, error) {
 		return nil, err
 	}
 	of := &openFile{file: file, name: filepath.Base(path), inode: inode(fi), offset: offset}
+	if strings.HasSuffix(path, ".gz") {
+		of.zr, err = gzip.NewReader(io.NewSectionReader(file, 0, math.MaxInt64))
+		if err == nil {
+			_, err = io.CopyN(io.Discard, of.zr, offset)
+		}
+		if err != nil {
+			file.Close()
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+	}
 	if offset > 0 {
-		of.head = readHead(file)
+		of.head = readHead(of)
 	}
 	return of, nil
 }
 
-func readHead(file *os.File) string {
-	line, err := bufio.NewReader(io.NewSectionReader(file, 0, 1<<20)).ReadBytes('\n')
-	if err != nil {
+// headSize caps the part of a file's first line that identifies the file.
+const headSize = 1 << 20
+
+// readHead identifies a file by its first line, or the first headSize bytes
+// of a longer one, decompressed for a .gz backup. It is "" until that much is
+// written.
+func readHead(of *openFile) string {
+	var r io.Reader = io.NewSectionReader(of.file, 0, headSize)
+	if of.zr != nil {
+		zr, err := gzip.NewReader(io.NewSectionReader(of.file, 0, math.MaxInt64))
+		if err != nil {
+			return ""
+		}
+		r = io.LimitReader(zr, headSize)
+	}
+	line, err := bufio.NewReader(r).ReadBytes('\n')
+	if err != nil && len(line) < headSize {
 		return ""
 	}
 	return headHash(line)
+}
+
+func (f *File) headOf(path string) string {
+	of, err := f.open(path, 0)
+	if err != nil {
+		return ""
+	}
+	defer of.file.Close()
+	return readHead(of)
 }
 
 // resume opens the file the cursor points into. A cursor whose file is gone
@@ -271,7 +325,7 @@ func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 		if f.StartAtEnd {
 			cur.offset = lastLineEnd(cur.file)
 			if cur.offset > 0 {
-				cur.head = readHead(cur.file)
+				cur.head = readHead(cur)
 			}
 		}
 		return cur, nil
@@ -288,7 +342,8 @@ func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 		return nil, err
 	}
 	for _, c := range cands {
-		if c.inode != pos.Inode {
+		// Compressed, the saved file is a .gz backup under another inode.
+		if c.inode != pos.Inode && (!c.gz || pos.Head == "" || f.headOf(c.path) != pos.Head) {
 			continue
 		}
 		cur, err := f.open(c.path, pos.Offset)
@@ -299,7 +354,7 @@ func (f *File) resume(from rbac.Cursor) (*openFile, error) {
 			cur.file.Close()
 			break
 		}
-		if fi, err := cur.file.Stat(); err == nil && fi.Size() < pos.Offset {
+		if fi, err := cur.file.Stat(); err == nil && cur.zr == nil && fi.Size() < pos.Offset {
 			f.gap(fmt.Sprintf("%s is shorter than the saved offset %d; it was truncated and is read again from the start", cur.name, pos.Offset))
 			cur.offset, cur.head = 0, ""
 		}
@@ -327,19 +382,35 @@ func (f *File) next(cur *openFile) (*openFile, error) {
 	}
 	idx := slices.IndexFunc(cands, func(c candidate) bool { return c.inode == cur.inode })
 	if idx < 0 {
-		// cur was deleted or compressed after we opened it; we still read it
-		// to the end through the open descriptor. Continue with the oldest
-		// file written after it.
+		idx = f.place(cands, cur)
+	}
+	return f.open(cands[idx+1].path, 0)
+}
+
+// place returns the index in cands that cur, compressed or deleted since we
+// opened it, would have: that of its .gz backup, or else the one before the
+// first file rotated after it. We still read cur to its end through the open
+// descriptor.
+func (f *File) place(cands []candidate, cur *openFile) int {
+	if head := readHead(cur); head != "" {
+		if i := slices.IndexFunc(cands, func(c candidate) bool { return c.gz && f.headOf(c.path) == head }); i >= 0 {
+			return i
+		}
+	}
+	// A backup's name orders it. The live file it was has only its mtime.
+	stem := strings.TrimSuffix(cur.name, ".gz")
+	after := func(c candidate) bool { return strings.TrimSuffix(filepath.Base(c.path), ".gz") > stem }
+	if cur.name == filepath.Base(f.Path) {
 		var curMod time.Time
 		if fi, err := cur.file.Stat(); err == nil {
 			curMod = fi.ModTime()
 		}
-		idx = slices.IndexFunc(cands, func(c candidate) bool { return !c.mod.Before(curMod) }) - 1
-		if idx < -1 {
-			idx = len(cands) - 2
-		}
+		after = func(c candidate) bool { return !c.mod.Before(curMod) }
 	}
-	return f.open(cands[idx+1].path, 0)
+	if i := slices.IndexFunc(cands, after); i >= 0 {
+		return i - 1
+	}
+	return len(cands) - 2
 }
 
 func lastLineEnd(file *os.File) int64 {

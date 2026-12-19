@@ -3,6 +3,8 @@
 package source
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -218,5 +220,229 @@ func TestStartAtEnd(t *testing.T) {
 	// The line that was partial at start is read once complete, and is not JSON.
 	if r.nils != 1 || !slices.Equal(r.ids, ids("new", 1)) {
 		t.Fatalf("got %v and %d malformed", r.ids, r.nils)
+	}
+}
+
+// follow runs f in follow mode until stop is called.
+func follow(t *testing.T, f *File, from rbac.Cursor) (r *recorder, stop func()) {
+	t.Helper()
+	r = &recorder{}
+	f.Follow = true
+	f.Gap = func(m string) { r.mu.Lock(); r.gaps = append(r.gaps, m); r.mu.Unlock() }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.Run(ctx, from, r.emit) }()
+	return r, func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// settle waits until r has seen n events, then a few more polls for any it
+// should not see.
+func (r *recorder) settle(t *testing.T, n int, poll time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); r.seen() < n; time.Sleep(poll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("saw %d events, want %d", r.seen(), n)
+		}
+	}
+	time.Sleep(10 * poll)
+}
+
+// gzipFile does what --audit-log-compress does to a rotated backup: it
+// writes <backup>.gz, then removes the backup unless keep is set.
+func gzipFile(t *testing.T, path string, keep bool) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".gz", b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if keep {
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumeAcrossCompressedRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		compress []string
+	}{
+		{"middle backup compressed", []string{"", "gz"}},
+		{"every backup compressed", []string{"gz", "gz"}},
+		{"backup being compressed", []string{"plain and gz", "gz"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "audit.log")
+			f := &File{Path: path}
+			write(t, path, evs("a", 2))
+			first := run(t, f, rbac.Cursor{})
+
+			stamps := []string{"2026-12-14T09-00-00.000", "2026-12-14T09-10-00.000"}
+			write(t, path, evs("b", 2))
+			rotate(t, path, stamps[0])
+			write(t, path, evs("c", 5))
+			rotate(t, path, stamps[1])
+			write(t, path, evs("d", 2))
+			for i, stamp := range stamps {
+				if tc.compress[i] != "" {
+					gzipFile(t, filepath.Join(dir, "audit-"+stamp+".log"), tc.compress[i] == "plain and gz")
+				}
+			}
+
+			second := run(t, f, first.cursor)
+			want := slices.Concat(ids("b", 2), ids("c", 5), ids("d", 2))
+			if !slices.Equal(second.ids, want) || len(second.gaps) != 0 {
+				t.Fatalf("got %v gaps %v, want %v", second.ids, second.gaps, want)
+			}
+		})
+	}
+}
+
+// A first line longer than the part of it that identifies the file does not
+// make every poll take the file for a replaced one, and still identifies the
+// file once it is compressed.
+func TestLongFirstLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	long := fmt.Sprintf(`{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"Metadata","auditID":"long","stage":"ResponseComplete","verb":"get","requestURI":"/healthz","user":{"username":"u"},"annotations":{"pad":%q}}`+"\n", strings.Repeat("x", 1<<20))
+	write(t, path, long+evs("a", 1))
+	f := &File{Path: path, PollInterval: 5 * time.Millisecond}
+	r, stop := follow(t, f, rbac.Cursor{})
+	r.settle(t, 2, f.PollInterval)
+	stop()
+	if want := []string{"long", "a0"}; !slices.Equal(r.ids, want) || len(r.gaps) != 0 {
+		t.Fatalf("got %d events %v... and %d gaps, want %v", len(r.ids), r.ids[:min(len(r.ids), 4)], len(r.gaps), want)
+	}
+
+	write(t, path, evs("b", 1))
+	rotate(t, path, "2026-12-14T09-00-00.000")
+	gzipFile(t, filepath.Join(dir, "audit-2026-12-14T09-00-00.000.log"), false)
+	write(t, path, evs("c", 1))
+	f.Follow = false
+	r2 := run(t, f, r.cursor)
+	if want := slices.Concat(ids("b", 1), ids("c", 1)); !slices.Equal(r2.ids, want) || len(r2.gaps) != 0 {
+		t.Fatalf("resumed: got %v gaps %v, want %v", r2.ids, r2.gaps, want)
+	}
+}
+
+// Copy-and-truncate rotation that writes past the old offset before the next
+// poll: the new content is read once from its start, with a gap for the lines
+// the copy took.
+func TestTruncatedAndRewrittenPastOffset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	write(t, path, evs("old", 2))
+	f := &File{Path: path, PollInterval: 20 * time.Millisecond}
+	r, stop := follow(t, f, rbac.Cursor{})
+	r.settle(t, 2, f.PollInterval)
+
+	// A longer first line, so the old offset falls inside a line.
+	if err := os.WriteFile(path, []byte(ev("replaced")+evs("new", 5)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.settle(t, 8, f.PollInterval)
+	stop()
+	want := slices.Concat(ids("old", 2), []string{"replaced"}, ids("new", 5))
+	if !slices.Equal(r.ids, want) || r.nils != 0 || len(r.gaps) != 1 {
+		t.Fatalf("got %v, %d malformed, gaps %v; want %v and one gap", r.ids, r.nils, r.gaps, want)
+	}
+}
+
+// A backup deleted while it is read is followed by the next file in rotation
+// order, not by an older one that shares its mtime.
+func TestDeletedBackupContinuesWithTheNextFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	older := filepath.Join(dir, "audit-2026-12-14T10-00-00.000.log")
+	current := filepath.Join(dir, "audit-2026-12-14T10-00-01.000.log")
+	write(t, older, evs("old", 2))
+	write(t, path, evs("cur", 1))
+	f := &File{Path: path}
+	first := run(t, f, rbac.Cursor{})
+	write(t, path, ev("cur1"))
+	if err := os.Rename(path, current); err != nil {
+		t.Fatal(err)
+	}
+	mod := time.Date(2026, 12, 14, 10, 0, 1, 0, time.UTC)
+	for _, p := range []string{older, current} {
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := &recorder{}
+	f.Gap = func(m string) { r.gaps = append(r.gaps, m) }
+	err := f.Run(context.Background(), first.cursor, func(e *auditv1.Event, c rbac.Cursor) error {
+		if e != nil && e.AuditID == "cur1" {
+			// Pruned while open; the live file has moved on.
+			if err := os.Remove(current); err != nil {
+				return err
+			}
+			write(t, path, evs("live", 2))
+			if err := os.Chtimes(path, mod, mod); err != nil {
+				return err
+			}
+		}
+		return r.emit(e, c)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Concat([]string{"cur1"}, ids("live", 2))
+	if !slices.Equal(r.ids, want) || len(r.gaps) != 0 {
+		t.Fatalf("got %v gaps %v, want %v", r.ids, r.gaps, want)
+	}
+}
+
+func TestFollowAcrossCompressedRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	f := &File{Path: path, PollInterval: 5 * time.Millisecond}
+	rotateAndCompress := func(stamp string) {
+		rotate(t, path, stamp)
+		gzipFile(t, filepath.Join(dir, "audit-"+stamp+".log"), false)
+	}
+
+	// The file being read is compressed under a new inode; it is not read twice.
+	write(t, path, evs("a", 2))
+	r, stop := follow(t, f, rbac.Cursor{})
+	r.settle(t, 2, f.PollInterval)
+	write(t, path, evs("b", 2))
+	rotateAndCompress("2026-12-14T09-00-00.000")
+	r.settle(t, 4, f.PollInterval)
+	write(t, path, evs("c", 2))
+	r.settle(t, 6, f.PollInterval)
+	stop()
+	if want := slices.Concat(ids("a", 2), ids("b", 2), ids("c", 2)); !slices.Equal(r.ids, want) || len(r.gaps) != 0 {
+		t.Fatalf("got %v gaps %v, want %v", r.ids, r.gaps, want)
+	}
+
+	// Resumed into a .gz backup while the live file is missing for a moment.
+	write(t, path, evs("d", 2))
+	rotateAndCompress("2026-12-14T09-10-00.000")
+	r2, stop := follow(t, f, r.cursor)
+	r2.settle(t, 2, f.PollInterval)
+	write(t, path, evs("e", 1))
+	r2.settle(t, 3, f.PollInterval)
+	stop()
+	if want := slices.Concat(ids("d", 2), ids("e", 1)); !slices.Equal(r2.ids, want) || len(r2.gaps) != 0 {
+		t.Fatalf("resumed: got %v gaps %v, want %v", r2.ids, r2.gaps, want)
 	}
 }
