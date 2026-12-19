@@ -202,16 +202,20 @@ func runCollect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if w.Start.IsZero() {
+	if w.EventsSeen == 0 {
 		log.Printf("no events recorded for cluster %q yet: %d malformed, %d truncated", *cluster, w.EventsMalformed, w.EventsTruncated)
 		return nil
+	}
+	span := "no event times recorded"
+	if !w.Start.IsZero() {
+		span = "window " + w.Start.Format(time.RFC3339) + " to " + w.End.Format(time.RFC3339)
 	}
 	why := ""
 	if ignored := report.Ignored(w); len(ignored) > 0 {
 		why = " (" + strings.Join(ignored, ", ") + ")"
 	}
-	log.Printf("window %s to %s: %d events seen: %d counted, %d denied, %d ignored%s; %d malformed, %d truncated",
-		w.Start.Format(time.RFC3339), w.End.Format(time.RFC3339), w.EventsSeen, w.EventsCounted, w.EventsDenied,
+	log.Printf("%s: %d events seen: %d counted, %d denied, %d ignored%s; %d malformed, %d truncated",
+		span, w.EventsSeen, w.EventsCounted, w.EventsDenied,
 		w.EventsSeen-w.EventsCounted-w.EventsDenied, why, w.EventsMalformed, w.EventsTruncated)
 	for _, warning := range []string{report.NothingCounted(w), report.Uncredited(w)} {
 		if warning != "" {

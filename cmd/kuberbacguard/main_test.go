@@ -108,7 +108,7 @@ func seed(t *testing.T, db, cluster string) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.Flush(context.Background(), nil, rbac.Window{Cluster: cluster, EventsSeen: 1}, rbac.Cursor{Source: "file"}); err != nil {
+	if err := st.Flush(context.Background(), nil, rbac.Window{Cluster: cluster, EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "file"}); err != nil {
 		t.Fatal(err)
 	}
 }
