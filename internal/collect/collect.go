@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -107,7 +108,11 @@ func (c *Collector) RecordGap(g rbac.Gap) {
 	if g.From.IsZero() && g.To.IsZero() {
 		g.From, g.To = c.lastEvent, time.Now().UTC()
 	}
-	c.cfg.Logf("gap from %s to %s %s: %s", stamp(g.From), stamp(g.To), g.Class, g.Msg)
+	class := ""
+	if g.Class != "" {
+		class = " (" + strings.TrimPrefix(g.Class, "verb:") + ")"
+	}
+	c.cfg.Logf("gap from %s to %s%s: %s", stamp(g.From), stamp(g.To), class, g.Msg)
 	c.delta.Gaps = append(c.delta.Gaps, g)
 	c.dirty = true
 }

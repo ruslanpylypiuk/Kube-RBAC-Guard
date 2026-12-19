@@ -230,7 +230,7 @@ func lifetimeReason(g rbac.Grant, created map[rbac.ObjectRef]time.Time, w rbac.W
 		return nil
 	}
 	return []string{ref.String() + " was created at " + at.UTC().Format(time.RFC3339) + ", so it existed for only " +
-		short(max(w.End.Sub(at), 0)) + " of the " + short(w.End.Sub(w.Start)) + " window"}
+		Short(max(w.End.Sub(at), 0)) + " of the " + Short(w.End.Sub(w.Start)) + " window"}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
@@ -342,7 +342,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 
 	coveredBy := markRedundant(states, applying, usage)
 	locations := locate(states, aggregated)
-	suggestions, notes := suggest(states, locations, bootstrap)
+	suggestions, notes := suggest(states, locations, bootstrap, coveredBy)
 
 	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions}
 	for gi, st := range states {
@@ -559,7 +559,7 @@ func locate(states []*grantState, aggregated map[string]bool) []location {
 // suggest computes role edits per rule location. An edit is derived from the
 // usage of every grant at the location, so it cannot break another binding of
 // the same role.
-func suggest(states []*grantState, locations []location, bootstrap map[rbac.ObjectRef]bool) (map[int]*rbac.Suggestion, map[int]ruleNote) {
+func suggest(states []*grantState, locations []location, bootstrap map[rbac.ObjectRef]bool, coveredBy map[int][]rbac.GrantRef) (map[int]*rbac.Suggestion, map[int]ruleNote) {
 	suggestions := map[int]*rbac.Suggestion{}
 	notes := map[int]ruleNote{}
 	for _, l := range locations {
@@ -618,7 +618,7 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 			case states[gi].verdict == rbac.Unused && anyExcepted:
 				parts = append(parts, "this rule is excepted through another binding of the same role, so it stays in the role; remove this subject from the binding instead")
 			case states[gi].verdict == rbac.Redundant:
-				parts = append(parts, "every request this grant allowed was also allowed by the grants in coveredBy; it can go only while those stay")
+				parts = append(parts, coverText(coveredBy[gi]))
 			}
 			if sug == nil && note != "" {
 				parts = append(parts, note)
@@ -627,6 +627,19 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 		}
 	}
 	return suggestions, notes
+}
+
+// coverText names the grants that allowed every request a Redundant grant did.
+func coverText(covers []rbac.GrantRef) string {
+	var names []string
+	for _, c := range covers {
+		names = append(names, c.Binding.String()+" → "+c.Role.String()+" rule "+strconv.Itoa(c.RuleIndex))
+	}
+	stays := "that stays"
+	if len(names) > 1 {
+		stays = "those stay"
+	}
+	return "every request this grant allowed was also allowed by " + strings.Join(names, " and ") + "; it can go only while " + stays
 }
 
 // narrow keeps every tuple that is unobservable or excepted (for any grant

@@ -253,14 +253,14 @@ items:
 		" more in the JSON report. |",
 		"read-secrets | held by every signed-in identity and every ServiceAccount. |",
 		"- **full-control**: ",
-		"Left out: 0 of control-plane subjects hidden by default, 0 that Kubernetes manages, 0 that an exception keeps.",
+		"Left out: 0 row(s) of the 0 control-plane subject(s) hidden by default, 0 row(s) that Kubernetes manages, 0 row(s) that an exception keeps.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
 	empty := markdown("kube-system", "system:nodes")
-	if strings.Count(empty, "None.") != 3 || !strings.Contains(empty, "Left out: 2 of control-plane subjects hidden by default") || strings.Contains(empty, "| Critical") {
+	if strings.Count(empty, "None.") != 3 || !strings.Contains(empty, "Left out: 2 row(s) of the 2 control-plane subject(s) hidden by default") || strings.Contains(empty, "| Critical") {
 		t.Errorf("with only control-plane subjects\n%s", empty)
 	}
 }
@@ -269,24 +269,33 @@ items:
 // empty, and a 71h window reads 71h in the confidence line and the risks.
 func TestWindowDurationsAgree(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	row := rbac.RiskRow{Subject: rbac.Subject{Kind: rbac.KindUser, Name: "u"}, Level: rbac.High, IDs: []string{"read-secrets"}}
 	for _, c := range []struct {
 		d    time.Duration
 		want string
-	}{{24 * time.Second, "(24s)"}, {71 * time.Hour, "(71h)"}, {7 * 24 * time.Hour, "(7d)"}} {
+	}{{24 * time.Second, "24s"}, {71 * time.Hour, "71h"}, {7 * 24 * time.Hour, "7d"}} {
 		for _, observedFrom := range []time.Time{{}, start.Add(-time.Hour)} {
 			w := rbac.Window{Cluster: "c", Start: start, End: start.Add(c.d), ObservedFrom: observedFrom, EventsSeen: 1}
+			r := Build(analyze.Result{Window: w, Risks: rbac.Risks{Remove: []rbac.RiskRow{row}}}, start)
 			var b bytes.Buffer
-			if err := WriteMarkdown(&b, Build(analyze.Result{Window: w}, start)); err != nil {
+			if err := WriteMarkdown(&b, r); err != nil {
 				t.Fatal(err)
 			}
 			md := b.String()
-			for _, bad := range []string{"()", "(0s)", "0m0s", "h0m"} {
+			for _, bad := range []string{"()", "0s)", "0m0s", "h0m"} {
 				if strings.Contains(md, bad) {
 					t.Errorf("%v window: markdown has %q", c.d, bad)
 				}
 			}
-			if strings.Count(md, c.want) < 3 {
-				t.Errorf("%v window: %q appears %d times, want it in the confidence line and the risks:\n%s", c.d, c.want, strings.Count(md, c.want), md)
+			inConfidence := "(" + c.want + ")"
+			if !observedFrom.IsZero() {
+				inConfidence = "in the last " + c.want + " before"
+			}
+			if !strings.Contains(r.Confidence[0], inConfidence) {
+				t.Errorf("%v window: confidence %q lacks %q", c.d, r.Confidence[0], inConfidence)
+			}
+			if !strings.Contains(md, "Z ("+c.want+").") {
+				t.Errorf("%v window: the risks lack %q:\n%s", c.d, "("+c.want+")", md)
 			}
 		}
 	}

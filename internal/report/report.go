@@ -151,10 +151,10 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 
 func confidence(w rbac.Window) []string {
 	first := fmt.Sprintf("Usage was observed from %s to %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
-		stamp(w.Start), stamp(w.End), w.End.Sub(w.Start).Round(time.Minute))
+		stamp(w.Start), stamp(w.End), analyze.Short(w.End.Sub(w.Start)))
 	if !w.ObservedFrom.IsZero() {
 		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s to %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
-			short(w.End.Sub(w.Start)), stamp(w.Start), stamp(w.End), stamp(w.ObservedFrom))
+			analyze.Short(w.End.Sub(w.Start)), stamp(w.Start), stamp(w.End), stamp(w.ObservedFrom))
 	}
 	out := []string{
 		first,
@@ -201,12 +201,28 @@ func DataLoss(w rbac.Window) []string {
 		out = append(out, fmt.Sprintf("%d distinct webhook batch(es) were rejected as malformed or too large. The API server retries a rejected batch for about 80 seconds and then drops it, so their events are missing and may show as Unused.", n))
 	}
 	if n := w.WebhookBatches.Throttled; n > 0 {
-		out = append(out, fmt.Sprintf("%d webhook deliveries were refused with 429 because the collector was busy (each attempt counts). The API server retries them for about 80 seconds; a batch refused on every attempt is dropped, so some events may be missing and may show as Unused.", n))
+		deliveries := "deliveries were"
+		if n == 1 {
+			deliveries = "delivery was"
+		}
+		out = append(out, fmt.Sprintf("%d webhook %s refused with 429 because the collector was busy (each attempt counts). The API server retries them for about 80 seconds; a batch refused on every attempt is dropped, so some events may be missing and may show as Unused.", n, deliveries))
 	}
 	if w.EventsMalformed > 0 {
-		out = append(out, fmt.Sprintf("%d log line(s) were not valid audit events and were skipped.", w.EventsMalformed))
+		out = append(out, fmt.Sprintf("%d %s were not valid audit events and were skipped.", w.EventsMalformed, readUnits(w.Sources)))
 	}
 	return out
+}
+
+// readUnits names what the sources read: log lines, webhook events, or both.
+func readUnits(sources []string) string {
+	hook := slices.Contains(sources, "webhook")
+	switch {
+	case hook && len(sources) > 1:
+		return "log line(s) or webhook event(s)"
+	case hook:
+		return "webhook event(s)"
+	}
+	return "log line(s)"
 }
 
 func gapText(g rbac.Gap) string {
@@ -221,19 +237,6 @@ func gapText(g rbac.Gap) string {
 		span += " (" + strings.TrimPrefix(g.Class, "verb:") + ")"
 	}
 	return span + ": " + g.Msg
-}
-
-// short renders a duration as 7d, 24h or 1h30m.
-func short(d time.Duration) string {
-	const day = 24 * time.Hour
-	if d > day && d%day == 0 {
-		return fmt.Sprintf("%dd", d/day)
-	}
-	s := strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
-	if h, ok := strings.CutSuffix(s, "h0m"); ok {
-		return h + "h"
-	}
-	return s
 }
 
 func stamp(t time.Time) string {
@@ -357,7 +360,7 @@ func firstReasons(why string) string {
 }
 
 func writeRisks(b *strings.Builder, r Report) {
-	window := fmt.Sprintf("from %s to %s (%s)", stamp(r.Window.Start), stamp(r.Window.End), short(r.Window.End.Sub(r.Window.Start)))
+	window := fmt.Sprintf("from %s to %s (%s)", stamp(r.Window.Start), stamp(r.Window.End), analyze.Short(r.Window.End.Sub(r.Window.Start)))
 	b.WriteString("## Dangerous permissions\n\n")
 	for i, l := range []struct {
 		title, intro, last string
@@ -404,7 +407,8 @@ func writeRisks(b *strings.Builder, r Report) {
 	if len(named) > 0 {
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(b, "Left out: %d of control-plane subjects hidden by default, %d that Kubernetes manages, %d that an exception keeps. ", r.Risks.Hidden, r.Risks.Managed, r.Risks.Excepted)
+	fmt.Fprintf(b, "Left out: %d row(s) of the %d control-plane subject(s) hidden by default, %d row(s) that Kubernetes manages, %d row(s) that an exception keeps. ",
+		r.Risks.Hidden, r.ExcludedSubjects, r.Risks.Managed, r.Risks.Excepted)
 	b.WriteString("These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.\n\n")
 }
 
@@ -425,7 +429,7 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	if r.Summary.Excepted > 0 {
 		excepted = fmt.Sprintf(", %d excepted", r.Summary.Excepted)
 	}
-	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant%s. %d control-plane subjects hidden.\n\n",
+	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant%s. %d control-plane subject(s) hidden.\n\n",
 		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, excepted, r.ExcludedSubjects)
 
 	writeRisks(&b, r)

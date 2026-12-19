@@ -245,11 +245,11 @@ func unreadReason(w rbac.Window) []string {
 	if 2*unread <= window {
 		return nil
 	}
-	return []string{"the log was not read for " + short(unread) + " of the " + short(window) + " window"}
+	return []string{"the log was not read for " + Short(unread) + " of the " + Short(window) + " window"}
 }
 
-// short formats a duration as the report does: 7d, 23h, 1h30m, 1m, 40s.
-func short(d time.Duration) string {
+// Short formats a duration as reports do: 7d, 23h, 1h30m, 1m, 40s.
+func Short(d time.Duration) string {
 	const day = 24 * time.Hour
 	if d < time.Minute {
 		return d.Round(time.Second).String()
