@@ -132,3 +132,62 @@ for (const node of m.nodes) {
 out(res);`, &got)
 	return got
 }
+
+// A wildcard rule is one permission, so an identity bound to cluster-admin
+// that used one verb on one resource read "Uses all 1 granted permissions.
+// Nothing to trim." Its panel must say what it used and that it holds
+// dangerous access it did not use. And a role whose every rule goes is
+// removed, not narrowed: no copy offers it with no rules.
+func TestPanelTellsWhatAWildcardUsed(t *testing.T) {
+	snap, err := kube.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: everything}
+  rules: [{apiGroups: ["*"], resources: ["*"], verbs: ["*"]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: runner-admin}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: everything}
+  subjects: [{kind: ServiceAccount, name: runner, namespace: ci}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: old, namespace: demo}
+  rules: [{apiGroups: [""], resources: [services], verbs: [get]}, {apiGroups: [""], resources: [configmaps], verbs: [list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: old, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: old}
+  subjects: [{kind: ServiceAccount, name: old, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: app, namespace: demo}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: app, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}
+  subjects: [{kind: ServiceAccount, name: old, namespace: demo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "ci", Name: "runner"}
+	old := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "old"}
+	in := Inputs{Cluster: "kind", Snapshot: snap, Workloads: []kube.Workload{}, At: t0,
+		Usage:  []rbac.Usage{use(runner, "patch", "deployments.apps", "ci"), use(old, "get", "pods", "demo")},
+		Window: rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}}
+	got := panelCopies(t, in.View(0))
+
+	p := got["ci/runner"]
+	if strings.Contains(p.Text, "Nothing to trim") || !strings.Contains(p.Text, "dangerous access it did not use") || !strings.Contains(p.Text, "patch deployments.apps") {
+		t.Errorf("ci/runner panel says %q; want what it used and the dangerous access it did not", p.Text)
+	}
+	for _, c := range got["demo/old"].Copies {
+		if strings.Contains(c, "rules: []") {
+			t.Errorf("demo/old: a copy narrows role old to no rules:\n%s", c)
+		}
+	}
+}
