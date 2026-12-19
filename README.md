@@ -151,6 +151,7 @@ Every rule gets one verdict:
 <p align="center">
   <a href="#record-usage">Record usage</a> •
   <a href="#generate-a-report">Report</a> •
+  <a href="#generate-least-privilege-roles">Generate roles</a> •
   <a href="#run-it-in-your-cluster">Run in a cluster</a> •
   <a href="#test-locally">Test locally</a>
 </p>
@@ -162,6 +163,7 @@ Every rule gets one verdict:
 kuberbacguard  collect  --audit-log /var/log/kubernetes/audit.log         # tail a log file
 kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # receive the audit webhook
 kuberbacguard  report   --format markdown                                  # or --format json
+kuberbacguard  generate --subject ServiceAccount:demo/excess --out plan.yaml  # its own least-privilege roles
 kuberbacguard  serve    --listen 127.0.0.1:8080                            # web UI, /api/v1/view and exceptions
 ```
 
@@ -220,6 +222,44 @@ kuberbacguard report --cluster prod --db rbac.db --snapshot-file rbac.yaml
 # Include control-plane subjects, hidden by default
 kuberbacguard report --cluster prod --db rbac.db --include-system
 ```
+
+&nbsp;
+
+----
+
+## Generate least-privilege roles
+
+`generate` gives one identity the end state: a ClusterRole and a Role per namespace of its own, with a binding each, that grant what it used, what it may use that the audit log cannot show, and what exceptions keep. Never a wildcard it did not need in full, never anything it does not hold now. The diff against what it holds and the ordered steps to switch over are comments at the head of the YAML.
+
+```bash
+# One identity: ServiceAccount:<namespace>/<name> or User:<name>
+kuberbacguard generate --cluster prod --db rbac.db --subject ServiceAccount:demo/excess --out plan.yaml
+
+# Every User and ServiceAccount that holds a permission it would lose, as JSON with the steps
+kuberbacguard generate --cluster prod --db rbac.db --all --format json
+```
+
+```yaml
+# == ServiceAccount:demo/excess: kbg-sa-demo.excess
+# Creates Role and RoleBinding in demo (2 rules).
+# Leaves:
+#   RoleBinding demo/excess (Role demo/excess): subjects[0]; deleted at the end, as it binds no one else
+# Drops, never used:
+#   RoleBinding demo/excess → Role demo/excess rule 0: create,delete pods
+#   RoleBinding demo/excess → Role demo/excess rule 1: get secrets
+# Steps:
+#   1. Create its roles and bindings. They grant nothing it does not hold now.
+#        kubectl apply -f plan.yaml -l 'kuberbacguard.io/plan=kbg-sa-demo.excess'
+#   ...
+#   3. Take it out of the bindings it leaves. Each patch first tests the entry at its index, ...
+#   6. Once it works as before, delete the bindings it left, which now bind no one.
+---
+apiVersion: "rbac.authorization.k8s.io/v1"
+kind: "Role"
+...
+```
+
+The steps create first, check, take the identity out of its old bindings with patches that refuse a binding changed since the snapshot, check again, and delete bindings only once nothing breaks. No existing role is edited, so roles other identities use stay as they are. Kubernetes' own bindings, grants through a group and control-plane identities are left alone, each with the reason. See [phase 5 in the plan](docs/plan.md#phase-5-generated-least-privilege-roles) for what goes into the rules.
 
 &nbsp;
 
@@ -381,7 +421,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 2b.** Web UI: `serve` with sign-in, an interactive map of who uses what, and exceptions
 - [ ] **Phase 3.** EKS log source from CloudWatch Logs (done). Still to do: a run in an EKS cluster with its own IAM role. AKS and GKE later
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
-- [ ] **Phase 5.** Generated least-privilege Roles, Postgres store, multi-cluster view
+- [ ] **Phase 5.** Generated least-privilege Roles with `generate` (done). Still to do: a button in the web UI, Postgres store, multi-cluster view
 
 &nbsp;
 

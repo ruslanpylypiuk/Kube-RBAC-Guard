@@ -71,10 +71,15 @@ type Removal struct {
 	Subjects     []rbac.Subject `json:"subjects"`
 }
 
-// tuple is one element of a rule's cross product.
+// tuple is one element of a rule's cross product. Its spots say why the
+// log may not show some of its requests, and which.
 type tuple struct {
 	verb, apiGroup, resource, url string
-	reasons                       []string
+	spots                         []spot
+}
+
+func (t tuple) shape() concrete {
+	return concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
 }
 
 func (t tuple) rule(names []string) rbacv1.PolicyRule {
@@ -95,7 +100,9 @@ type tupleUse struct {
 type grantState struct {
 	grant  rbac.Grant
 	tuples []tuple
-	uses   []tupleUse
+	// whole are the reasons the log cannot vouch for any tuple of the grant.
+	whole []string
+	uses  []tupleUse
 	// relist holds the list requests the rule allows and a seen watch
 	// implies, but the window never showed.
 	relist map[concrete]bool
@@ -133,16 +140,18 @@ func expand(rule rbacv1.PolicyRule) []tuple {
 // blindSpots explains why t, a tuple of g's rule or one request it allows,
 // can be exercised through g without the log showing it. whole holds the
 // reasons that apply to every tuple of g.
-func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence) []string {
-	var out []string
+func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence) []spot {
+	var out []spot
 	if t.url != "" {
-		out = []string{"non-resource URL " + t.url + " " + delegatedURL}
+		out = []spot{{"non-resource URL " + t.url + " " + delegatedURL, []concrete{t.shape()}}}
 	} else {
-		out = tupleReasons(t.verb, t.apiGroup, t.resource)
+		out = tupleSpots(t)
 	}
-	out = append(out, whole...)
-	out = append(out, platformReasons(g, t, platforms)...)
-	return append(out, silenceReasons(t, silent)...)
+	for _, w := range whole {
+		out = append(out, spot{w, []concrete{t.shape()}})
+	}
+	out = append(out, platformSpots(g, t, platforms)...)
+	return append(out, silenceSpots(t, silent)...)
 }
 
 // noteWatch records the list request that a watch of u implies. Clients such
@@ -206,7 +215,7 @@ func relistText(list []concrete) string {
 
 // reasons explains why tuple ti, if unused, may be needed all the same.
 func (st *grantState) reasons(ti int) []string {
-	return slices.Concat(st.tuples[ti].reasons, st.relistReasons(st.tuples[ti]))
+	return slices.Concat(whys(st.tuples[ti].spots), st.relistReasons(st.tuples[ti]))
 }
 
 // nameReason explains why a resourceNames rule is unobservable: its object
@@ -250,7 +259,21 @@ func lifetimeReason(g rbac.Grant, created map[rbac.ObjectRef]time.Time, w rbac.W
 		Short(max(w.End.Sub(at), 0)) + " of the " + Short(w.End.Sub(w.Start)) + " window"}
 }
 
-func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
+// pass is one analysis up to the verdicts, before any grant is marked
+// Redundant. Analyze and Generate both fold it.
+type pass struct {
+	usage  []rbac.Usage
+	states []*grantState
+	// applying holds, per usage, the grants that allowed it.
+	applying   [][]int
+	groupsOf   map[string][]string
+	aggregated map[string]bool
+	bootstrap  map[rbac.ObjectRef]bool
+	// unread is why the whole window cannot vouch for anything, if it cannot.
+	unread []string
+}
+
+func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *pass {
 	grants := rbac.ExpandGrants(s)
 	aggregated := map[string]bool{}
 	bootstrap := map[rbac.ObjectRef]bool{}
@@ -304,11 +327,10 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
-		st := &grantState{grant: g, tuples: expand(g.Rule)}
-		whole := slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w))
-		blind := func(t tuple) []string { return blindSpots(g, t, whole, srcPlatforms, silent) }
+		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w))}
+		blind := func(t tuple) []spot { return blindSpots(g, t, st.whole, srcPlatforms, silent) }
 		for ti := range st.tuples {
-			st.tuples[ti].reasons = blind(st.tuples[ti])
+			st.tuples[ti].spots = blind(st.tuples[ti])
 		}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
@@ -352,13 +374,18 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		// a subject's exceptions are stored under its key with no binding or role
 		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
 		st.verdict, st.reason = classify(st)
-		st.dangers = dangers(st, func(t tuple) []string { return append(blind(t), st.relistReasons(t)...) })
+		st.dangers = dangers(st, func(t tuple) []string { return append(whys(blind(t)), st.relistReasons(t)...) })
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
+	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap, unread: unread}
+}
 
-	coveredBy := markRedundant(states, applying, usage)
-	locations := locate(states, aggregated)
+func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
+	ps := newPass(s, usage, w, opts)
+	states, groupsOf, bootstrap := ps.states, ps.groupsOf, ps.bootstrap
+	coveredBy := markRedundant(states, ps.applying, usage)
+	locations := locate(states, ps.aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap, coveredBy)
 
 	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s)}
@@ -383,7 +410,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 		res.Findings = append(res.Findings, f)
 	}
-	res.Unbound = unbound(grants, usage, groupsOf)
+	res.Unbound = unbound(states, usage, groupsOf)
 	res.Removals, res.Excluded, res.ManagedBindings = removals(states, groupsOf, bootstrap, opts)
 	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
 	res.Risks.Catalogue = describe(res)
@@ -391,11 +418,11 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 }
 
 // unbound returns the subjects of usage that no grant's subject covers.
-func unbound(grants []rbac.Grant, usage []rbac.Usage, groupsOf map[string][]string) []rbac.Subject {
+func unbound(states []*grantState, usage []rbac.Usage, groupsOf map[string][]string) []rbac.Subject {
 	var holders []rbac.Subject
-	for _, g := range grants {
-		if !slices.Contains(holders, g.Subject) {
-			holders = append(holders, g.Subject)
+	for _, st := range states {
+		if !slices.Contains(holders, st.grant.Subject) {
+			holders = append(holders, st.grant.Subject)
 		}
 	}
 	seen := map[rbac.Subject]bool{}
@@ -473,7 +500,7 @@ func classify(st *grantState) (rbac.Verdict, string) {
 }
 
 func hasReasons(st *grantState) bool {
-	return len(st.relist) > 0 || slices.ContainsFunc(st.tuples, func(t tuple) bool { return len(t.reasons) > 0 })
+	return len(st.relist) > 0 || slices.ContainsFunc(st.tuples, func(t tuple) bool { return len(t.spots) > 0 })
 }
 
 // markRedundant marks a Used, fully observable grant Redundant when every
@@ -699,7 +726,7 @@ func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, []concrete, b
 	for ti, t := range first.tuples {
 		literal := concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
 		original[literal] = true
-		if slices.ContainsFunc(gis, func(gi int) bool { return len(states[gi].tuples[ti].reasons) > 0 || states[gi].excepted[ti] != nil }) {
+		if slices.ContainsFunc(gis, func(gi int) bool { return len(states[gi].tuples[ti].spots) > 0 || states[gi].excepted[ti] != nil }) {
 			keep[literal] = true
 			continue
 		}

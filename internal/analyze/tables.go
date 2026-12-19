@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -102,22 +103,34 @@ var platformNames = map[string]string{"eks:": "EKS"}
 // never seen in the window is Unobservable there.
 var classTracked = []string{"eks:"}
 
-// platformReasons explains why the window's platforms never log a tuple of g.
-func platformReasons(g rbac.Grant, t tuple, platforms []string) []string {
-	var out []string
+// platformSpots explains why the window's platforms never log some requests
+// of t, a tuple of g, and which.
+func platformSpots(g rbac.Grant, t tuple, platforms []string) []spot {
+	var out []spot
 	for _, row := range platformRows {
 		if !slices.Contains(platforms, row.Platform) || !rowSubject(row.Users, row.Groups, g.Subject) ||
 			(row.Namespace != "" && g.Binding.Kind != rbac.KindClusterRoleBinding && g.Binding.Namespace != row.Namespace) ||
 			(len(row.Verbs) > 0 && t.verb != rbacv1.VerbAll && !slices.Contains(row.Verbs, t.verb)) {
 			continue
 		}
+		verbs := []string{t.verb}
+		if t.verb == rbacv1.VerbAll && len(row.Verbs) > 0 {
+			verbs = row.Verbs
+		}
+		var parts []concrete
 		var what string
 		if t.url != "" {
-			i := slices.IndexFunc(row.URLs, func(u string) bool { return urlsMeet(t.url, u) })
-			if i < 0 {
+			for _, u := range row.URLs {
+				if urlsMeet(t.url, u) {
+					what = cmp.Or(what, u)
+					for _, v := range verbs {
+						parts = append(parts, concrete{verb: v, url: narrowerURL(t.url, u)})
+					}
+				}
+			}
+			if what == "" {
 				continue
 			}
-			what = row.URLs[i]
 		} else {
 			if len(row.URLs) > 0 {
 				continue
@@ -126,23 +139,42 @@ func platformReasons(g rbac.Grant, t tuple, platforms []string) []string {
 			if !rbac.APIGroupMatches(&pattern, row.APIGroup) {
 				continue
 			}
-			i := slices.IndexFunc(row.Resources, func(r string) bool { return resourceCovers(&pattern, r) })
-			switch {
-			case len(row.Resources) == 0:
-				what = "every resource of " + row.APIGroup
-			case i < 0:
-				continue
-			default:
-				what = row.Resources[i]
+			resources := []string{t.resource}
+			what = "every resource of " + row.APIGroup
+			if len(row.Resources) > 0 {
+				resources = slices.DeleteFunc(slices.Clone(row.Resources), func(r string) bool { return !resourceCovers(&pattern, r) })
+				if len(resources) == 0 {
+					continue
+				}
+				what = resources[0]
+			}
+			for _, v := range verbs {
+				for _, r := range resources {
+					parts = append(parts, concrete{verb: v, apiGroup: row.APIGroup, resource: r})
+				}
 			}
 		}
 		who := ""
 		if len(row.Users)+len(row.Groups) > 0 {
 			who = " for " + g.Subject.String()
 		}
-		out = append(out, "the "+platformNames[row.Platform]+" audit policy does not log "+what+who)
+		out = append(out, spot{"the " + platformNames[row.Platform] + " audit policy does not log " + what + who, parts})
 	}
 	return out
+}
+
+// narrowerURL is the one of two meeting non-resource URLs that allows less:
+// a path over a prefix, and the longer of two prefixes.
+func narrowerURL(a, b string) string {
+	_, aPrefix := strings.CutSuffix(a, "*")
+	_, bPrefix := strings.CutSuffix(b, "*")
+	switch {
+	case !aPrefix:
+		return a
+	case !bPrefix || len(b) > len(a):
+		return b
+	}
+	return a
 }
 
 func rowSubject(users, groups []string, s rbac.Subject) bool {
@@ -264,14 +296,18 @@ func Short(d time.Duration) string {
 	return s
 }
 
-func silenceReasons(t tuple, sil []silence) []string {
-	var out []string
+// silenceSpots explains why the requests of t with a verb whose class went
+// unrecorded may be missing.
+func silenceSpots(t tuple, sil []silence) []spot {
+	var out []spot
 	for _, s := range sil {
+		part := t.shape()
+		part.verb = s.verb
 		switch t.verb {
 		case s.verb:
-			out = append(out, "verb "+s.verb+": "+s.why)
+			out = append(out, spot{"verb " + s.verb + ": " + s.why, []concrete{part}})
 		case rbacv1.VerbAll:
-			out = append(out, "verb * includes "+s.verb+": "+s.why)
+			out = append(out, spot{"verb * includes " + s.verb + ": " + s.why, []concrete{part}})
 		}
 	}
 	return out
@@ -296,10 +332,38 @@ func verbMatchesRow(verb, row string) bool {
 	return verb == row
 }
 
-// tupleReasons explains why one (verb, apiGroup, resource) tuple of a rule
-// can be exercised without leaving an event credited to the subject.
-func tupleReasons(verb, apiGroup, resource string) []string {
-	var out []string
+// spot is one reason the log may not show some requests of a tuple, and
+// those requests as parts of the tuple, as narrow as the reason allows: a
+// part holds a wildcard only where the reason is about all it reaches.
+type spot struct {
+	why   string
+	parts []concrete
+}
+
+func whys(spots []spot) []string {
+	out := make([]string, len(spots))
+	for i, s := range spots {
+		out[i] = s.why
+	}
+	return out
+}
+
+// constrainedVerbs are the constrained impersonation verbs that `*` stands
+// for, by the resource the API server checks each on.
+var constrainedVerbs = map[string][]string{
+	"users": {"impersonate:user-info"}, "groups": {"impersonate:user-info"}, "uids": {"impersonate:user-info"},
+	"userextras": {"impersonate:user-info"}, "serviceaccounts": {"impersonate:serviceaccount"},
+	"nodes": {"impersonate:arbitrary-node", "impersonate:associated-node"},
+}
+
+// kubeletVerbs are the verbs the kubelet checks, one per HTTP method.
+var kubeletVerbs = []string{"get", "create", "update", "patch", "delete"}
+
+// tupleSpots explains why one (verb, apiGroup, resource) tuple of a rule can
+// be exercised without leaving an event credited to the subject.
+func tupleSpots(t tuple) []spot {
+	verb, apiGroup, resource := t.verb, t.apiGroup, t.resource
+	var out []spot
 	pattern := rbacv1.PolicyRule{APIGroups: []string{apiGroup}, Resources: []string{resource}}
 	reaches := func(gr groupResource) bool {
 		if !rbac.APIGroupMatches(&pattern, gr.APIGroup) {
@@ -315,18 +379,28 @@ func tupleReasons(verb, apiGroup, resource string) []string {
 		switch {
 		case verbMatchesRow(verb, row.Verb):
 			known = true
-			out = append(out, "verb "+verb+" is "+row.Why)
+			out = append(out, spot{"verb " + verb + " is " + row.Why, []concrete{t.shape()}})
 		case verb == rbacv1.VerbAll:
+			var parts []concrete
 			for _, gr := range row.Scope {
-				if reaches(gr) {
-					out = append(out, "verb * includes "+strings.TrimSuffix(row.Verb, ":")+", "+row.Why)
-					break
+				if !reaches(gr) {
+					continue
 				}
+				verbs := []string{row.Verb}
+				if strings.HasSuffix(row.Verb, ":") {
+					verbs = constrainedVerbs[gr.Resource]
+				}
+				for _, v := range verbs {
+					parts = append(parts, concrete{verb: v, apiGroup: gr.APIGroup, resource: gr.Resource})
+				}
+			}
+			if len(parts) > 0 {
+				out = append(out, spot{"verb * includes " + strings.TrimSuffix(row.Verb, ":") + ", " + row.Why, parts})
 			}
 		}
 	}
 	if !known {
-		out = append(out, "verb "+verb+" is "+otherVerb)
+		out = append(out, spot{"verb " + verb + " is " + otherVerb, []concrete{t.shape()}})
 	}
 	if rbac.APIGroupMatches(&pattern, "") {
 		for _, row := range unobservableResources {
@@ -335,7 +409,15 @@ func tupleReasons(verb, apiGroup, resource string) []string {
 				if resource != r {
 					r = resource + " includes " + row.Resource
 				}
-				out = append(out, "resource "+r+" is "+row.Why)
+				verbs := []string{verb}
+				if verb == rbacv1.VerbAll {
+					verbs = kubeletVerbs
+				}
+				var parts []concrete
+				for _, v := range verbs {
+					parts = append(parts, concrete{verb: v, resource: row.Resource})
+				}
+				out = append(out, spot{"resource " + r + " is " + row.Why, parts})
 			}
 		}
 	}

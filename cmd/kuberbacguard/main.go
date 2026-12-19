@@ -20,6 +20,7 @@ const usage = `usage: kuberbacguard <command> [flags]
 commands:
   collect   read the audit log and record which permissions each subject used
   report    compare recorded usage with the live RBAC snapshot
+  generate  least-privilege roles and bindings for an identity, and the steps to move it to them
   serve     serve the web UI and its API
   version   print the version
 
@@ -60,6 +61,8 @@ func run() int {
 		err = runCollect(ctx, os.Args[2:])
 	case "report":
 		err = runReport(ctx, os.Args[2:], os.Stdout)
+	case "generate":
+		err = runGenerate(ctx, os.Args[2:], os.Stdout)
 	case "serve":
 		err = runServe(ctx, os.Args[2:])
 	case "version", "-version", "--version":

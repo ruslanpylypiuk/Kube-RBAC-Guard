@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources and generated least-privilege roles. Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
+Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources and generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
 
 The worst failure is a false `Unused`: it tells someone to delete a permission that is in use. Every design choice below prefers `Unobservable` over a guess.
 
@@ -782,13 +782,113 @@ Gemini 4 Neon, medium effort, on the built code. Each finding came with a failin
 - [x] e2e: the demo's unused `get secrets` heads "Remove first" with the action `EditRole`.
 - [x] UI: the list, the markers and a keyboard-only pass in headless Chrome.
 
+## Phase 5: generated least-privilege roles
+
+Goal: for one identity, the end state. Roles and bindings of its own that grant what it needs and nothing it does not hold now, what changes against what it holds, and the steps that move it there without a moment in which it lacks a permission it uses. Phases 1 and 4 say what can go, rule by rule. This phase says what is left when all of it has gone.
+
+An identity is a User or a ServiceAccount, the subjects the audit log credits. A Group makes no request of its own, so it gets no plan.
+
+### Two shapes
+
+| | A: post-processor | B: a second fold of the analysis |
+|---|---|---|
+| Where | new package `internal/generate`, reading `analyze.Result`, the usage and the snapshot | `analyze.Generate`, over the same pass as `Analyze`, with the same inputs |
+| What crosses the boundary | each permission's blind spots as rules, and whether its whole grant is in doubt: new exported fields on `Permission` | only the plan |
+| Matching requests to grants | again, with `Grant.Allows`, a second copy of the analysis' matching | the pass already knows which grants allowed each request |
+| Why a rule is kept | from the exported fields | from the same table entry that writes the reason, so the reason and the rule cannot drift |
+| Callers | `Analyze`, then `generate.Plan` with the usage and snapshot again | `Generate(snapshot, usage, window, options, subjects)` |
+
+Chosen: **B**. Each piece of state keeps one owner: what the log cannot show is decided in one place, `tables.go`, which now gives with each reason the part of the permission it is about. Nothing new is exported but the plan. `report` renders the plan as YAML and JSON, as it renders the report.
+
+### Data shape
+
+```
+Plan        {subject, skipped?, name,
+             roles[]    {namespace?, rules[] {rule, verdict: Used|Unobservable|Excepted, reason?}}
+             leave[]    {binding, role, entries[] {index, subject}, delete}
+             keep[]     {binding, role, subject, why}
+             dropped[], narrowed[]   {binding, role, ruleIndex, permission}
+             notes[]}
+```
+
+`roles` are created with a binding of the same name for the identity: the ClusterRole (no namespace) first, then one Role per namespace. The window is the output's, not each plan's. `leave` are the bindings it is taken out of, each entry as the binding spells it and at which index; `delete` when it binds no one else. `keep` are the bindings that still grant it something afterwards, and why. `dropped` and `narrowed` are the diff: the permissions of the bindings it leaves that nothing grants it in full afterwards, never used, or kept only in part. `skipped` says why there is no plan.
+
+### What the new rules hold
+
+Every recorded request of the identity that a binding it leaves allowed, as its verb, group and resource or URL, never a wildcard. A request in a namespace goes in the Role of that namespace, whatever bound it before, so a ClusterRoleBinding used in two namespaces becomes two Roles. A request with no namespace, a cluster-scoped resource or a URL goes in the ClusterRole. A rule with `resourceNames` keeps its names.
+
+Then, per permission of a binding it leaves, in that binding's scope:
+
+| Permission | Kept as |
+|---|---|
+| `Used`, `Unused` with no blind spot | only the requests above, or nothing |
+| `Excepted` | as it is: a person decided to keep it |
+| with a blind spot (`Unobservable`, or `Used` through a wildcard that has one) | the blind spots alone, each as narrow as its reason |
+| a `list` that a seen `watch` implies | that `list` on the watched resource |
+
+The blind spot of a wildcard is never the wildcard. Each reason names the requests it is about, and only those are kept:
+
+- `*` reaching `bind`, `escalate`, `use`, `approve`, `sign`, `attest`: that verb on the resources where it is checked (`bind` on `rbac.authorization.k8s.io` `roles`, `clusterroles`). `impersonate:` constrained verbs are written out (`impersonate:user-info`, `impersonate:serviceaccount`, `impersonate:arbitrary-node`, `impersonate:associated-node`).
+- A kubelet resource (`nodes/metrics`, `nodes/proxy`, ...): the resource itself, and for `*` the verbs the kubelet checks: get, create, update, patch, delete.
+- A provider policy row (EKS `events`, `/healthz*`): that row's verbs and resources.
+- A verb class the window did not deliver: that verb on the permission's resources. A silent `get` keeps `get` on `*` where the permission was `*`, because the log can rule out none of it.
+- A literal verb the log never shows, and a non-resource URL a delegating server may check: the permission as it is, since the reason is about all of it.
+
+So an idle `cluster-admin` becomes a list of narrow rules, each with the reason it stays, not `*` on `*`. The property test below checks each is inside what the identity holds.
+
+A reason about the whole grant (a binding or role created inside the window, object names not recorded for the whole window) names no part. The plan does not replace such a binding: the identity stays in it, under `keep`, and generating again after a full window replaces it. A window whose log went unread for more than half of it gets no plan.
+
+### What is never replaced
+
+- A hidden control-plane identity (`system:kube-*`, nodes, `kube-system` ServiceAccounts, ...): Kubernetes or the provider owns its RBAC. `skipped` says so, and `--all` leaves it out.
+- A binding Kubernetes manages (`kubernetes.io/bootstrapping=rbac-defaults`, `rbac.authorization.kubernetes.io/autoupdate=true`): the API server restores it. It stays, under `keep`. A binding of one's own to a managed role is replaced: the identity moves, the role is untouched.
+- A grant through a Group: membership is the identity provider's, not RBAC. It stays, under `keep`. A request it allows on every request of its kind is not copied into the new roles.
+- No existing role is ever edited, so a role other identities use is never touched. The identity is taken out of its bindings; other subjects stay.
+
+### Names
+
+Every object is named after the identity: `kbg-sa-<namespace>.<name>` for a ServiceAccount, `kbg-user-<name>` for a User, and labelled `kuberbacguard.io/plan=<that name>`, so one plan's objects are applied, listed and taken back together. The dot is unambiguous because a namespace has none, where a dash would make `team-a/bot` and `team/a-bot` one name. A name that is not already lowercase letters, digits, `-` and `.` is folded to them and gets 8 hex characters of the SHA-256 of the identity, and so does one longer than 63 characters, cut to fit. Names are valid DNS subdomains and label values.
+
+Generating again gives the same names, so applying again updates the objects in place, and a binding of that name already bound to the identity is a target, not a binding to leave. An object of that name that grants anyone else stops the plan: `skipped` names it.
+
+### Steps
+
+1. Create the new roles and bindings: `kubectl apply -f plan.yaml -l kuberbacguard.io/plan=<name>`, so that one plan of an `--all` file is applied alone.
+2. Check the new bindings exist and name the identity: `kubectl get clusterrolebindings,rolebindings -A -l ... -o wide`.
+3. Take the identity out of each binding in `leave` with a JSON patch that first tests every entry at its index, then removes them from the last, so a binding changed since the snapshot is refused, not edited blind.
+4. Check what the identity can do now: `kubectl auth can-i --list --as=<identity> -n <namespace>` for each namespace of the plan.
+5. If a request it needs is refused, put it back: the inverse `add` patches.
+6. Delete the bindings in `leave` marked `delete`, which now bind no one.
+
+Every name in a command is single-quoted when it holds anything but letters, digits and `_.:@+,/-`, and written as `kind/name` so a name such as `--all` is no flag. Every YAML value is double-quoted with everything but printable ASCII escaped, as YAML folds U+0085, U+2028 and U+2029 inside quotes. With a control character or a line separator in a name a step prints no command, only what to do by hand, and a comment shows the name escaped.
+
+### Output
+
+`kuberbacguard generate --subject ServiceAccount:demo/excess` (or `User:alice`), or `--all` for every User and ServiceAccount whose plan takes a permission away, with the input flags of `report`: `--db`, `--cluster`, `--snapshot-file`, `--kubeconfig`, `--context`, `--ignore-exceptions`, and `--out`. The default YAML is appliable as it is, `kubectl apply -f plan.yaml`: per plan, the diff and the steps are comments ahead of its documents, and each rule follows a comment with its verdict and reason. The steps read the YAML as the `--out` file, or `plan.yaml` when it goes to stdout. `--format json` gives the window, the file the steps read, and per plan the plan and its steps. `--subject` for an identity with no plan exits with the reason; `--all` lists such identities with theirs.
+
+### The lever
+
+A property test over the clusters the phase 1 safety test generates, with literal unobservable verbs, URLs, cluster-admin-like rules and exceptions added (`TestFollowingAPlanKeepsUseAndGrantsNothingNew`, 500 clusters). For every identity, after following its plan as an operator would (apply, leave, delete):
+
+1. every recorded request of the identity is still allowed, and so is every recorded request of everyone else;
+2. the created roles allow nothing the identity's current grants do not: every request a created rule allows, over all the values the cluster names and one it does not, is allowed now;
+3. the identity holds nothing through its own old bindings, except those under `keep`;
+4. every request a created rule allows is needed: recorded, a list a recorded watch implies, inside a blind spot, or kept by an exception;
+5. every permission the analysis reads `Excepted`, or `Unobservable` without a wildcard, is still allowed.
+
+It was committed failing against a stub. Mutants that keep a wildcard whole, scope used requests cluster-wide, trust a group the identity was not always seen in, ignore exceptions, drop implied lists or delete shared bindings each fail it or a focused test.
+
+### Out of scope for phase 5
+
+A button in the web UI, the Postgres store and the multi-cluster view. Checking that a namespace still exists before creating a Role in it.
+
 ## Later phases
 
 - Phase 2 follow-up: credit kubelet checks (`nodes/*`) from the bodies of SubjectAccessReviews. A self-managed cluster needs an audit policy rule at `level: Request` for `subjectaccessreviews` only. The EKS and GKE policies already log them with bodies (inferred from the policies).
 - Managed clusters, deferred from phase 3: push paths for large clusters, folding EKS role sessions into their role, crediting a Google Group on GKE from the group named in the `authorization.k8s.io/reason` label, and a UI export in place of the dropped HTML report.
 - **AKS** (designed in the phase 3 draft, deferred). Read the diagnostic setting `kube-audit` from a storage account, container `insights-logs-kube-audit`, one append blob per hour at `resourceId=<CLUSTER RESOURCE ID>/y=/m=/d=/h=/m=00/PT1H.json`, with List Blobs and ranged Get Blob; `properties.log` holds the Event JSON, so the decoder and the file source's byte-offset cursor apply. Not the `AKSAudit` table: it has no impersonated user, so an impersonated subject's grant would read `Unused`. Not `kube-audit-admin`: it drops `get` and `list` (refuse to start when only that container exists). Not Log Analytics, where Microsoft warns of "substantial cost" for `kube-audit`. Delivery "usually 3 to 10 minutes", "not completely lossless". The policy is not published, so a capture's probe finds the observability rows. Usernames are Entra UPNs, or object IDs for other tenants; groups are Entra object IDs. Credentials: Entra Workload ID (`azure.workload.identity/client-id`, pod label `azure.workload.identity/use: "true"`), role `Storage Blob Data Reader` on the container. `azidentity` with REST adds 1.26 MiB (`azblob` 4.44). Review fixes to carry: keep a blob open until 24 hours after its `Last-Modified`, not by the hour in its path, which is the generation time (Opus 7); uppercase the resource ID in the prefix, list by day, and keep a watermark so `--since 168h` and outages over 24 hours are read or recorded as gaps (Gemini 2); a shrunken blob reread from the start may double-count, which is safe (Opus 12).
 - **GKE** (designed in the phase 3 draft, deferred). Cloud Logging `entries.list` over REST, `resource.type="k8s_cluster"`: creates, updates and deletes in `cloudaudit.googleapis.com%2Factivity` (400 days), reads and status updates in `%2Fdata_access` (30 days), which is off by default and needs `ADMIN_READ`, `DATA_READ` and `DATA_WRITE` on. The record is a `LogEntry` with an `AuditLog`, so a pure mapper rebuilds the Event: verb from the last segment of `methodName`; object from `resourceName` parsed by `RequestInfoFactory` fed a synthetic `GET`, since a create's `resourceName` includes the object name (Gemini 6); user from `principalEmail`; groups derived from the username for both the user and the impersonated user (Gemini 5); impersonation from `authoritySelector`; stage from `operation.first`/`last`; decision from the label or `authorizationInfo[].granted`; bodies left out by the `fields` mask. Entries carry no groups, so Group-bound grants read `Unobservable`. Read in one pass over `receiveTimestamp` windows instead of two passes over `timestamp` (Gemini 4, Opus 9), `pageSize` 1000 (Gemini 6), within 60 requests a minute. `gke:*` coverage classes need a `RecordSeen` callback (Gemini 5), added only once a capture proves `permissionType` (Opus 13, Gemini 7). Credentials: Workload Identity Federation, `roles/logging.privateLogViewer`. REST with `x/oauth2/google` adds 0.19 MiB. Sources: [GKE audit logging](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging), [the GKE policy](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/audit-policy), [entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list), [AKS resource logs and the blob path](https://learn.microsoft.com/en-us/azure/azure-monitor/platform/resource-logs), [the AKSAudit table](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aksaudit), Falco's [k8saudit-gke](https://github.com/falcosecurity/plugins/blob/main/plugins/k8saudit-gke/pkg/k8sauditgke/convert.go) and [k8saudit-aks](https://github.com/falcosecurity/plugins/blob/main/shared/go/azure/eventhub/processor.go).
-- Phase 5: generate least-privilege Role YAML and a diff against the current role. Multi-cluster store in Postgres.
+- Phase 5 follow-up: a "Generate roles" button in the web UI. Multi-cluster store in Postgres.
 - Web UI, deferred from the review of the built UI: last-use time per permission in the view (needs a schema change to keep it per permission); interning the repeated strings of the view JSON; fewer allocations in the analyze hot loop, and listing the Kubernetes resources in parallel.
 
 ## Out of scope for phase 1

@@ -85,6 +85,9 @@ func auditEvents(reqs []request) []*auditv1.Event {
 			ResponseStatus:           &metav1.Status{Code: code},
 			Annotations:              map[string]string{"authorization.k8s.io/decision": "allow"},
 		}
+		if k.NonResourceURL != "" {
+			out[i].ObjectRef, out[i].RequestURI = nil, k.NonResourceURL
+		}
 	}
 	return out
 }
@@ -92,6 +95,14 @@ func auditEvents(reqs []request) []*auditv1.Event {
 // analyze collects c's requests in two runs, so the store merges the counts
 // of one key, and analyses the result.
 func (p *pipeline) analyze(c cluster) Result {
+	p.t.Helper()
+	usage, w := p.collect(c)
+	return Analyze(c.snap, usage, w, Options{IncludeSystem: true})
+}
+
+// collect runs c's requests through the collector in two runs, so the store
+// merges the counts of one key, and returns what the store holds.
+func (p *pipeline) collect(c cluster) ([]rbac.Usage, rbac.Window) {
 	p.t.Helper()
 	p.n++
 	name := fmt.Sprint("c", p.n)
@@ -108,7 +119,7 @@ func (p *pipeline) analyze(c cluster) Result {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	return Analyze(c.snap, usage, w, Options{IncludeSystem: true})
+	return usage, w
 }
 
 // denied returns the requests that the RBAC left after following res no
@@ -421,6 +432,9 @@ func showRules(b *strings.Builder, rules []rbacv1.PolicyRule) {
 		if len(r.ResourceNames) > 0 {
 			fmt.Fprintf(b, " names %q", r.ResourceNames)
 		}
+		if len(r.NonResourceURLs) > 0 {
+			fmt.Fprintf(b, " urls %q", r.NonResourceURLs)
+		}
 		b.WriteString("\n")
 	}
 }
@@ -438,6 +452,9 @@ func showRequest(r request) string {
 	s := fmt.Sprintf("%s %s %s/%s", k.Subject.Username(), k.Verb, k.APIGroup, k.CombinedResource())
 	if k.Namespace != "" {
 		s += " ns=" + k.Namespace
+	}
+	if k.NonResourceURL != "" {
+		s = fmt.Sprintf("%s %s %s", k.Subject.Username(), k.Verb, k.NonResourceURL)
 	}
 	if k.Name != "" {
 		s += " name=" + k.Name
