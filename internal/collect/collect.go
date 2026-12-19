@@ -6,6 +6,7 @@ package collect
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -24,7 +25,9 @@ type Source interface {
 }
 
 type Store interface {
-	Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error // one transaction
+	// Flush commits in one transaction. An error whose Temporary method
+	// reports true, such as the database locked by another writer, is retried.
+	Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error
 	Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error)
 	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
 }
@@ -62,6 +65,10 @@ type Config struct {
 	Logf     func(format string, args ...any)
 }
 
+// maxBusyFlushes is how many flushes in a row may find the store busy, each
+// after the store waited for the lock, before the collector stops.
+const maxBusyFlushes = 3
+
 type Collector struct {
 	cfg   Config
 	store Store
@@ -75,6 +82,8 @@ type Collector struct {
 	named      map[[2]string]time.Time
 	patterns   []rbac.NamedResource
 	lastEvent  time.Time
+	// busy counts the flushes in a row that found the store busy.
+	busy int
 	// failed is the first store error. After it nothing is committed again,
 	// so no event emitted before it can be acknowledged by a later flush. It
 	// is atomic so that Err, which /healthz calls, never waits for a flush.
@@ -219,7 +228,11 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	}
 	final, finalCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer finalCancel()
-	if err := c.Flush(final); err != nil {
+	err = c.Flush(final)
+	for err != nil && c.Err() == nil && final.Err() == nil {
+		err = c.Flush(final) // the store was busy; it already waited for the lock
+	}
+	if err != nil {
 		return fmt.Errorf("final flush: %w", err)
 	}
 	return runErr
@@ -291,7 +304,8 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 // transaction. It returns nil only when everything emitted before the call is
 // committed, so a source that acknowledges deliveries may ack after it. A
 // store error is permanent for this collector and stops its run; a flush
-// interrupted by ctx keeps the deltas for the next one.
+// interrupted by ctx, or one that found the store busy fewer than
+// maxBusyFlushes times in a row, keeps the deltas for the next one.
 func (c *Collector) Flush(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -317,20 +331,32 @@ func (c *Collector) Flush(ctx context.Context) error {
 	err := c.store.Flush(ctx, deltas, w, cursor)
 	c.cfg.Observer.Flushed(time.Since(began), err)
 	if err != nil {
-		if ctx.Err() == nil {
-			c.failed.Store(&err)
-			c.cfg.Logf("flush failed, stopping: %v", err)
-			if c.stop != nil {
-				c.stop()
-			}
+		if ctx.Err() != nil {
+			return err
+		}
+		if temporary(err) && c.busy+1 < maxBusyFlushes {
+			c.busy++
+			c.cfg.Logf("flush found the store busy (%d of %d tries), keeping the counts for the next: %v", c.busy, maxBusyFlushes, err)
+			return err
+		}
+		c.failed.Store(&err)
+		c.cfg.Logf("flush failed, stopping: %v", err)
+		if c.stop != nil {
+			c.stop()
 		}
 		return err
 	}
+	c.busy = 0
 	c.usage = map[rbac.AccessKey]*rbac.Usage{}
 	c.resetDelta()
 	c.dirty = false
 	c.cfg.Observer.PendingKeys(0)
 	return nil
+}
+
+func temporary(err error) bool {
+	var t interface{ Temporary() bool }
+	return errors.As(err, &t) && t.Temporary()
 }
 
 func (c *Collector) resetDelta() {

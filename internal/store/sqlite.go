@@ -17,7 +17,8 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+	"modernc.org/sqlite" // also registers the "sqlite" database/sql driver
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
@@ -238,7 +239,22 @@ func keyArgs(k rbac.AccessKey) []any {
 
 // Flush adds deltas to the stored counts, merges the window delta and saves
 // the cursor, all in one transaction. w carries counters since the last flush.
-func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) (err error) {
+// A flush that found the database locked by another connection for longer
+// than busyTimeout fails with an error whose Temporary method reports true.
+func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
+	err := s.flush(ctx, deltas, w, c)
+	if se := (*sqlite.Error)(nil); errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY {
+		return busyError{err}
+	}
+	return err
+}
+
+type busyError struct{ error }
+
+func (e busyError) Unwrap() error { return e.error }
+func (busyError) Temporary() bool { return true }
+
+func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
