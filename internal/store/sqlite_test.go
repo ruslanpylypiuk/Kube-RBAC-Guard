@@ -156,6 +156,54 @@ func TestFlushWaitsForAnotherWriter(t *testing.T) {
 	}
 }
 
+// A flush that finds the database locked for longer than the store waits
+// fails with an error the collector retries; other errors are not.
+func TestFlushLockedPastTheWaitIsTemporary(t *testing.T) {
+	defer func(d time.Duration) { busyTimeout = d }(busyTimeout)
+	busyTimeout = 50 * time.Millisecond
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	other, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	conn, err := other.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM exceptions`); err != nil {
+		t.Fatal(err)
+	}
+	temporary := func(err error) bool {
+		var temp interface{ Temporary() bool }
+		return errors.As(err, &temp) && temp.Temporary()
+	}
+	err = s.Flush(ctx, []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "a"})
+	if err == nil || !temporary(err) {
+		t.Fatalf("flush while another connection holds the lock: %v, want a temporary error", err)
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(ctx, []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "a"}); err != nil {
+		t.Fatalf("flush once the lock is free: %v", err)
+	}
+	err = s.Flush(ctx, []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "other"}, rbac.Cursor{Source: "a"})
+	if err == nil || temporary(err) {
+		t.Fatalf("flush of a usage for another cluster: %v, want a permanent error", err)
+	}
+}
+
 // The database is the file named, whatever URI characters its name holds.
 func TestOpenPathWithURICharacters(t *testing.T) {
 	ctx := context.Background()

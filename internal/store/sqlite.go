@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS exceptions (
 	created_at        BIGINT NOT NULL
 );`
 
+// busyTimeout is how long a write waits for another connection's write lock.
+var busyTimeout = 10 * time.Second
+
 type SQLite struct {
 	db *sql.DB
 	// missing maps "table.column" to the value a column a later version
@@ -106,7 +109,7 @@ func Open(path string) (*SQLite, error) {
 	}
 	// A deferred transaction that reads before it writes gets SQLITE_BUSY at
 	// once, without busy_timeout, when another connection writes meanwhile.
-	db, err := sql.Open("sqlite", uri(path, "_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_txlock=immediate"))
+	db, err := sql.Open("sqlite", uri(path, fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_txlock=immediate", busyTimeout.Milliseconds())))
 	if err != nil {
 		return nil, err
 	}

@@ -336,3 +336,59 @@ func TestErrDoesNotWaitForAFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// errBusy is the store's error for a database another writer held locked for
+// longer than the store waits.
+type errBusy struct{}
+
+func (errBusy) Error() string   { return "database is locked (5) (SQLITE_BUSY)" }
+func (errBusy) Temporary() bool { return true }
+
+// busyStore refuses its next busy flushes as locked.
+type busyStore struct {
+	*store.SQLite
+	busy, calls int
+}
+
+func (s *busyStore) Flush(ctx context.Context, d []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
+	s.calls++
+	if s.busy > 0 {
+		s.busy--
+		return errBusy{}
+	}
+	return s.SQLite.Flush(ctx, d, w, c)
+}
+
+// A database another writer keeps locked for a while is retried: the counts
+// commit once it is free, and the collector does not stop.
+func TestBusyStoreIsRetried(t *testing.T) {
+	lines := stream(20)
+	wantU, wantW := uninterrupted(t, lines)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	appendFile(t, path, lines)
+	st := &busyStore{SQLite: openStore(t, dir), busy: 2}
+	file := &source.File{Path: path}
+	if err := collect(t, st, file, file.ID()); err != nil {
+		t.Fatalf("run with a store busy for two flushes: %v", err)
+	}
+	gotU, gotW := result(t, st.SQLite)
+	compare(t, gotU, gotW, wantU, wantW)
+}
+
+// One that stays locked stops the collector after a few tries, like any
+// other store error.
+func TestStoreBusyTooLongStops(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	appendFile(t, path, stream(4))
+	st := &busyStore{SQLite: openStore(t, dir), busy: 1000}
+	file := &source.File{Path: path}
+	c := New(Config{Cluster: "kind", SourceID: file.ID(), FlushInterval: time.Hour}, st)
+	if err := c.Run(context.Background(), file); !errors.As(err, new(errBusy)) {
+		t.Fatalf("run with a store that stays busy returned %v", err)
+	}
+	if st.calls != 3 || c.Err() == nil {
+		t.Fatalf("%d flushes tried, Err %v; want 3 and the busy error", st.calls, c.Err())
+	}
+}

@@ -278,3 +278,27 @@ func writeEmpty(t *testing.T) string {
 	appendFile(t, path, nil)
 	return path
 }
+
+// A batch whose commit finds the database locked gets 500 and the collector
+// keeps running: the sender's retry commits it, counted once.
+func TestWebhookBusyStoreIsRetried(t *testing.T) {
+	lines := stream(40)
+	first, second := lines[:20], lines[20:]
+	wantU, wantW := uninterrupted(t, lines)
+	st := &busyStore{SQLite: openStore(t, t.TempDir())}
+
+	run := startWebhook(t, st)
+	if code := run.post(t, eventList(first)); code != http.StatusOK {
+		t.Fatalf("first batch = %d", code)
+	}
+	st.busy = 1
+	if code := run.post(t, eventList(second)); code/100 == 2 {
+		t.Fatalf("batch answered %d although its commit found the database locked", code)
+	}
+	if code := run.post(t, eventList(second)); code != http.StatusOK {
+		t.Fatalf("retried batch = %d", code)
+	}
+	run.finish(t)
+	gotU, gotW := result(t, st.SQLite)
+	compare(t, gotU, withoutBatches(gotW), wantU, wantW)
+}
