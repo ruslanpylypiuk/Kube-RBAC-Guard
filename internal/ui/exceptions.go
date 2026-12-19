@@ -196,6 +196,11 @@ func (s *Server) granted(t rbac.Target) (int, string) {
 	gen := s.gen
 	s.mu.Unlock()
 	cur, err := s.current(gen)
+	if err == nil && cur.in.Window.EventsSeen == 0 {
+		// read while the collector had recorded nothing: it may have since
+		s.expire(cur)
+		cur, err = s.current(gen)
+	}
 	if err != nil {
 		return http.StatusServiceUnavailable, "cannot read the cluster's RBAC to check the exception: " + err.Error()
 	}

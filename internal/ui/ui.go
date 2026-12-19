@@ -518,6 +518,18 @@ func (s *Server) replace(next *inputs) *inputs {
 	return next
 }
 
+// expire makes cur stale if it is still the cached inputs, so the next
+// view reads them anew.
+func (s *Server) expire(cur *inputs) {
+	s.mu.Lock()
+	if s.cur == cur {
+		stale := *cur
+		stale.expires = time.Time{}
+		s.cur = &stale
+	}
+	s.mu.Unlock()
+}
+
 // invalidate makes the cached inputs stale, so the next view rereads the
 // exceptions and derives its view again.
 func (s *Server) invalidate() {
