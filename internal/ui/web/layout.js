@@ -32,17 +32,18 @@ function regionsOf(nodes) {
   return regions.sort((a, b) => (a.ns === CLUSTER) - (b.ns === CLUSTER) || b.workloads.length - a.workloads.length || a.ns.localeCompare(b.ns));
 }
 
-/* One region: workloads in a staggered grid, identities without pods in a quieter row below. */
-function blockFor(region, compact) {
+/* One region: workloads in a staggered grid, identities without pods in a quieter row below. Identities have names
+   while there are few, or, with nameCols, always, in at most that many columns: an open namespace names everyone in it. */
+function blockFor(region, compact, nameCols = 0) {
   const W = region.workloads, S = region.identities;
   const cw = compact ? 56 : 148, ch = compact ? 52 : 106;
   const cols = Math.max(1, Math.min(W.length, Math.ceil(Math.sqrt(W.length * (compact ? 2.4 : 1.7)))));
   const rows = Math.ceil(W.length / cols);
   const gridW = W.length ? cols * cw + (rows > 1 ? cw / 2 : 0) : 0;
-  const labeled = S.length <= 8 && !compact;
-  const icw = labeled ? 128 : 28, ich = labeled ? 56 : 28;
+  const labeled = nameCols > 0 || (S.length <= 8 && !compact);
+  const icw = labeled ? (compact ? 104 : 128) : 28, ich = labeled ? (compact ? 48 : 56) : 28;
   const titleW = (region.ns === CLUSTER ? 0 : 22) + textWidth(region.title, F_TITLE) + 12 + textWidth(region.sub, F_SUB);
-  const innerW = Math.max(gridW, titleW, Math.min(S.length, labeled ? 4 : 14) * icw);
+  const innerW = Math.max(gridW, titleW, Math.min(S.length, nameCols || (labeled ? 4 : 14)) * icw);
   const icols = Math.max(1, Math.floor(innerW / icw)), irows = Math.ceil(S.length / icols);
   const gridTop = TITLE + 8, identityTop = gridTop + rows * ch + (rows ? 4 : 0);
   const items = [];
@@ -115,8 +116,11 @@ export function layout(nodes, { hideSystem, ns, W, H, top = 0 }) {
     L.single = (ns && regions.find(r => r.ns === ns)) || null;
     if (L.single) {
       L.ns = L.single.ns;
-      pick = bestShelf([blockFor(L.single, false)], 0, area.w, area.h - 30, 1.15);
-      if (pick.s < CROWDED_BELOW) pick = bestShelf([blockFor(L.single, true)], 0, area.w, area.h - 30, 1.4);
+      // the widest that is drawn largest: fewer columns of names suit a narrow window
+      const tries = compact => [4, 3, 2, 1].map(cols => bestShelf([blockFor(L.single, compact, cols)], 0, area.w, area.h - 30, compact ? 1.4 : 1.15));
+      const best = list => list.reduce((a, b) => b.s > a.s + 1e-6 ? b : a);
+      pick = best(tries(false));
+      if (pick.s < CROWDED_BELOW) pick = best(tries(true));
     } else {
       const bubbles = regions.map(region => {
         const n = region.workloads.length || region.identities.length;

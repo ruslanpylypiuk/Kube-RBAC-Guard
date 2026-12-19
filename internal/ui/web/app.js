@@ -8,7 +8,7 @@ import {
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy, exceptTarget, exceptForm, exceptText, showAll, grantText } from './panel.js';
+import { drawPanel, handleCopy, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
 /* The idle threshold with none in the link. Weekly jobs, such as backups and reports, are the longest common regular
@@ -64,7 +64,7 @@ function showStatus(kind, title, text, action) {
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
   $('#foot').hidden = true;
-  $('#notice').hidden = $('#loss').hidden = true;
+  $('#notice').hidden = $('#loss').hidden = $('#stale').hidden = true;
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
   document.body.classList.remove('pinned');
   $('#crumb').hidden = true;
@@ -206,7 +206,7 @@ function drawLegend(focused) {
       + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: unused, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + `<span><i class="chip unobs">get</i>not observable, keep</span>`
-    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg>share of granted permissions ${M.unusedLabel}, roles Kubernetes manages aside</span>`
+    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg><span>share of granted permissions ${M.unusedLabel}<span class="aside">, roles Kubernetes manages aside</span></span></span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
       + (L && L.visible.some(n => n.atRisk) ? `<span>${markHtml('danger')}dangerous access</span>` : '')
       + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(observedWindow(w))} of audit log${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
@@ -337,7 +337,7 @@ svg.addEventListener('click', e => {
 });
 
 /* ---------- camera: drag to pan, wheel or pinch to zoom, buttons and keys for both ---------- */
-const SLOP = 4, STEP = 1.4, MARGIN = 96;
+const SLOP = 4, STEP = 1.4;
 let held = false;          // the user moved the camera since the last pin, so a pinned chain no longer slides the map
 let swallowClick = false;  // the click that ends a drag is not a click on what it ends over
 let moved = false, settleTimer = 0;
@@ -345,10 +345,13 @@ const pointers = new Map();
 const dragging = () => svg.classList.contains('dragging');
 const zoomRange = () => [L.fit.s * .5, Math.max(3, L.fit.s * 1.5)];
 
-// keeps some of the map on screen, so it cannot be lost off an edge
+// keeps a third of the map, or of the window when the map is larger, between the header and the footer
+const BAR_H = 60, FOOT_H = 40;
 function clampPan() {
-  L.tx = clamp(L.tx, MARGIN - L.size.w * L.s, L.W - MARGIN);
-  L.ty = clamp(L.ty, MARGIN - L.size.h * L.s, L.H - MARGIN);
+  const w = L.size.w * L.s, h = L.size.h * L.s, top = BAR_H + L.top, bottom = L.H - FOOT_H;
+  const kx = Math.min(w, L.W) / 3, ky = Math.min(h, bottom - top) / 3;
+  L.tx = clamp(L.tx, kx - w, L.W - kx);
+  L.ty = clamp(L.ty, top + ky - h, bottom - ky);
 }
 function restoreCamera({ k, cx, cy }) {
   L.s = clamp(L.fit.s * k, ...zoomRange());
@@ -560,10 +563,15 @@ function syncExcept() {
   const all = draft.target.kind === 'subject' || (!!scope && scope.value === 'subject');
   // all findings of an identity must lapse
   const durations = [...form.elements.duration];
-  for (const input of durations) input.disabled = all && !M.exceptionDurations.find(d => d.name === input.value).ms;
+  for (const input of durations) {
+    input.disabled = all && !M.exceptionDurations.find(d => d.name === input.value).ms;
+    const label = input.closest('label');
+    label.title = input.disabled ? NEVER_WHY : label.textContent;
+  }
   if (durations.some(input => input.checked && input.disabled)) durations.findLast(input => !input.disabled).checked = true;
+  form.querySelector('.never-why').hidden = !durations.some(input => input.disabled);
   const t = exceptText(draft.target, draft.node, all, M.exceptionDurations.find(d => d.name === form.elements.duration.value));
-  dlg.querySelector('.target').textContent = t.what;
+  dlg.querySelector('.target').innerHTML = targetHtml(t);
   dlg.querySelector('.effect').textContent = t.effect;
   dlg.querySelector('.until').textContent = t.until;
   form.querySelector('.primary').textContent = t.action;
@@ -627,21 +635,23 @@ dlg.addEventListener('submit', async e => {
     return;
   }
   closeExcept(false);
-  showToast(`Excepted ${all ? `all of ${node.name}` : target.short} ${untilText(created[0])}`, created.map(x => x.id), origin);
+  const ids = created.map(x => x.id);
+  showToast(`Excepted ${all ? `all of ${node.name}` : target.short} ${untilText(created[0])}`,
+    { run: () => removeAll(ids), done: 'Exception removed', origin });
   await afterChange(`[data-remove="${CSS.escape(created[0].id)}"]`, 'h2').catch(() => {});
 });
 
-/* ---------- the toast after a save: what was excepted, and Undo, which removes it again ---------- */
+/* ---------- the toast after a change: what changed, and Undo, which changes it back ---------- */
 const TOAST_MS = 8000;
 let toastTimer = 0;
-let undoable = null; // what Undo removes: { ids, origin }, origin finding the opener again
-function showToast(text, ids, origin) {
+let undoable = null; // { run, done, origin }: what Undo does, what the toast says after it, and the selector focus goes back to
+function showToast(text, undo = null) {
   clearTimeout(toastTimer);
   toasts.innerHTML = `<div class="toast">${markHtml('excepted')}<span class="msg">${esc(text)}</span>`
-    + (ids ? `<button class="undo" type="button">Undo</button>` : '')
+    + (undo ? `<button class="undo" type="button">Undo</button>` : '')
     + `<button class="btn icon" type="button" data-dismiss aria-label="Dismiss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button></div>`;
-  undoable = ids ? { ids, origin } : null;
-  armToast(ids ? TOAST_MS : 3000);
+  undoable = undo;
+  armToast(undo ? TOAST_MS : 3000);
 }
 function armToast(ms) {
   clearTimeout(toastTimer);
@@ -666,16 +676,13 @@ toasts.addEventListener('click', async e => {
   if (!toast) return;
   if (e.target.closest('[data-dismiss]')) return hideToast();
   if (!e.target.closest('.undo') || !undoable || toast.classList.contains('busy')) return;
-  const { ids, origin } = undoable;
+  const { run, done, origin } = undoable;
   busy(toast, true);
   try {
-    for (const id of ids) {
-      // already removed elsewhere is as good as undone
-      try { await changeException('DELETE', { id }); } catch (err) { if (err.status !== 404) throw err; }
-    }
+    await run();
     await load(true);
-    const back = document.querySelector(origin);
-    showToast('Exception removed', null);
+    const back = origin && document.querySelector(origin);
+    showToast(done);
     if (back) back.focus({ preventScroll: true });
   } catch (err) {
     busy(toast, false);
@@ -685,11 +692,26 @@ toasts.addEventListener('click', async e => {
 });
 toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); hideToast(); } });
 
+async function removeAll(ids) {
+  // already removed elsewhere is as good as undone
+  for (const id of ids) {
+    try { await changeException('DELETE', { id }); } catch (err) { if (err.status !== 404) throw err; }
+  }
+}
+/* Removes exception e; the toast's Undo puts it back as it was: its scope, reason and end date. */
+async function removeOne(e, origin) {
+  await changeException('DELETE', { id: e.id });
+  const body = { subject: e.subject, scope: e.scope, reason: e.reason || '' };
+  if (e.scope.kind !== 'subject') Object.assign(body, { binding: e.binding, role: e.role });
+  if (e.until) body.until = e.until; else body.duration = 'never';
+  showToast(`Removed the exception for ${scopeText(e.scope)} of ${e.subject.name}`,
+    { run: () => changeException('POST', { body }), done: 'Exception restored', origin });
+}
 async function removeException(button) {
-  const item = button.closest('li');
+  const item = button.closest('li'), e = M.exceptions.get(button.dataset.remove);
   busy(item, true);
   try {
-    await changeException('DELETE', { id: button.dataset.remove });
+    await removeOne(e, '#panel [data-remove]');
     await afterChange('[data-remove]', '.close');
   } catch (err) {
     busy(item, false);
@@ -708,17 +730,28 @@ idleSel.addEventListener('change', async () => {
   st.idle = idleSel.value === 'all' ? '' : idleSel.value;
   writeHash();
   $('#idleBox').classList.add('busy');
+  const asked = idleSel.selectedOptions[0].dataset.short || 'whole window';
   try {
     await load();
   } catch (err) {
     st.idle = rawIdle;
     idleSel.value = rawIdle || 'all';
     writeHash();
-    idleSel.title = `Could not load that view: ${err.message || err}`;
+    markStale(err, `Could not switch to ${asked === 'whole window' ? 'the whole window' : asked}.`);
   } finally {
     $('#idleBox').classList.remove('busy');
   }
 });
+/* Below 600px the threshold, the switch and the theme wait behind a menu button. */
+const menuBtn = $('#menuBtn'), settings = $('#settings');
+function showMenu(open, focus = false) {
+  settings.classList.toggle('open', open);
+  menuBtn.setAttribute('aria-expanded', String(open));
+  if (open && focus) settings.querySelector('select, input, button').focus();
+}
+const menuOpen = () => settings.classList.contains('open');
+menuBtn.addEventListener('click', e => showMenu(!menuOpen(), e.detail === 0));
+addEventListener('pointerdown', e => { if (menuOpen() && !menuBtn.contains(e.target) && !settings.contains(e.target)) showMenu(false); });
 $('#theme').addEventListener('click', () => {
   st.theme = st.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = st.theme;
@@ -908,7 +941,7 @@ excList.addEventListener('click', async e => {
   const nextId = next && next.querySelector('[data-drop]') ? next.querySelector('[data-drop]').dataset.drop : '';
   busy(item, true);
   try {
-    await changeException('DELETE', { id: drop.dataset.drop });
+    await removeOne(M.exceptions.get(drop.dataset.drop), '#excBtn');
     await load(true);
     (excList.querySelector(`[data-drop="${CSS.escape(nextId)}"]`) || excBtn).focus();
   } catch (err) {
@@ -925,6 +958,7 @@ addEventListener('keydown', e => {
   if (dlg.open) return;
   const open = popovers.find(p => !p.box.hidden);
   if (e.key === 'Escape' && open) { open.show(false); open.btn.focus(); return; }
+  if (e.key === 'Escape' && menuOpen()) { showMenu(false); menuBtn.focus(); return; }
   if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
   else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); }
   else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
@@ -950,6 +984,18 @@ addEventListener('hashchange', () => {
 });
 
 /* ---------- loading ---------- */
+/* The view on screen could not be brought up to date: a strip says so, with when it is from, until a load succeeds. */
+function markStale(err, what = 'Not up to date.') {
+  const at = raw && raw.generatedAt ? new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  // fetch rejects with a TypeError when no answer came at all
+  const why = err instanceof TypeError ? 'The server did not answer.' : String(err.message || err).replace(/[^.!?]$/, '$&.');
+  $('#staleText').innerHTML = `<b>${esc(what)}</b> ${esc(why)} ${at ? `This view is from ${esc(at)}; ` : ''}the page keeps trying.`;
+  const shown = !$('#stale').hidden;
+  $('#stale').hidden = false;
+  if (!shown && M && L) redraw();
+}
+$('#staleRetry').addEventListener('click', () => { clearTimeout(pollTimer); refresh(); });
+
 let loads = 0;
 /* force redraws even an unchanged view, after a change made here. */
 async function load(force = false) {
@@ -959,7 +1005,10 @@ async function load(force = false) {
   if (seq !== loads) return;
   $('#signout').hidden = next.auth !== 'oidc';
   readOnly = next.readOnly;
-  if (!next.view) return;
+  // up to date again: a new view is drawn anew, an unchanged one only makes room
+  const stale = !$('#stale').hidden;
+  $('#stale').hidden = true;
+  if (!next.view) { if (stale && M && L) redraw(); return; }
   raw = next.view;
   rawIdle = idle;
   rawTag = next.etag;
@@ -984,6 +1033,7 @@ async function refresh() {
       return;
     }
     if (!raw) showStatus('failed', 'Could not load the cluster view', err.message || String(err), { label: 'Try again', run: refresh });
+    else markStale(err);
   }
   schedule();
 }

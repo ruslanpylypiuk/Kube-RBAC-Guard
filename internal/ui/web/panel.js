@@ -314,7 +314,7 @@ export function exceptText(target, node, all, duration) {
     ? (total === 1 ? `Hides the 1 unused permission of ${who}, and any that appear later.` : `Hides all ${total} unused permissions of ${who}, including ones that appear later.`)
     : `Hides ${plural(target.count, 'finding')}.` + (rest ? ` ${rest} other${rest === 1 ? '' : 's'} of ${who} stay${rest === 1 ? 's' : ''} flagged.` : '');
   return {
-    what: `${all ? 'every unused permission' : target.what} · ${who}`, effect,
+    what: all ? 'every unused permission' : target.what, who, effect,
     until: duration && duration.ms ? `Warns again on ${dateText(new Date(Date.now() + duration.ms).toISOString())}.` : 'Never warns again.',
     action: all ? `Except all of ${node.name}` : `Except ${plural(target.count, 'permission')}`,
   };
@@ -322,6 +322,10 @@ export function exceptText(target, node, all, duration) {
 
 const segment = (name, value, label, checked, disabled = false) => `<label title="${esc(label)}"><input type="radio" name="${name}" value="${esc(value)}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}>`
   + `<span>${esc(label)}</span></label>`;
+/* The dialog's subtitle: what is excepted, then whose, a name that wraps only if it is wider than the dialog. */
+export const targetHtml = t => `${esc(t.what)} · <span class="who">${esc(t.who)}</span>`;
+// why a duration that never lapses is not offered for all findings of an identity
+export const NEVER_WHY = 'Forever is not offered for all findings: anything granted to it later would stay hidden for good.';
 
 /* The except dialog: for a finding, a switch between it and all findings of the identity; for all findings, no switch,
    and no duration that never lapses. A month is chosen; Enter in the reason saves. The words that follow the choices come from exceptText. */
@@ -331,11 +335,11 @@ export function exceptForm(target, node, model) {
   const scope = all ? `<p class="hint effect">${esc(t.effect)}</p>`
     : `<fieldset class="field"><legend>Scope</legend><div class="seg">${segment('scope', 'target', target.label, true)}${segment('scope', 'subject', `All of ${node.name}`, false)}</div>`
       + `<p class="hint effect">${esc(t.effect)}</p></fieldset>`;
-  return `<form class="except" novalidate><header><div><h2 id="exceptTitle">Add exception</h2><p id="exceptTarget" class="target">${esc(t.what)}</p></div>`
+  return `<form class="except" novalidate><header><div><h2 id="exceptTitle">Add exception</h2><p id="exceptTarget" class="target">${targetHtml(t)}</p></div>`
     + `<button class="btn icon" type="button" data-cancel aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button></header>`
     + `<div class="body">${scope}`
     + `<fieldset class="field"><legend>Duration</legend><div class="seg">${durations.map(d => segment('duration', d.name, DURATION_LABELS[d.name] || (d.ms ? d.label : 'Forever'), d.name === chosen, all && !d.ms)).join('')}</div>`
-    + `<p class="hint until">${esc(t.until)}</p></fieldset>`
+    + `<p class="hint until">${esc(t.until)}</p><p class="hint never-why"${all ? '' : ' hidden'}>${esc(NEVER_WHY)}</p></fieldset>`
     + `<div class="field"><label for="exceptReason">Reason <span>(optional)</span></label>`
     + `<input id="exceptReason" name="reason" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. monthly backup job"></div>`
     + `<p class="error" role="alert" hidden></p></div>`
