@@ -1,15 +1,488 @@
 package analyze
 
-import "github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+const (
+	hiddenIdentity = "a control-plane identity, hidden by default: Kubernetes or its provider manages its RBAC, so no replacement is generated"
+	managedBinding = "Kubernetes manages this binding (label " + bootstrapLabel + "=rbac-defaults or annotation " +
+		autoupdateAnnotation + "=true) and restores it, so it is never replaced"
+)
 
 // Generate plans, for each of subjects, roles of its own that grant what it
-// needs, from the same inputs as Analyze. With no subjects it plans for every
-// User and ServiceAccount a binding names, hidden ones left out unless
-// opts.IncludeSystem.
-func Generate(_ rbac.Snapshot, _ []rbac.Usage, _ rbac.Window, _ Options, subjects []rbac.Subject) []rbac.Plan {
+// needs and nothing it does not hold now, from the same inputs as Analyze.
+// With no subjects it plans for every User and ServiceAccount a binding
+// names, hidden ones left out unless opts.IncludeSystem.
+func Generate(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options, subjects []rbac.Subject) []rbac.Plan {
+	ps := newPass(s, usage, w, opts)
+	if len(subjects) == 0 {
+		subjects = ps.identities(opts)
+	}
 	out := make([]rbac.Plan, len(subjects))
-	for i, s := range subjects {
-		out[i] = rbac.Plan{Subject: s, Name: rbac.PlanName(s)}
+	for i, id := range subjects {
+		p := ps.plan(s, id)
+		p.Roles, p.Leave, p.Keep = nonNil(p.Roles), nonNil(p.Leave), nonNil(p.Keep)
+		p.Dropped, p.Narrowed = nonNil(p.Dropped), nonNil(p.Narrowed)
+		out[i] = p
 	}
 	return out
+}
+
+// nonNil keeps an empty list a list in JSON.
+func nonNil[T any](list []T) []T {
+	if list == nil {
+		return []T{}
+	}
+	return list
+}
+
+// identities are the Users and ServiceAccounts that bindings name.
+func (ps *pass) identities(opts Options) []rbac.Subject {
+	var out []rbac.Subject
+	for _, st := range ps.states {
+		s := st.grant.Subject
+		if s.Kind != rbac.KindGroup && !slices.Contains(out, s) && (opts.IncludeSystem || !excluded(s, ps.groupsOf[s.Username()])) {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, rbac.CompareSubjects)
+	return out
+}
+
+// need is a request shape a created role keeps, in a namespace or, with
+// none, cluster-wide, with the resourceNames of the rule it comes from.
+type need struct {
+	namespace string
+	shape     concrete
+	names     int // index into planner.names
+}
+
+// kept is why a need is kept: the strongest verdict, Used, then Excepted,
+// then Unobservable, and its reasons.
+type kept struct {
+	verdict rbac.Verdict
+	reasons []string
+}
+
+var keepOrder = []rbac.Verdict{rbac.Used, rbac.Excepted, rbac.Unobservable}
+
+type planner struct {
+	ps    *pass
+	names [][]string
+	needs map[need]*kept
+	// left are the identity's grants through bindings it leaves; stay are
+	// its other grants.
+	left, stay []int
+	roles      []rbac.PlannedRole
+}
+
+func (pl *planner) add(ns string, shape concrete, names []string, v rbac.Verdict, why string) {
+	i := slices.IndexFunc(pl.names, func(n []string) bool { return slices.Equal(n, names) })
+	if i < 0 {
+		i = len(pl.names)
+		pl.names = append(pl.names, names)
+	}
+	k := need{namespace: ns, shape: shape, names: i}
+	n, ok := pl.needs[k]
+	if !ok || slices.Index(keepOrder, v) < slices.Index(keepOrder, n.verdict) {
+		n = &kept{verdict: v}
+		pl.needs[k] = n
+	}
+	if v == n.verdict && why != "" && !slices.Contains(n.reasons, why) {
+		n.reasons = append(n.reasons, why)
+	}
+}
+
+// scope is where a grant applies: its RoleBinding's namespace, or "" for
+// the whole cluster.
+func scope(g rbac.Grant) string {
+	if g.Binding.Kind == rbac.KindRoleBinding {
+		return g.Binding.Namespace
+	}
+	return ""
+}
+
+func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
+	skip := func(why string) rbac.Plan { return rbac.Plan{Subject: id, Skipped: why} }
+	groups := ps.groupsOf[id.Username()]
+	var mine []int
+	for gi, st := range ps.states {
+		if st.grant.Subject.Covers(id, groups) {
+			mine = append(mine, gi)
+		}
+	}
+	requested := slices.ContainsFunc(ps.usage, func(u rbac.Usage) bool { return u.Subject == id })
+	name := rbac.PlanName(id)
+	switch {
+	case id.Kind != rbac.KindUser && id.Kind != rbac.KindServiceAccount:
+		return skip("only a User or a ServiceAccount makes requests of its own")
+	case excluded(id, groups):
+		return skip(hiddenIdentity)
+	case len(ps.unread) > 0:
+		return skip(ps.unread[0] + ", so the window cannot vouch for what it needs")
+	case len(mine) == 0 && !requested:
+		return skip("no binding names it, and no request of it was recorded")
+	}
+	if why := conflict(s, name, id); why != "" {
+		return skip(why)
+	}
+
+	// A binding stays when it reaches the identity through a group, when
+	// Kubernetes manages it, or when the window cannot vouch for it. One
+	// of the plan's own name is replaced in place whatever its age: its
+	// rules are carried over as they are.
+	why := map[holding]string{}
+	for _, gi := range mine {
+		st := ps.states[gi]
+		h := holding{st.grant.Binding, st.grant.Subject}
+		switch {
+		case h.subject.Kind == rbac.KindGroup:
+			why[h] = "reaches it through Group " + h.subject.Name + ": membership is the identity provider's, not RBAC's"
+		case ps.bootstrap[h.binding]:
+			why[h] = managedBinding
+		case len(st.whole) > 0 && h.binding.Name != name && why[h] == "":
+			why[h] = strings.Join(st.whole, "; ") + "; generate again once a whole window has passed"
+		}
+	}
+	pl := &planner{ps: ps, needs: map[need]*kept{}}
+	for _, gi := range mine {
+		st := ps.states[gi]
+		if why[holding{st.grant.Binding, st.grant.Subject}] == "" {
+			pl.left = append(pl.left, gi)
+		} else {
+			pl.stay = append(pl.stay, gi)
+		}
+	}
+
+	p := rbac.Plan{Subject: id, Name: name}
+	if n := pl.used(id); n > 0 {
+		p.Notes = append(p.Notes, fmt.Sprintf("%d recorded kinds of request are allowed by no grant now, as RBAC changed after them, so nothing keeps them", n))
+	}
+	if !requested {
+		p.Notes = append(p.Notes, "no request of it was recorded in the window, so its roles hold only what the log cannot show and what exceptions keep")
+	}
+	pl.blind()
+	pl.build()
+	p.Roles = pl.roles
+	p.Leave = pl.leave(s, id, name)
+	for h, w := range why {
+		p.Keep = append(p.Keep, rbac.Kept{Binding: h.binding, Role: pl.roleOf(h.binding), Subject: h.subject, Why: w})
+	}
+	slices.SortFunc(p.Keep, func(a, b rbac.Kept) int {
+		return cmp.Or(rbac.CompareRefs(a.Binding, b.Binding), rbac.CompareSubjects(a.Subject, b.Subject))
+	})
+	p.Dropped, p.Narrowed = pl.diff()
+	if len(p.Roles) == 0 && len(p.Leave) == 0 {
+		p.Notes = append(p.Notes, "nothing to change")
+	}
+	return p
+}
+
+// used keeps each request of the identity that a binding it leaves allowed
+// and no binding that stays allowed on every request of its kind. It
+// returns how many kinds of request no grant allows now.
+func (pl *planner) used(id rbac.Subject) int {
+	ps, unallowed := pl.ps, 0
+	for ui, u := range ps.usage {
+		if u.Subject != id {
+			continue
+		}
+		if len(ps.applying[ui]) == 0 {
+			unallowed++
+			continue
+		}
+		from, covered := -1, false
+		for _, gi := range ps.applying[ui] {
+			g := ps.states[gi].grant
+			if slices.Contains(pl.stay, gi) && (g.Subject.Kind != rbac.KindGroup || slices.Contains(u.CommonGroups, g.Subject.Name)) {
+				covered = true
+			}
+			// Of the rules that allowed it, one with resourceNames is narrower.
+			if slices.Contains(pl.left, gi) && (from < 0 || len(ps.states[from].grant.Rule.ResourceNames) == 0 && len(g.Rule.ResourceNames) > 0) {
+				from = gi
+			}
+		}
+		if covered || from < 0 {
+			continue
+		}
+		shape := concrete{verb: u.Verb, url: u.NonResourceURL}
+		ns := ""
+		if u.NonResourceURL == "" {
+			shape.apiGroup, shape.resource, ns = u.APIGroup, u.CombinedResource(), u.Namespace
+		}
+		pl.add(ns, shape, ps.states[from].grant.Rule.ResourceNames, rbac.Used, "")
+	}
+	return unallowed
+}
+
+// blind keeps, in the scope of each grant the identity leaves, what the
+// log cannot show of it, what exceptions keep, and the lists its watches
+// imply.
+func (pl *planner) blind() {
+	for _, gi := range pl.left {
+		st := pl.ps.states[gi]
+		ns, names := scope(st.grant), st.grant.Rule.ResourceNames
+		for ti, t := range st.tuples {
+			if t.url != "" && ns != "" {
+				continue // a RoleBinding grants no non-resource URL
+			}
+			if e := st.excepted[ti]; e != nil {
+				pl.add(ns, t.shape(), names, rbac.Excepted, "kept by exception "+e.ID)
+			}
+			for _, sp := range t.spots {
+				for _, part := range sp.parts {
+					pl.add(ns, part, names, rbac.Unobservable, sp.why)
+				}
+			}
+			for _, c := range st.relisted(t) {
+				pl.add(ns, c, names, rbac.Unobservable, relistText([]concrete{c}))
+			}
+		}
+	}
+}
+
+// build turns the needs into roles: the ClusterRole first, then a Role per
+// namespace, each with its used, excepted and unobservable rules in turn.
+// A need the ClusterRole already holds is left out of the Roles.
+func (pl *planner) build() {
+	keys := make([]need, 0, len(pl.needs))
+	for k := range pl.needs {
+		if k.namespace != "" {
+			if _, cluster := pl.needs[need{shape: k.shape, names: k.names}]; cluster {
+				continue
+			}
+		}
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b need) int {
+		return cmp.Or(cmp.Compare(a.namespace, b.namespace),
+			cmp.Compare(slices.Index(keepOrder, pl.needs[a].verdict), slices.Index(keepOrder, pl.needs[b].verdict)),
+			cmp.Compare(a.names, b.names), compareShapes(a.shape, b.shape))
+	})
+	for start := 0; start < len(keys); {
+		first := keys[start]
+		end := start + 1
+		for end < len(keys) && keys[end].namespace == first.namespace && keys[end].names == first.names &&
+			pl.needs[keys[end]].verdict == pl.needs[first].verdict {
+			end++
+		}
+		group := keys[start:end]
+		shapes := map[concrete]bool{}
+		for _, k := range group {
+			shapes[k.shape] = true
+		}
+		if len(pl.roles) == 0 || pl.roles[len(pl.roles)-1].Namespace != first.namespace {
+			pl.roles = append(pl.roles, rbac.PlannedRole{Namespace: first.namespace})
+		}
+		role := &pl.roles[len(pl.roles)-1]
+		for _, rule := range compress(shapes, pl.names[first.names]) {
+			var reasons []string
+			for _, k := range group {
+				if ruleHas(rule, k.shape) {
+					for _, r := range pl.needs[k].reasons {
+						if !slices.Contains(reasons, r) {
+							reasons = append(reasons, r)
+						}
+					}
+				}
+			}
+			role.Rules = append(role.Rules, rbac.PlannedRule{Rule: rule, Verdict: pl.needs[first].verdict, Reason: strings.Join(reasons, "; ")})
+		}
+		start = end
+	}
+}
+
+func compareShapes(a, b concrete) int {
+	return cmp.Or(cmp.Compare(a.url, b.url), cmp.Compare(a.apiGroup, b.apiGroup), cmp.Compare(a.resource, b.resource), cmp.Compare(a.verb, b.verb))
+}
+
+// ruleHas reports whether compress put shape c into rule.
+func ruleHas(rule rbacv1.PolicyRule, c concrete) bool {
+	if !slices.Contains(rule.Verbs, c.verb) {
+		return false
+	}
+	if c.url != "" {
+		return slices.Contains(rule.NonResourceURLs, c.url)
+	}
+	return slices.Contains(rule.APIGroups, c.apiGroup) && slices.Contains(rule.Resources, c.resource)
+}
+
+func (pl *planner) roleOf(binding rbac.ObjectRef) rbac.ObjectRef {
+	for _, st := range pl.ps.states {
+		if st.grant.Binding == binding {
+			return st.grant.Role
+		}
+	}
+	return rbac.ObjectRef{}
+}
+
+// leave lists the bindings the identity is taken out of: those of the grants
+// it leaves, and those to roles that do not exist, which whoever creates the
+// role would grant it at once. A binding of the plan's own name in a scope
+// the plan creates a role in is replaced, not left.
+func (pl *planner) leave(s rbac.Snapshot, id rbac.Subject, name string) []rbac.Leave {
+	roles := map[rbac.ObjectRef]rbac.ObjectRef{}
+	for _, gi := range pl.left {
+		g := pl.ps.states[gi].grant
+		roles[g.Binding] = g.Role
+	}
+	for _, d := range rbac.DanglingBindings(s) {
+		if !pl.ps.bootstrap[d.Binding] && slices.ContainsFunc(d.Subjects, func(sub rbac.Subject) bool { return sub.Kind != rbac.KindGroup && sub.Covers(id, nil) }) {
+			roles[d.Binding] = d.Role
+		}
+	}
+	var out []rbac.Leave
+	for binding, role := range roles {
+		if binding.Name == name && slices.ContainsFunc(pl.roles, func(r rbac.PlannedRole) bool {
+			return r.Namespace == binding.Namespace
+		}) {
+			continue
+		}
+		entries, others := rbac.Entries(subjectsOf(s, binding), binding, id)
+		if len(entries) > 0 {
+			out = append(out, rbac.Leave{Binding: binding, Role: role, Entries: entries, Delete: !others})
+		}
+	}
+	slices.SortFunc(out, func(a, b rbac.Leave) int { return rbac.CompareRefs(a.Binding, b.Binding) })
+	return out
+}
+
+func subjectsOf(s rbac.Snapshot, binding rbac.ObjectRef) []rbacv1.Subject {
+	switch binding.Kind {
+	case rbac.KindRoleBinding:
+		for _, b := range s.RoleBindings {
+			if b.Namespace == binding.Namespace && b.Name == binding.Name {
+				return b.Subjects
+			}
+		}
+	case rbac.KindClusterRoleBinding:
+		for _, b := range s.ClusterRoleBindings {
+			if b.Name == binding.Name {
+				return b.Subjects
+			}
+		}
+	}
+	return nil
+}
+
+// conflict names an existing binding that applying the plan would change
+// for someone else, or that applying cannot change, if there is one: one of
+// the plan's name that binds others or another role, or one that binds
+// others to the plan's role.
+func conflict(s rbac.Snapshot, name string, id rbac.Subject) string {
+	check := func(ref rbac.ObjectRef, subjects []rbacv1.Subject, roleRef rbacv1.RoleRef, own string) string {
+		_, others := rbac.Entries(subjects, ref, id)
+		var what string
+		switch {
+		case ref.Name == name && (roleRef.Kind != own || roleRef.Name != name):
+			what = "binds " + roleRef.Kind + " " + roleRef.Name
+		case (ref.Name == name || roleRef.Name == name) && others:
+			what = "binds others to " + roleRef.Kind + " " + roleRef.Name
+		default:
+			return ""
+		}
+		return ref.String() + " " + what + ", so the plan's objects, named " + name + ", cannot be applied; rename or remove it first"
+	}
+	for _, b := range s.RoleBindings {
+		if w := check(rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, b.Subjects, b.RoleRef, rbac.KindRole); w != "" {
+			return w
+		}
+	}
+	for _, b := range s.ClusterRoleBindings {
+		if w := check(rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: b.Name}, b.Subjects, b.RoleRef, rbac.KindClusterRole); w != "" {
+			return w
+		}
+	}
+	return ""
+}
+
+// standIn is a value no request or rule holds: a wildcard in a tuple
+// becomes it, so that only a rule with the same wildcard allows the request.
+const standIn = "\x00"
+
+// probes are requests that a rule allows only if it allows everything tuple
+// t of a rule with resourceNames names allows.
+func probes(t tuple, names []string) []rbac.Request {
+	verb := t.verb
+	if verb == rbacv1.VerbAll {
+		verb = standIn
+	}
+	if t.url != "" {
+		url := t.url
+		if prefix, ok := strings.CutSuffix(url, "*"); ok {
+			url = prefix + standIn
+		}
+		return []rbac.Request{{Verb: verb, Path: url}}
+	}
+	group := t.apiGroup
+	if group == rbacv1.APIGroupAll {
+		group = standIn
+	}
+	resource, sub, _ := strings.Cut(t.resource, "/")
+	if resource == rbacv1.ResourceAll {
+		resource = standIn
+	}
+	if len(names) == 0 {
+		names = []string{standIn}
+	}
+	out := make([]rbac.Request, len(names))
+	for i, n := range names {
+		out[i] = rbac.Request{Verb: verb, APIGroup: group, Resource: resource, Subresource: sub, Name: n, ResourceRequest: true}
+	}
+	return out
+}
+
+// diff lists the permissions of the grants the identity leaves that neither
+// a created role nor a grant that stays allows in full in the same scope:
+// dropped when never used, narrowed otherwise.
+func (pl *planner) diff() (dropped, narrowed []rbac.Change) {
+	for _, gi := range pl.left {
+		st := pl.ps.states[gi]
+		ns := scope(st.grant)
+		for ti, t := range st.tuples {
+			if t.url != "" && ns != "" {
+				continue
+			}
+			if pl.holds(ns, probes(t, st.grant.Rule.ResourceNames)) {
+				continue
+			}
+			c := rbac.Change{GrantRef: st.grant.Ref(), Permission: st.permissions[ti]}
+			if c.Permission.Verdict == rbac.Unused {
+				dropped = append(dropped, c)
+			} else {
+				narrowed = append(narrowed, c)
+			}
+		}
+	}
+	return dropped, narrowed
+}
+
+// holds reports whether every probe is allowed in namespace ns, or across
+// the cluster when ns is empty, by a created role or a grant that stays.
+func (pl *planner) holds(ns string, reqs []rbac.Request) bool {
+	reaches := func(where string) bool { return where == "" || where == ns }
+	for _, req := range reqs {
+		ok := false
+		for _, r := range pl.roles {
+			for i := 0; !ok && i < len(r.Rules) && reaches(r.Namespace); i++ {
+				ok = rbac.RuleAllows(req, &r.Rules[i].Rule)
+			}
+		}
+		for i := 0; !ok && i < len(pl.stay); i++ {
+			g := pl.ps.states[pl.stay[i]].grant
+			ok = reaches(scope(g)) && rbac.RuleAllows(req, &g.Rule)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

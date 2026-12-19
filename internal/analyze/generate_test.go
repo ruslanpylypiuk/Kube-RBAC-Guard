@@ -84,31 +84,42 @@ func someExceptions(rng *rand.Rand, res Result) []rbac.Exception {
 	return out
 }
 
+// generated is a plan for every requester, and the analysis with the same
+// exceptions.
+type generated struct {
+	plans []rbac.Plan
+	res   Result
+}
+
 // plans collects c's requests and generates a plan for every requester, with
 // some Unused permissions excepted.
-func (p *pipeline) plans(c cluster) []rbac.Plan {
+func (p *pipeline) plans(c cluster) generated {
 	p.t.Helper()
 	usage, w := p.collect(c)
 	opts := Options{IncludeSystem: true}
 	opts.Exceptions = someExceptions(rand.New(rand.NewSource(1)), Analyze(c.snap, usage, w, opts))
-	return Generate(c.snap, usage, w, opts, requesters)
+	return generated{Generate(c.snap, usage, w, opts, requesters), Analyze(c.snap, usage, w, opts)}
 }
 
-// findBinding finds a binding of s by reference.
-func findBinding(s *rbac.Snapshot, ref rbac.ObjectRef) (*[]rbacv1.Subject, func(), error) {
+func wildcard(p rbac.Permission) bool {
+	return p.Verb == "*" || p.APIGroup == "*" || strings.HasPrefix(p.Resource, "*") || strings.HasSuffix(p.NonResourceURL, "*")
+}
+
+// findBinding finds the subjects of a binding of s by reference.
+func findBinding(s *rbac.Snapshot, ref rbac.ObjectRef) (*[]rbacv1.Subject, error) {
 	switch ref.Kind {
 	case rbac.KindRoleBinding:
 		i := slices.IndexFunc(s.RoleBindings, func(b rbacv1.RoleBinding) bool { return b.Namespace == ref.Namespace && b.Name == ref.Name })
 		if i >= 0 {
-			return &s.RoleBindings[i].Subjects, func() { cut(&s.RoleBindings, i) }, nil
+			return &s.RoleBindings[i].Subjects, nil
 		}
 	case rbac.KindClusterRoleBinding:
 		i := slices.IndexFunc(s.ClusterRoleBindings, func(b rbacv1.ClusterRoleBinding) bool { return b.Name == ref.Name })
 		if i >= 0 {
-			return &s.ClusterRoleBindings[i].Subjects, func() { cut(&s.ClusterRoleBindings, i) }, nil
+			return &s.ClusterRoleBindings[i].Subjects, nil
 		}
 	}
-	return nil, nil, fmt.Errorf("leaves %s, which does not exist", ref)
+	return nil, fmt.Errorf("leaves %s, which does not exist", ref)
 }
 
 // replace puts each object in place of the one of the same namespace and
@@ -133,9 +144,9 @@ func operate(s rbac.Snapshot, plan rbac.Plan) (rbac.Snapshot, error) {
 	replace(&out.ClusterRoles, func(r rbacv1.ClusterRole) [2]string { return [2]string{"", r.Name} }, add.ClusterRoles...)
 	replace(&out.RoleBindings, func(b rbacv1.RoleBinding) [2]string { return [2]string{b.Namespace, b.Name} }, add.RoleBindings...)
 	replace(&out.ClusterRoleBindings, func(b rbacv1.ClusterRoleBinding) [2]string { return [2]string{"", b.Name} }, add.ClusterRoleBindings...)
-	var deletes []func()
+	gone := map[rbac.ObjectRef]bool{}
 	for _, l := range plan.Leave {
-		subjects, del, err := findBinding(&out, l.Binding)
+		subjects, err := findBinding(&out, l.Binding)
 		if err != nil {
 			return out, err
 		}
@@ -150,13 +161,15 @@ func operate(s rbac.Snapshot, plan rbac.Plan) (rbac.Snapshot, error) {
 			if len(*subjects) > 0 {
 				return out, fmt.Errorf("deletes %s, which still binds %v", l.Binding, *subjects)
 			}
-			deletes = append(deletes, del)
+			gone[l.Binding] = true
 		}
 	}
-	// Deleting moves later bindings down, so the last found goes first.
-	for _, del := range slices.Backward(deletes) {
-		del()
-	}
+	out.RoleBindings = slices.DeleteFunc(out.RoleBindings, func(b rbacv1.RoleBinding) bool {
+		return gone[rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}]
+	})
+	out.ClusterRoleBindings = slices.DeleteFunc(out.ClusterRoleBindings, func(b rbacv1.ClusterRoleBinding) bool {
+		return gone[rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: b.Name}]
+	})
 	return out, nil
 }
 
@@ -291,14 +304,45 @@ func observedGroups(c cluster, id rbac.Subject) []string {
 
 func showKey(k rbac.AccessKey) string { return showRequest(request{key: k, logged: k.Name}) }
 
+// needed reports whether id needs request k by the analysis' own account:
+// it made a request of that kind, the log could not show one, a watch it
+// made implies the list, or an exception keeps it.
+func needed(c cluster, current []rbac.Grant, excs []rbac.Exception, id rbac.Subject, k rbac.AccessKey) bool {
+	same := func(r request) bool {
+		o := r.key
+		return o.Subject == id && o.Verb == k.Verb && o.NonResourceURL == k.NonResourceURL && o.APIGroup == k.APIGroup && o.CombinedResource() == k.CombinedResource()
+	}
+	watched := func(r request) bool {
+		o := r.key
+		return o.Subject == id && o.Verb == "watch" && k.Verb == "list" && o.APIGroup == k.APIGroup && o.CombinedResource() == k.CombinedResource()
+	}
+	if k.NonResourceURL != "" || slices.ContainsFunc(c.requests, same) || slices.ContainsFunc(c.requests, watched) ||
+		len(tupleSpots(tuple{verb: k.Verb, apiGroup: k.APIGroup, resource: k.CombinedResource()})) > 0 {
+		return true
+	}
+	for _, h := range current {
+		for _, t := range expand(h.Rule) {
+			rule := t.rule(h.Rule.ResourceNames)
+			p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
+			if h.Subject == id && h.InScope(k) && rbac.RuleAllows(k.Request(), &rule) &&
+				slices.ContainsFunc(excs, func(e rbac.Exception) bool { return e.Covers(h, p) }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // planProblems follows each plan from c's RBAC and says how it breaks a
-// property: a recorded request it denies, a created permission the identity
-// does not hold now, or an old binding of the identity it neither leaves
-// nor keeps.
-func planProblems(c cluster, plans []rbac.Plan) []string {
+// property: a recorded request it denies, a permission the analysis keeps
+// (Excepted, or Unobservable without a wildcard) that it takes away, a
+// created permission the identity does not hold now or does not need, or an
+// old binding of the identity it neither leaves nor keeps.
+func planProblems(c cluster, gen generated) []string {
 	var out []string
 	current := rbac.ExpandGrants(c.snap)
-	for _, plan := range plans {
+	excs := gen.res.Exceptions
+	for _, plan := range gen.plans {
 		id := plan.Subject
 		end, err := operate(c.snap, plan)
 		if err != nil {
@@ -314,10 +358,32 @@ func planProblems(c cluster, plans []rbac.Plan) []string {
 		created := plan.Objects()
 		groups := observedGroups(c, id)
 		u := universeOf(c, created)
+		for _, f := range gen.res.Findings {
+			if !f.Grant.Subject.Covers(id, groups) {
+				continue
+			}
+			for _, perm := range f.Permissions {
+				if perm.Verdict != rbac.Excepted && (perm.Verdict != rbac.Unobservable || wildcard(perm)) {
+					continue
+				}
+				g := f.Grant
+				g.Rule = tuple{verb: perm.Verb, apiGroup: perm.APIGroup, resource: perm.Resource, url: perm.NonResourceURL}.rule(g.Rule.ResourceNames)
+				for _, k := range allowedKeys(g, u, id) {
+					if !allowed(after, request{key: k, groups: groups}) {
+						out = append(out, fmt.Sprintf("%s: following the plan takes away %s, which %s through %s keeps as %s", id, showKey(k), g.Role, g.Binding, perm.Verdict))
+						break
+					}
+				}
+			}
+		}
 		for _, g := range rbac.ExpandGrants(created) {
 			for _, k := range allowedKeys(g, u, id) {
 				if !slices.ContainsFunc(current, func(h rbac.Grant) bool { return h.Allows(k, groups) }) {
 					out = append(out, fmt.Sprintf("%s: created %s rule %d allows %s, which it does not hold now", id, g.Role, g.RuleIndex, showKey(k)))
+					break
+				}
+				if !needed(c, current, excs, id, k) {
+					out = append(out, fmt.Sprintf("%s: created %s rule %d allows %s, which it never made, the log would show, and no exception keeps", id, g.Role, g.RuleIndex, showKey(k)))
 					break
 				}
 			}
@@ -370,15 +436,26 @@ func TestFollowingAPlanKeepsUseAndGrantsNothingNew(t *testing.T) {
 	const seed, cases = 20261220, 500
 	p := newPipeline(t)
 	failed, moved, first, firstSeed := 0, 0, cluster{}, int64(0)
+	stats := map[string]int{}
+	defer func() { t.Logf("moved %d, %v", moved, stats) }()
 	for i := range int64(cases) {
 		c := genPlanCluster(rand.New(rand.NewSource(seed + i)))
-		plans := p.plans(c)
-		for _, plan := range plans {
+		gen := p.plans(c)
+		for _, plan := range gen.plans {
 			if len(plan.Leave) > 0 {
 				moved++
 			}
+			stats["dropped"] += len(plan.Dropped)
+			stats["narrowed"] += len(plan.Narrowed)
+			stats["keep"] += len(plan.Keep)
+			stats["skipped"] += len(plan.Skipped) / max(len(plan.Skipped), 1)
+			for _, r := range plan.Roles {
+				for _, pr := range r.Rules {
+					stats[pr.Verdict.String()]++
+				}
+			}
 		}
-		if len(planProblems(c, plans)) == 0 {
+		if len(planProblems(c, gen)) == 0 {
 			continue
 		}
 		if failed == 0 {
@@ -393,7 +470,7 @@ func TestFollowingAPlanKeepsUseAndGrantsNothingNew(t *testing.T) {
 		return
 	}
 	smallest := shrink(first, func(c cluster) bool { return len(planProblems(c, p.plans(c))) > 0 })
-	plans := p.plans(smallest)
+	gen := p.plans(smallest)
 	t.Errorf("%d of %d generated clusters break a plan property; first at seed %d, shrunk:\ncluster:\n%splans:\n%sproblems:\n  %s",
-		failed, cases, firstSeed, smallest, showPlans(plans), strings.Join(planProblems(smallest, plans), "\n  "))
+		failed, cases, firstSeed, smallest, showPlans(gen.plans), strings.Join(planProblems(smallest, gen), "\n  "))
 }

@@ -120,6 +120,20 @@ func roleRef(kind, name string) rbacv1.RoleRef {
 	return rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kind, Name: name}
 }
 
+// Entries returns the subjects of a binding that name id itself, not a group
+// of it, at their index, and whether any other subject is listed.
+func Entries(subjects []rbacv1.Subject, binding ObjectRef, id Subject) (entries []Entry, others bool) {
+	for i, bs := range subjects {
+		s, ok := bindingSubject(bs, binding)
+		if ok && s.Kind != KindGroup && s.Covers(id, nil) {
+			entries = append(entries, Entry{Index: i, Subject: bs})
+		} else {
+			others = true
+		}
+	}
+	return entries, others
+}
+
 // BindingSubject is the subject entry a binding uses for s.
 func (s Subject) BindingSubject() rbacv1.Subject {
 	if s.Kind == KindServiceAccount {
