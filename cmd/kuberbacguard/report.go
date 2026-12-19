@@ -35,13 +35,9 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	if *format != "json" && *format != "markdown" {
 		return fmt.Errorf("report: --format must be json or markdown")
 	}
-	if _, err := os.Stat(*db); err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-
-	st, err := store.Open(*db)
+	st, err := store.OpenReadOnly(*db)
 	if err != nil {
-		return err
+		return fmt.Errorf("report: %w", err)
 	}
 	defer st.Close()
 	usage, window, err := st.Usage(ctx, *cluster)

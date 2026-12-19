@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 	"time"
@@ -96,7 +97,9 @@ func Open(path string) (*SQLite, error) {
 	if err := create(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)")
+	// A deferred transaction that reads before it writes gets SQLITE_BUSY at
+	// once, without busy_timeout, when another connection writes meanwhile.
+	db, err := sql.Open("sqlite", uri(path, "_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_txlock=immediate"))
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +136,7 @@ func OpenReadOnly(path string) (*SQLite, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(10000)&_pragma=query_only(1)")
+	db, err := sql.Open("sqlite", uri(path, "mode=ro&_pragma=busy_timeout(10000)&_pragma=query_only(1)"))
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +146,11 @@ func OpenReadOnly(path string) (*SQLite, error) {
 		return nil, err
 	}
 	return &SQLite{db: db}, nil
+}
+
+// uri escapes path, so a name holding #, ? or % opens that file.
+func uri(path, query string) string {
+	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + query
 }
 
 // migrate adds the columns later phases introduced to a database created
