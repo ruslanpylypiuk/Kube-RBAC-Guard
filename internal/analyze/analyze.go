@@ -355,6 +355,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			Verdict:       st.verdict,
 			MatchedCount:  st.count,
 			ObservedVerbs: observedVerbs(usage, st.matched),
+			Observed:      observed(usage, st.matched),
 			Permissions:   st.permissions,
 			Reason:        st.reason,
 			CoveredBy:     coveredBy[gi],
@@ -733,6 +734,34 @@ func observedVerbs(usage []rbac.Usage, matched []int) []string {
 		}
 	}
 	slices.Sort(out)
+	return out
+}
+
+// observed folds the matched usage into one entry per verb and resource or
+// URL, in a stable order.
+func observed(usage []rbac.Usage, matched []int) []rbac.Observed {
+	var out []rbac.Observed
+	at := map[rbac.Observed]int{}
+	for _, ui := range matched {
+		u := usage[ui]
+		key := rbac.Observed{Verb: u.Verb, APIGroup: u.APIGroup, NonResourceURL: u.NonResourceURL}
+		if u.NonResourceURL == "" {
+			key.Resource = u.CombinedResource()
+		}
+		i, ok := at[key]
+		if !ok {
+			i, at[key] = len(out), len(out)
+			out = append(out, key)
+		}
+		out[i].Count += u.Count
+		if u.LastSeen.After(out[i].LastSeen) {
+			out[i].LastSeen = u.LastSeen
+		}
+	}
+	slices.SortFunc(out, func(a, b rbac.Observed) int {
+		return cmp.Or(cmp.Compare(a.APIGroup, b.APIGroup), cmp.Compare(a.Resource, b.Resource),
+			cmp.Compare(a.NonResourceURL, b.NonResourceURL), cmp.Compare(a.Verb, b.Verb))
+	})
 	return out
 }
 

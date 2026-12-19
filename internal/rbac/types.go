@@ -463,6 +463,17 @@ type Permission struct {
 	Risk Risk `json:"risk,omitzero"`
 }
 
+// Observed is one kind of request a grant allowed: its verb and resource,
+// with the subresource as RBAC names it, or its non-resource URL.
+type Observed struct {
+	Verb           string    `json:"verb"`
+	APIGroup       string    `json:"apiGroup"`
+	Resource       string    `json:"resource,omitempty"`
+	NonResourceURL string    `json:"nonResourceURL,omitempty"`
+	Count          int64     `json:"count"`
+	LastSeen       time.Time `json:"lastSeen"`
+}
+
 type Finding struct {
 	Grant         Grant        `json:"grant"`
 	Verdict       Verdict      `json:"verdict"`
@@ -482,4 +493,7 @@ type Finding struct {
 	// System is true when the default exclusion list matched the subject.
 	// Such findings appear only with Options.IncludeSystem.
 	System bool `json:"system,omitempty"`
+	// Observed are the requests the grant allowed, one per verb and
+	// resource or URL, across namespaces and object names.
+	Observed []Observed `json:"observed,omitempty"`
 }

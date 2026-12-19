@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -746,5 +747,44 @@ items:
 		if len(r.AggregatedFrom) != 1 || len(r.Suggestion.Targets) != 1 || r.Suggestion.Targets[0].Role.Name != "child" {
 			t.Errorf("%s: aggregatedFrom %+v, targets %+v, want the child", s.Subject, r.AggregatedFrom, r.Suggestion.Targets)
 		}
+	}
+}
+
+// serve with a --cluster the database has no events for names the clusters
+// it does hold, in the view for the page and once in the log.
+func TestLoaderNamesOtherClusters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
+	for _, cluster := range []string{"prod", "dev"} {
+		u := use(excess, "get", "pods", "demo")
+		u.Cluster = cluster
+		if err := st.Flush(context.Background(), []rbac.Usage{u},
+			rbac.Window{Cluster: cluster, Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	l := loader(t, path)
+	var logged []string
+	l.Logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	for range 2 {
+		v, err := load(l, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(v.OtherClusters, ",") != "dev,prod" || len(v.Report.Subjects) != 0 {
+			t.Fatalf("other clusters %q, subjects %d", v.OtherClusters, len(v.Report.Subjects))
+		}
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], `no events for cluster "kind"`) || !strings.Contains(logged[0], "dev, prod") {
+		t.Errorf("logged %q, want one line naming dev, prod", logged)
+	}
+	l.Cluster = "dev"
+	if v, err := load(l, 0); err != nil || v.OtherClusters != nil || len(v.Report.Subjects) == 0 {
+		t.Errorf("served cluster with events: other clusters %q, subjects %d, %v", v.OtherClusters, len(v.Report.Subjects), err)
 	}
 }
