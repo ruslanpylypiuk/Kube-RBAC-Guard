@@ -88,7 +88,7 @@ function ruleGrid(rule, model, managed, bi, ri) {
         + `<span class="z">${mark}0</span><span class="ex">Except</span></button></td>`;
     }
     const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel) + '.' + tip
-      : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `Cannot be observed${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
+      : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `The audit log cannot tell${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
     const said = cls === 'used' ? `used, ${plural(p.count, 'request')}` : cls === 'unused' ? unusedLabel + '.' + tip
       : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : 'cannot be observed';
     return `<td class="${cls}" title="${esc(title)}" aria-label="${esc(what + said)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? mark + '0' : '?'}</td>`;
@@ -134,7 +134,7 @@ function ruleSection(b, r, model, bi, ri) {
   } else if (sg && sg.action === 'RemoveRule') {
     h += `<p class="advice"><b>Remove this rule${elsewhere(b, r) ? ` from ${esc(targetsText(sg))}` : ''}.</b> No request matched it${model.within}.</p>`;
   }
-  else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> Its use never shows up in the audit log.</p>`;
+  else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> The audit log cannot show whether it is needed.</p>`;
   else if (r.verdict === 'Excepted') h += `<p class="advice"><b>Keep.</b> An exception says it is used rarely.</p>`;
   const why = [...new Set([manyReasons(r) ? '' : r.reason, r.note, sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
   if (why) h += `<p class="note" title="${esc(why.slice(0, 1200))}">${esc(why.length > 230 ? why.slice(0, 228) + '…' : why)}</p>`;

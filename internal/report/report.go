@@ -159,7 +159,7 @@ func confidence(w rbac.Window) []string {
 	out := []string{
 		first,
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
-		"Unobservable grants can be exercised without an audit event credited to the subject. They are never proposed for removal.",
+		"Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.",
 	}
 	return append(out, DataLoss(w)...)
 }
