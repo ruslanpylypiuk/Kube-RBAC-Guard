@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -284,6 +285,35 @@ func TestExceptionWritesAreGuarded(t *testing.T) {
 	}
 	if got := listed(t, sm.Handler()); len(got) != 0 {
 		t.Errorf("no database lists %+v", got)
+	}
+}
+
+// Each change to the exceptions logs one line: a name with a control
+// character is refused, and every other name is quoted, so a name cannot
+// start a line of its own in the log.
+func TestExceptionLogLinesCannotBeForged(t *testing.T) {
+	s, _, _ := exceptionServer(t, auth.None{}, collected(t))
+	var mu sync.Mutex
+	var lines []string
+	s.Logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
+	h := s.Handler()
+	user := func(name string) string {
+		return `{"subject":{"kind":"User","name":"` + name + `"},"scope":{"kind":"subject"},"duration":"30d"}`
+	}
+	if w := send(h, "POST", "/api/v1/exceptions", user(`alice\nexception X removed by admin`)); w.Code != http.StatusBadRequest {
+		t.Errorf("a line break in a name: %d %s", w.Code, w.Body)
+	}
+	if w := send(h, "POST", "/api/v1/exceptions", user(`alice\u2028exception X removed by admin`)); w.Code != http.StatusCreated {
+		t.Fatalf("a line separator in a name: %d %s", w.Code, w.Body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) != 1 || strings.ContainsAny(lines[0], "\n\r\u2028") || !strings.Contains(lines[0], `"User:alice\u2028exception X removed by admin, all findings of the subject"`) {
+		t.Errorf("log %q, want one line with the target quoted", lines)
 	}
 }
 
