@@ -63,8 +63,9 @@ func collected(t *testing.T) string {
 	}
 	defer st.Close()
 	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
+	// 3 days: long enough for the shortest idle preset to call a permission unused
 	if err := st.Flush(context.Background(), []rbac.Usage{use(excess, "get", "pods", "demo")},
-		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
+		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(72 * time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -425,6 +426,27 @@ func listed(t *testing.T, h http.Handler) []rbac.Exception {
 	return body.Exceptions
 }
 
+// A preset longer than the log calls nothing unused: the log cannot show a
+// week without use when it covers 3 days.
+func TestPresetLongerThanLogIsUnobservable(t *testing.T) {
+	s, _, _ := exceptionServer(t, auth.None{}, collected(t))
+	var v View
+	if err := json.Unmarshal(get(s.Handler(), "/api/v1/view?idle=7d").Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range v.Report.Subjects {
+		for _, b := range sub.Bindings {
+			for _, r := range b.Rules {
+				for _, p := range r.Permissions {
+					if p.Verdict == rbac.Unused {
+						t.Errorf("%s %s %s is Unused under a 7d threshold over a 3d log", sub.Subject.Name, p.Verb, p.Resource)
+					}
+				}
+			}
+		}
+	}
+}
+
 // A write makes every cached view stale at once: the next view rereads the
 // exceptions alone, not the usage or the cluster. A view whose read began
 // before a write is served to its waiters but not cached.
@@ -506,7 +528,7 @@ func TestExceptionRightAfterTheFirstEvents(t *testing.T) {
 	}
 	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
 	if err := st.Flush(context.Background(), []rbac.Usage{use(excess, "get", "pods", "demo")},
-		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
+		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(72 * time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	if w := send(h, "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusCreated {

@@ -280,6 +280,15 @@ func unreadReason(w rbac.Window) []string {
 	return []string{"the log was not read for " + Short(unread) + " of the " + Short(window) + " window"}
 }
 
+// shortReason is the rule for a window shorter than the idle threshold:
+// Unused claims no use for the whole threshold, which the log cannot show.
+func shortReason(w rbac.Window, idle time.Duration) []string {
+	if window := w.End.Sub(w.Start); idle > 0 && window < idle {
+		return []string{"the audit log covers " + Short(window) + ", less than the " + Short(idle) + " idle threshold"}
+	}
+	return nil
+}
+
 // Short formats a duration as reports do: 7d, 23h, 1h30m, 1m, 40s.
 func Short(d time.Duration) string {
 	const day = 24 * time.Hour
