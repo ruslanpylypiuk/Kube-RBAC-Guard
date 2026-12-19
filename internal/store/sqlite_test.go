@@ -110,6 +110,98 @@ func TestFlushIsOneTransaction(t *testing.T) {
 	}
 }
 
+// A flush that starts while another connection, such as the UI adding an
+// exception, holds the write lock waits for it instead of failing, which
+// would stop the collector.
+func TestFlushWaitsForAnotherWriter(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	other, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	conn, err := other.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM exceptions`); err != nil {
+		t.Fatal(err)
+	}
+	committed := make(chan error, 1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_, err := conn.ExecContext(ctx, `COMMIT`)
+		committed <- err
+	}()
+
+	err = s.Flush(ctx, []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "a"})
+	if cerr := <-committed; cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err != nil {
+		t.Fatalf("flush while another connection writes: %v", err)
+	}
+	if us, _, err := s.Usage(ctx, "kind"); err != nil || len(us) != 1 {
+		t.Fatalf("usage after the flush = %v, %v", us, err)
+	}
+}
+
+// The database is the file named, whatever URI characters its name holds.
+func TestOpenPathWithURICharacters(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"prod#1.db", "what?.db", "100%25.db"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, name)
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		err = s.Flush(ctx, nil, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "a"})
+		s.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		w, err := OpenExceptionWriter(path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		err = w.Put(ctx, exception("a", rbac.BindingScope(), time.Time{}))
+		w.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		ro, err := OpenReadOnly(path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, win, werr := ro.Usage(ctx, "kind")
+		ex, eerr := ro.Exceptions(ctx, "kind")
+		ro.Close()
+		if werr != nil || eerr != nil || win.EventsSeen != 1 || len(ex) != 1 {
+			t.Errorf("%s: read back %d events, %d exceptions: %v, %v", name, win.EventsSeen, len(ex), werr, eerr)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Name() != name && e.Name() != name+"-wal" && e.Name() != name+"-shm" {
+				t.Errorf("%s: stray file %q", name, e.Name())
+			}
+		}
+	}
+}
+
 func TestMergeWindowNamedResources(t *testing.T) {
 	later := t0.Add(time.Hour)
 	stored := rbac.Window{NamedResources: []rbac.NamedResource{
