@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -158,5 +159,56 @@ func TestBuiltinRBACIsNeverProposedForRemoval(t *testing.T) {
 		if want := "Left out: 2 built-in binding(s) that Kubernetes manages."; !strings.Contains(md, want) {
 			t.Errorf("include-system %v: markdown lacks %q", system, want)
 		}
+	}
+}
+
+// A binding to a role that does not exist grants nothing yet, so no finding
+// shows it; whoever creates that role grants its rules to the subjects at
+// once. Markdown and JSON list it on its own.
+func TestBindingsToMissingRolesAreListed(t *testing.T) {
+	snapshot := builtinSnapshot + `- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: dangling, namespace: app}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: does-not-exist}
+  subjects: [{kind: ServiceAccount, name: ghost}, {kind: ServiceAccount, name: ghost, namespace: app}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: future-admin}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: not-yet}
+  subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: ops}]
+`
+	_, raw, md := inputsReport(t, snapshot, nil, analyze.Options{})
+	var got []struct {
+		Binding, Role rbac.ObjectRef
+		Subjects      []rbac.Subject
+	}
+	b, _ := json.Marshal(raw["danglingBindings"])
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprint([]any{
+		rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: "future-admin"}, rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: "not-yet"},
+		[]rbac.Subject{{Kind: rbac.KindGroup, Name: "ops"}},
+		rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: "app", Name: "dangling"}, rbac.ObjectRef{Kind: rbac.KindRole, Namespace: "app", Name: "does-not-exist"},
+		[]rbac.Subject{{Kind: rbac.KindServiceAccount, Namespace: "app", Name: "ghost"}},
+	}); len(got) != 2 || fmt.Sprint([]any{got[0].Binding, got[0].Role, got[0].Subjects, got[1].Binding, got[1].Role, got[1].Subjects}) != want {
+		t.Errorf("danglingBindings %s", b)
+	}
+	for _, line := range []string{
+		"## Bindings to missing roles",
+		"| ClusterRoleBinding future-admin | ClusterRole not-yet | Group:ops |",
+		"| RoleBinding app/dangling | Role app/does-not-exist | ServiceAccount:app/ghost |",
+	} {
+		if !strings.Contains(md, line) {
+			t.Errorf("markdown lacks %q", line)
+		}
+	}
+
+	_, raw, md = inputsReport(t, builtinSnapshot, nil, analyze.Options{})
+	if list, ok := raw["danglingBindings"].([]any); !ok || len(list) != 0 {
+		t.Errorf("danglingBindings without any: %v", raw["danglingBindings"])
+	}
+	if strings.Contains(md, "missing roles") {
+		t.Error("markdown lists missing roles where there are none")
 	}
 }
