@@ -7,17 +7,42 @@ pod's AWS role needs logs:FilterLogEvents on that log group: annotate
 ServiceAccount {{ include "kuberbacguard.serviceAccountName" . }} with the role (IRSA), or associate the role with it
 (EKS Pod Identity). See docs/deploy.md#eks.
 {{- end }}
+{{- if eq .Values.mode "file" }}
+
+File mode supports one API server. The DaemonSet runs a collector on every
+control-plane node, and they share one ReadWriteOnce volume that only one node
+can mount: on a control plane with several nodes the other pods hang in
+Pending or ContainerCreating, and their servers' events are not read. Use
+webhook mode there (docs/deploy.md#webhook-mode).
+{{- end }}
 {{- if eq .Values.mode "webhook" }}
-{{- if .Values.webhook.insecureHTTP }}
+{{- $s := .Values.webhook.service }}
+{{- $svc := printf "%s-webhook" (include "kuberbacguard.fullname" .) }}
+{{- $scheme := ternary "http" "https" (.Values.webhook.insecureHTTP | default false) }}
+{{- $server := printf "%s://127.0.0.1:%v/" $scheme $s.nodePort }}
+{{- $where := "" }}
+{{- $find := "" }}
+{{- if ne $s.type "NodePort" }}
+{{- $server = printf "%s://<address>:%v/" $scheme $s.port }}
+{{- $where = printf ", the Service's %s (the API server runs on the host network and cannot resolve Service names)" (ternary "load balancer address" "cluster IP" (eq $s.type "LoadBalancer")) }}
+{{- $find = printf "kubectl -n %s get service %s -o wide" .Release.Namespace $svc }}
+{{- else if not $s.nodePort }}
+{{- $server = printf "%s://127.0.0.1:<nodePort>/" $scheme }}
+{{- $where = ", the port Kubernetes assigned" }}
+{{- $find = printf "kubectl -n %s get service %s -o jsonpath='{.spec.ports[0].nodePort}'" .Release.Namespace $svc }}
+{{- end }}
 
 Point the API server at the webhook (--audit-webhook-config-file) with a
-kubeconfig whose server is http://127.0.0.1:{{ .Values.webhook.service.nodePort }}/.
+kubeconfig whose server is {{ $server }}{{ $where }}.
+{{- if .Values.webhook.insecureHTTP }}
 The webhook serves plain HTTP, so audit events cross the network unencrypted.
 {{- else }}
+Its certificate-authority-data must sign the certificate in Secret {{ .Values.webhook.tls.secretName }},
+which must name that address.
+{{- end }}
+{{- with $find }}
 
-Point the API server at the webhook (--audit-webhook-config-file) with a
-kubeconfig whose server is https://127.0.0.1:{{ .Values.webhook.service.nodePort }}/ and whose
-certificate-authority-data signs the certificate in Secret {{ .Values.webhook.tls.secretName }}.
+  {{ . }}
 {{- end }}
 {{- end }}
 

@@ -39,7 +39,8 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      terminationGracePeriodSeconds: 30
+      # The collector's final flush takes up to 30s, then its metrics server up to 5s.
+      terminationGracePeriodSeconds: 45
       containers:
         {{- include "kuberbacguard.containers" . | nindent 8 }}
       volumes:

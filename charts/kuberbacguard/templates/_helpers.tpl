@@ -44,6 +44,20 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 {{- if and .Values.webhook.tls.secretName .Values.webhook.insecureHTTP -}}
 {{- fail "webhook.insecureHTTP conflicts with webhook.tls.secretName" -}}
 {{- end -}}
+{{- $ports := dict "metrics.port" .Values.metrics.port -}}
+{{- if eq .Values.mode "webhook" -}}{{- $_ := set $ports "webhook.port" .Values.webhook.port -}}{{- end -}}
+{{- if .Values.ui.enabled -}}
+{{- $_ := set $ports "ui.port" .Values.ui.port -}}
+{{- $_ := set $ports "ui.healthPort" .Values.ui.healthPort -}}
+{{- end -}}
+{{- $owner := dict -}}
+{{- range $name := keys $ports | sortAlpha -}}
+{{- $port := toString (get $ports $name) -}}
+{{- if hasKey $owner $port -}}
+{{- fail (printf "%s and %s are both port %s: the pod's containers need a port each" (get $owner $port) $name $port) -}}
+{{- end -}}
+{{- $_ := set $owner $port $name -}}
+{{- end -}}
 {{- if .Values.ui.enabled -}}
 {{- $a := .Values.ui.auth -}}
 {{- if and (has $a.mode (list "basic" "oidc")) (not $a.secretName) -}}
