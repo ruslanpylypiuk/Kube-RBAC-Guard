@@ -803,7 +803,7 @@ Chosen: **B**. Each piece of state keeps one owner: what the log cannot show is 
 ### Data shape
 
 ```
-Plan        {subject, skipped?, name, window,
+Plan        {subject, skipped?, name,
              roles[]    {namespace?, rules[] {rule, verdict: Used|Unobservable|Excepted, reason?}}
              leave[]    {binding, role, entries[] {index, subject}, delete}
              keep[]     {binding, role, subject, why}
@@ -811,7 +811,7 @@ Plan        {subject, skipped?, name, window,
              notes[]}
 ```
 
-`roles` are created with a binding of the same name for the identity: the ClusterRole (no namespace) first, then one Role per namespace. `leave` are the bindings it is taken out of, each entry as the binding spells it and at which index; `delete` when it binds no one else. `keep` are the bindings that still grant it something afterwards, and why. `dropped` and `narrowed` are the diff: the permissions of the bindings it leaves that nothing grants it in full afterwards, never used, or kept only in part. `skipped` says why there is no plan.
+`roles` are created with a binding of the same name for the identity: the ClusterRole (no namespace) first, then one Role per namespace. The window is the output's, not each plan's. `leave` are the bindings it is taken out of, each entry as the binding spells it and at which index; `delete` when it binds no one else. `keep` are the bindings that still grant it something afterwards, and why. `dropped` and `narrowed` are the diff: the permissions of the bindings it leaves that nothing grants it in full afterwards, never used, or kept only in part. `skipped` says why there is no plan.
 
 ### What the new rules hold
 
@@ -840,39 +840,43 @@ A reason about the whole grant (a binding or role created inside the window, obj
 
 ### What is never replaced
 
-- A hidden control-plane identity (`system:kube-*`, nodes, `kube-system` ServiceAccounts, ...): Kubernetes or the provider owns its RBAC. `skipped` says so, with or without `--include-system`.
+- A hidden control-plane identity (`system:kube-*`, nodes, `kube-system` ServiceAccounts, ...): Kubernetes or the provider owns its RBAC. `skipped` says so, and `--all` leaves it out.
 - A binding Kubernetes manages (`kubernetes.io/bootstrapping=rbac-defaults`, `rbac.authorization.kubernetes.io/autoupdate=true`): the API server restores it. It stays, under `keep`. A binding of one's own to a managed role is replaced: the identity moves, the role is untouched.
 - A grant through a Group: membership is the identity provider's, not RBAC. It stays, under `keep`. A request it allows on every request of its kind is not copied into the new roles.
 - No existing role is ever edited, so a role other identities use is never touched. The identity is taken out of its bindings; other subjects stay.
 
 ### Names
 
-Every object is named after the identity: `kbg-sa-<namespace>.<name>` for a ServiceAccount, `kbg-user-<name>` for a User. The dot is unambiguous because a namespace has none, where a dash would make `team-a/bot` and `team/a-bot` one name. A name that is not already lowercase letters, digits, `-` and `.` is folded to them and gets 8 hex characters of the SHA-256 of the identity, and so does one longer than 63 characters, cut to fit. Names are valid DNS subdomains and label values.
+Every object is named after the identity: `kbg-sa-<namespace>.<name>` for a ServiceAccount, `kbg-user-<name>` for a User, and labelled `kuberbacguard.io/plan=<that name>`, so one plan's objects are applied, listed and taken back together. The dot is unambiguous because a namespace has none, where a dash would make `team-a/bot` and `team/a-bot` one name. A name that is not already lowercase letters, digits, `-` and `.` is folded to them and gets 8 hex characters of the SHA-256 of the identity, and so does one longer than 63 characters, cut to fit. Names are valid DNS subdomains and label values.
 
 Generating again gives the same names, so applying again updates the objects in place, and a binding of that name already bound to the identity is a target, not a binding to leave. An object of that name that grants anyone else stops the plan: `skipped` names it.
 
 ### Steps
 
-1. `kubectl apply` the YAML: the new roles, then their bindings.
-2. Check each new binding exists and names the identity.
-3. Take the identity out of each binding in `leave` with a JSON patch that first tests the entry at its index, so a binding changed since the snapshot is refused, not edited blind.
-4. Check what the identity can do now: `kubectl auth can-i --list --as <identity>` per namespace.
-5. If anything breaks, the step 3 patches have their inverse, printed with them.
+1. Create the new roles and bindings: `kubectl apply -f plan.yaml -l kuberbacguard.io/plan=<name>`, so that one plan of an `--all` file is applied alone.
+2. Check the new bindings exist and name the identity: `kubectl get clusterrolebindings,rolebindings -A -l ... -o wide`.
+3. Take the identity out of each binding in `leave` with a JSON patch that first tests every entry at its index, then removes them from the last, so a binding changed since the snapshot is refused, not edited blind.
+4. Check what the identity can do now: `kubectl auth can-i --list --as=<identity> -n <namespace>` for each namespace of the plan.
+5. If a request it needs is refused, put it back: the inverse `add` patches.
 6. Delete the bindings in `leave` marked `delete`, which now bind no one.
 
-Every name in a command is single-quoted, written as `kind/name` so a name such as `--all` is no flag, and the YAML values are double-quoted. With a control character or a line separator in a name a step prints no command, only what to do by hand.
+Every name in a command is single-quoted when it holds anything but letters, digits and `_.:@+,/-`, and written as `kind/name` so a name such as `--all` is no flag. Every YAML value is double-quoted with everything but printable ASCII escaped, as YAML folds U+0085, U+2028 and U+2029 inside quotes. With a control character or a line separator in a name a step prints no command, only what to do by hand, and a comment shows the name escaped.
 
 ### Output
 
-`kuberbacguard generate --subject ServiceAccount:demo/excess` (or `User:alice`, or `--all` for every User and ServiceAccount a finding names), with the flags of `report`: `--db`, `--cluster`, `--snapshot-file`, `--kubeconfig`, `--context`, `--out`. The default YAML is appliable as it is, `generate ... | kubectl apply -f -`: the diff and the steps are comments at its head. `--format json` gives the plans and the steps.
+`kuberbacguard generate --subject ServiceAccount:demo/excess` (or `User:alice`), or `--all` for every User and ServiceAccount whose plan takes a permission away, with the input flags of `report`: `--db`, `--cluster`, `--snapshot-file`, `--kubeconfig`, `--context`, `--ignore-exceptions`, and `--out`. The default YAML is appliable as it is, `kubectl apply -f plan.yaml`: per plan, the diff and the steps are comments ahead of its documents, and each rule follows a comment with its verdict and reason. The steps read the YAML as the `--out` file, or `plan.yaml` when it goes to stdout. `--format json` gives the window, the file the steps read, and per plan the plan and its steps. `--subject` for an identity with no plan exits with the reason; `--all` lists such identities with theirs.
 
 ### The lever
 
-A property test over the clusters the phase 1 safety test generates, with literal unobservable verbs, URLs, cluster-admin-like rules and exceptions added. For every identity, after following its plan as an operator would (apply, leave, delete):
+A property test over the clusters the phase 1 safety test generates, with literal unobservable verbs, URLs, cluster-admin-like rules and exceptions added (`TestFollowingAPlanKeepsUseAndGrantsNothingNew`, 500 clusters). For every identity, after following its plan as an operator would (apply, leave, delete):
 
 1. every recorded request of the identity is still allowed, and so is every recorded request of everyone else;
 2. the created roles allow nothing the identity's current grants do not: every request a created rule allows, over all the values the cluster names and one it does not, is allowed now;
-3. the identity holds nothing through its own old bindings, except those under `keep`.
+3. the identity holds nothing through its own old bindings, except those under `keep`;
+4. every request a created rule allows is needed: recorded, a list a recorded watch implies, inside a blind spot, or kept by an exception;
+5. every permission the analysis reads `Excepted`, or `Unobservable` without a wildcard, is still allowed.
+
+It was committed failing against a stub. Mutants that keep a wildcard whole, scope used requests cluster-wide, trust a group the identity was not always seen in, ignore exceptions, drop implied lists or delete shared bindings each fail it or a focused test.
 
 ### Out of scope for phase 5
 
