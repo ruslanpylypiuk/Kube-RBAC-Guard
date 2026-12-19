@@ -79,7 +79,7 @@ Every grant below was unused in the window.
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
 | 0 | `get on nodes/metrics` | Unobservable | 0 |  |  |
-| 1 | `get on /metrics, /healthz*` | Used | 107 | get | Replace ClusterRole monitoring rule 1 with `get on /healthz/etcd, /metrics` |
+| 1 | `get on /metrics, /healthz*` | Used | 107 | get |  |
 
 - Rule 0 is unobservable: resource nodes/metrics is checked by the kubelet through a SubjectAccessReview.
 

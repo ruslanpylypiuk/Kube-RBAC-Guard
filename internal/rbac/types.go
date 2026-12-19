@@ -89,7 +89,11 @@ type Usage struct {
 	Count     int64     `json:"count"`
 	FirstSeen time.Time `json:"firstSeen"`
 	LastSeen  time.Time `json:"lastSeen"`
-	Groups    []string  `json:"groups,omitempty"`
+	// Groups are the groups the requester had on any request of the key,
+	// and CommonGroups those it had on every one: a Group binding allowed
+	// all of the key's requests only if its group is in CommonGroups.
+	Groups       []string `json:"groups,omitempty"`
+	CommonGroups []string `json:"commonGroups,omitempty"`
 }
 
 // Window describes what the collector observed for one cluster.
@@ -190,7 +194,8 @@ type WebhookBatches struct {
 
 // NamedResource is an (apiGroup, resource) pattern taken verbatim from a rule
 // that lists resourceNames. A zero Since means names were recorded from the
-// start of the window.
+// start of the window. Otherwise Since is the last event read before names
+// were recorded, so a request at Since itself may lack its name.
 type NamedResource struct {
 	APIGroup string    `json:"apiGroup"`
 	Resource string    `json:"resource"`

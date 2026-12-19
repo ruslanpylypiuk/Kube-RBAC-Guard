@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS usage (
 	first_seen        BIGINT NOT NULL,
 	last_seen         BIGINT NOT NULL,
 	groups            TEXT   NOT NULL,
+	common_groups     TEXT   NOT NULL DEFAULT '[]',
 	PRIMARY KEY (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,
 	             resource, subresource, namespace, name, non_resource_url)
 );
@@ -154,40 +155,35 @@ func uri(path, query string) string {
 }
 
 // migrate adds the columns later phases introduced to a database created
-// before them.
+// before them. A usage row stored before common_groups has none, so no
+// Group binding stands in for another grant on its key.
 func migrate(db *sql.DB) error {
-	rows, err := db.Query(`SELECT name FROM pragma_table_info('windows')`)
-	if err != nil {
-		return err
-	}
-	have := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
+	for _, col := range []struct{ table, name, def string }{
+		{"windows", "webhook_batches_received", "BIGINT NOT NULL DEFAULT 0"},
+		{"windows", "webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0"},
+		{"windows", "webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0"},
+		{"windows", "events_truncated", "BIGINT NOT NULL DEFAULT 0"},
+		{"windows", "seen", "TEXT NOT NULL DEFAULT '{}'"},
+		{"windows", "settled_at", "BIGINT NOT NULL DEFAULT 0"},
+		{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'"},
+	} {
+		have, err := hasColumn(db, col.table, col.name)
+		if err != nil {
 			return err
 		}
-		have[name] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, col := range []struct{ name, def string }{
-		{"webhook_batches_received", "BIGINT NOT NULL DEFAULT 0"},
-		{"webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0"},
-		{"webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0"},
-		{"events_truncated", "BIGINT NOT NULL DEFAULT 0"},
-		{"seen", "TEXT NOT NULL DEFAULT '{}'"},
-		{"settled_at", "BIGINT NOT NULL DEFAULT 0"},
-	} {
-		if !have[col.name] {
-			if _, err := db.Exec(`ALTER TABLE windows ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
+		if !have {
+			if _, err := db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	var n int
+	err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n)
+	return n > 0, err
 }
 
 func (s *SQLite) Close() error { return s.db.Close() }
@@ -219,29 +215,35 @@ func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		}
 		merged := d
 		var count, first, last int64
-		var groups string
-		row := tx.QueryRowContext(ctx, `SELECT count, first_seen, last_seen, groups FROM usage WHERE `+usageKeyWhere, keyArgs(d.AccessKey)...)
-		switch err := row.Scan(&count, &first, &last, &groups); {
+		var groups, common string
+		row := tx.QueryRowContext(ctx, `SELECT count, first_seen, last_seen, groups, common_groups FROM usage WHERE `+usageKeyWhere, keyArgs(d.AccessKey)...)
+		switch err := row.Scan(&count, &first, &last, &groups, &common); {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return err
 		default:
-			var old []string
+			var old, oldCommon []string
 			if err := json.Unmarshal([]byte(groups), &old); err != nil {
+				return err
+			}
+			if err := json.Unmarshal([]byte(common), &oldCommon); err != nil {
 				return err
 			}
 			merged.Count += count
 			merged.FirstSeen = earliest(merged.FirstSeen, fromNanos(first))
 			merged.LastSeen = latest(merged.LastSeen, fromNanos(last))
 			merged.Groups = union(old, merged.Groups)
+			merged.CommonGroups = slices.DeleteFunc(slices.Clone(merged.CommonGroups), func(g string) bool { return !slices.Contains(oldCommon, g) })
 		}
 		gj, _ := json.Marshal(nonNil(merged.Groups))
-		args := append(keyArgs(d.AccessKey), merged.Count, toNanos(merged.FirstSeen), toNanos(merged.LastSeen), string(gj))
+		cj, _ := json.Marshal(nonNil(merged.CommonGroups))
+		args := append(keyArgs(d.AccessKey), merged.Count, toNanos(merged.FirstSeen), toNanos(merged.LastSeen), string(gj), string(cj))
 		if _, err := tx.ExecContext(ctx, `INSERT INTO usage (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,
-			resource, subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			resource, subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups, common_groups)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (cluster, subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url)
-			DO UPDATE SET count = excluded.count, first_seen = excluded.first_seen, last_seen = excluded.last_seen, groups = excluded.groups`,
+			DO UPDATE SET count = excluded.count, first_seen = excluded.first_seen, last_seen = excluded.last_seen, groups = excluded.groups,
+			common_groups = excluded.common_groups`,
 			args...); err != nil {
 			return err
 		}
@@ -430,7 +432,7 @@ func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.
 		return nil, w, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT subject_kind, subject_namespace, subject_name, verb, api_group, resource,
-		subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups FROM usage WHERE cluster = ?
+		subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups, common_groups FROM usage WHERE cluster = ?
 		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
 	if err != nil {
 		return nil, w, err
@@ -439,10 +441,10 @@ func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.
 	var out []rbac.Usage
 	for rows.Next() {
 		u := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: cluster}}
-		var kind, groups string
+		var kind, groups, common string
 		var first, last int64
 		if err := rows.Scan(&kind, &u.Subject.Namespace, &u.Subject.Name, &u.Verb, &u.APIGroup, &u.Resource,
-			&u.Subresource, &u.Namespace, &u.Name, &u.NonResourceURL, &u.Count, &first, &last, &groups); err != nil {
+			&u.Subresource, &u.Namespace, &u.Name, &u.NonResourceURL, &u.Count, &first, &last, &groups, &common); err != nil {
 			return nil, w, err
 		}
 		u.Subject.Kind = rbac.SubjectKind(kind)
@@ -450,8 +452,14 @@ func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.
 		if err := json.Unmarshal([]byte(groups), &u.Groups); err != nil {
 			return nil, w, err
 		}
+		if err := json.Unmarshal([]byte(common), &u.CommonGroups); err != nil {
+			return nil, w, err
+		}
 		if len(u.Groups) == 0 {
 			u.Groups = nil
+		}
+		if len(u.CommonGroups) == 0 {
+			u.CommonGroups = nil
 		}
 		out = append(out, u)
 	}

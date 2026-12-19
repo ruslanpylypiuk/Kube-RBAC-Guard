@@ -2,6 +2,7 @@ package rbac
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -91,6 +92,32 @@ func TestExpandGrantsRoleBindingToClusterRole(t *testing.T) {
 	}
 	if gs[1].Allows(AccessKey{Subject: bot, Verb: "get", NonResourceURL: "/healthz"}, nil) {
 		t.Error("RoleBinding allowed a non-resource URL")
+	}
+}
+
+// A binding that lists a subject twice grants it each rule once: the second
+// entry adds no access, so it must not read as a second grant.
+func TestExpandGrantsListsASubjectOnce(t *testing.T) {
+	s := Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{{ObjectMeta: metav1.ObjectMeta{Name: "reader"}, Rules: []rbacv1.PolicyRule{rulePodsRead, ruleSecrets}}},
+		RoleBindings: []rbacv1.RoleBinding{{
+			ObjectMeta: metav1.ObjectMeta{Name: "dup", Namespace: "app"},
+			Subjects: []rbacv1.Subject{
+				{Kind: rbacv1.ServiceAccountKind, Name: "bot"},
+				{Kind: rbacv1.ServiceAccountKind, Name: "bot", Namespace: "app"},
+				{Kind: rbacv1.UserKind, Name: "alice"},
+				{Kind: rbacv1.UserKind, Name: "alice"},
+			},
+			RoleRef: rbacv1.RoleRef{Kind: KindClusterRole, Name: "reader"},
+		}},
+	}
+	var got []string
+	for _, g := range ExpandGrants(s) {
+		got = append(got, g.Subject.String()+" rule "+strconv.Itoa(g.RuleIndex))
+	}
+	want := []string{"ServiceAccount:app/bot rule 0", "ServiceAccount:app/bot rule 1", "User:alice rule 0", "User:alice rule 1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("grants %q, want %q", got, want)
 	}
 }
 

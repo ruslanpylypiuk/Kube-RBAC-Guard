@@ -87,8 +87,8 @@ func TestClassSilenceMakesUnusedUnobservable(t *testing.T) {
 }
 
 // The published EKS policy never logs events, health URLs and a few
-// control-plane reads; on an EKS window those grants are Unobservable, on a
-// file window Unused as before.
+// control-plane reads; on an EKS window those grants are Unobservable with
+// the policy as a reason, on a file window without it.
 func TestEKSPolicyRows(t *testing.T) {
 	proxy := rbacv1.Subject{Kind: rbacv1.UserKind, Name: "system:kube-proxy"}
 	kcm := rbacv1.Subject{Kind: rbacv1.UserKind, Name: "system:kube-controller-manager"}
@@ -110,17 +110,18 @@ func TestEKSPolicyRows(t *testing.T) {
 		binding, verb, resource string
 		eks                     rbac.Verdict
 		reason                  string
+		file                    rbac.Verdict // non-resource URLs are Unobservable anywhere
 	}{
-		{"events", "create", "events", rbac.Unobservable, "the EKS audit policy does not log events"},
-		{"health", "get", "/healthz/ready", rbac.Unobservable, "does not log /healthz*"},
-		{"health", "get", "/version", rbac.Unobservable, "does not log /version"},
-		{"health", "get", "/metrics", rbac.Unused, ""},
-		{"health", "get", "*", rbac.Unobservable, "does not log /healthz*"},
-		{"proxier", "watch", "endpoints", rbac.Unobservable, "does not log endpoints for User:system:kube-proxy"},
-		{"proxier", "list", "endpoints", rbac.Unused, ""},
-		{"app-proxier", "watch", "endpoints", rbac.Unused, ""},
-		{"kcm-eps", "get", "endpoints", rbac.Unobservable, "does not log endpoints for User:system:kube-controller-manager"},
-		{"kcm-eps-demo", "get", "endpoints", rbac.Unused, ""},
+		{"events", "create", "events", rbac.Unobservable, "the EKS audit policy does not log events", rbac.Unused},
+		{"health", "get", "/healthz/ready", rbac.Unobservable, "does not log /healthz*", rbac.Unobservable},
+		{"health", "get", "/version", rbac.Unobservable, "does not log /version", rbac.Unobservable},
+		{"health", "get", "/metrics", rbac.Unobservable, "SubjectAccessReview", rbac.Unobservable},
+		{"health", "get", "*", rbac.Unobservable, "does not log /healthz*", rbac.Unobservable},
+		{"proxier", "watch", "endpoints", rbac.Unobservable, "does not log endpoints for User:system:kube-proxy", rbac.Unused},
+		{"proxier", "list", "endpoints", rbac.Unused, "", rbac.Unused},
+		{"app-proxier", "watch", "endpoints", rbac.Unused, "", rbac.Unused},
+		{"kcm-eps", "get", "endpoints", rbac.Unobservable, "does not log endpoints for User:system:kube-controller-manager", rbac.Unused},
+		{"kcm-eps-demo", "get", "endpoints", rbac.Unused, "", rbac.Unused},
 	} {
 		eks := Analyze(s, nil, eksWindow(), Options{IncludeSystem: true})
 		file := Analyze(s, nil, window(), Options{IncludeSystem: true})
@@ -128,8 +129,8 @@ func TestEKSPolicyRows(t *testing.T) {
 		if p.Verdict != tc.eks || !strings.Contains(p.Reason, tc.reason) {
 			t.Errorf("eks %s %s %s = %v (%q), want %v (%q)", tc.binding, tc.verb, tc.resource, p.Verdict, p.Reason, tc.eks, tc.reason)
 		}
-		if p := permission(t, file, tc.binding, tc.verb, tc.resource); p.Verdict != rbac.Unused {
-			t.Errorf("file %s %s %s = %v (%q), want Unused", tc.binding, tc.verb, tc.resource, p.Verdict, p.Reason)
+		if p := permission(t, file, tc.binding, tc.verb, tc.resource); p.Verdict != tc.file || strings.Contains(p.Reason, "EKS") {
+			t.Errorf("file %s %s %s = %v (%q), want %v without an EKS reason", tc.binding, tc.verb, tc.resource, p.Verdict, p.Reason, tc.file)
 		}
 	}
 }

@@ -221,6 +221,71 @@ func TestMergeWindowNamedResources(t *testing.T) {
 	}
 }
 
+// Flushes of one key keep the groups of any request and the groups of every
+// request.
+func TestFlushKeepsTheGroupsOfEveryRequest(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	flush := func(u rbac.Usage, common ...string) {
+		t.Helper()
+		u.CommonGroups = common
+		if err := s.Flush(ctx, []rbac.Usage{u}, rbac.Window{Cluster: "kind"}, rbac.Cursor{Source: "file:/a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flush(usage("get", 2, t0, "a", "b", "c"), "a", "b")
+	flush(usage("get", 1, t0, "b", "d"), "b", "d")
+	flush(usage("list", 1, t0, "a"), "a")
+	us, _, err := s.Usage(ctx, "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := us[0]; !reflect.DeepEqual(got.Groups, []string{"a", "b", "c", "d"}) || !reflect.DeepEqual(got.CommonGroups, []string{"b"}) {
+		t.Errorf("merged get: groups %v, common %v; want [a b c d], [b]", got.Groups, got.CommonGroups)
+	}
+	if got := us[1]; !reflect.DeepEqual(got.CommonGroups, []string{"a"}) {
+		t.Errorf("list: common %v, want [a]", got.CommonGroups)
+	}
+}
+
+// A usage row stored before common groups were kept has none: which groups
+// each of its requests had is unknown, so later requests cannot add one.
+func TestOpenMigratesUsageWithoutCommonGroups(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE usage (cluster TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_namespace TEXT NOT NULL,
+		subject_name TEXT NOT NULL, verb TEXT NOT NULL, api_group TEXT NOT NULL, resource TEXT NOT NULL, subresource TEXT NOT NULL,
+		namespace TEXT NOT NULL, name TEXT NOT NULL, non_resource_url TEXT NOT NULL, count BIGINT NOT NULL, first_seen BIGINT NOT NULL,
+		last_seen BIGINT NOT NULL, groups TEXT NOT NULL,
+		PRIMARY KEY (cluster, subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url));
+		INSERT INTO usage VALUES ('kind', 'ServiceAccount', 'demo', 'excess', 'get', '', 'pods', '', 'demo', '', '', 3, 1, 1, '["devs"]');`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	u := usage("get", 1, t0, "devs")
+	u.CommonGroups = []string{"devs"}
+	if err := s.Flush(ctx, []rbac.Usage{u}, rbac.Window{Cluster: "kind"}, rbac.Cursor{Source: "file:/a"}); err != nil {
+		t.Fatal(err)
+	}
+	us, _, err := s.Usage(ctx, "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(us) != 1 || us[0].Count != 4 || !reflect.DeepEqual(us[0].Groups, []string{"devs"}) || us[0].CommonGroups != nil {
+		t.Fatalf("usage after migration %+v, want 4 requests in devs, none known to be in it on every one", us)
+	}
+}
+
 // A database written by phase 1 has no webhook batch columns; opening it adds
 // them and keeps the stored window.
 func TestOpenMigratesPhase1Database(t *testing.T) {
