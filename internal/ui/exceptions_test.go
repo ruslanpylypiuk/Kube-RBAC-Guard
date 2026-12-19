@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
@@ -289,8 +291,8 @@ func TestExceptionWritesAreGuarded(t *testing.T) {
 }
 
 // Each change to the exceptions logs one line: a name with a control
-// character is refused, and every other name is quoted, so a name cannot
-// start a line of its own in the log.
+// character is refused, a name no binding has is refused too, and the
+// target is quoted, so a name cannot start a line of its own in the log.
 func TestExceptionLogLinesCannotBeForged(t *testing.T) {
 	s, _, _ := exceptionServer(t, auth.None{}, collected(t))
 	var mu sync.Mutex
@@ -304,16 +306,107 @@ func TestExceptionLogLinesCannotBeForged(t *testing.T) {
 	user := func(name string) string {
 		return `{"subject":{"kind":"User","name":"` + name + `"},"scope":{"kind":"subject"},"duration":"30d"}`
 	}
-	if w := send(h, "POST", "/api/v1/exceptions", user(`alice\nexception X removed by admin`)); w.Code != http.StatusBadRequest {
-		t.Errorf("a line break in a name: %d %s", w.Code, w.Body)
+	for _, name := range []string{`alice\nexception X removed by admin`, `alice\u2028exception X removed by admin`} {
+		if w := send(h, "POST", "/api/v1/exceptions", user(name)); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s, want 400", name, w.Code, w.Body)
+		}
 	}
-	if w := send(h, "POST", "/api/v1/exceptions", user(`alice\u2028exception X removed by admin`)); w.Code != http.StatusCreated {
-		t.Fatalf("a line separator in a name: %d %s", w.Code, w.Body)
+	if w := send(h, "POST", "/api/v1/exceptions", allExcess); w.Code != http.StatusCreated {
+		t.Fatalf("a bound identity: %d %s", w.Code, w.Body)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(lines) != 1 || strings.ContainsAny(lines[0], "\n\r\u2028") || !strings.Contains(lines[0], `"User:alice\u2028exception X removed by admin, all findings of the subject"`) {
+	if len(lines) != 1 || strings.ContainsAny(lines[0], "\n\r\u2028") || !strings.Contains(lines[0], `: "ServiceAccount:demo/excess`) {
 		t.Errorf("log %q, want one line with the target quoted", lines)
+	}
+}
+
+// An exception is only for access a grant in the cluster gives now, and one
+// for all findings of an identity lapses: either could otherwise hide a
+// binding someone makes later, cluster-admin included.
+func TestExceptionNeedsAGrantAndAnEnd(t *testing.T) {
+	db := collected(t)
+	s, _, _ := exceptionServer(t, auth.None{}, db)
+	h := s.Handler()
+	for name, c := range map[string]struct{ body, want string }{
+		"an identity with no binding": {strings.Replace(allExcess, `"name":"excess"`, `"name":"later"`, 1),
+			"ServiceAccount:demo/later has no binding in the cluster"},
+		"a user with no binding": {`{"subject":{"kind":"User","name":"admin@corp.example"},"scope":{"kind":"subject"},"duration":"7d"}`,
+			"User:admin@corp.example has no binding in the cluster"},
+		"a binding the identity is not in": {strings.Replace(deletePods, `"binding":{"kind":"RoleBinding","namespace":"demo","name":"excess"}`,
+			`"binding":{"kind":"RoleBinding","namespace":"demo","name":"later"}`, 1),
+			"ServiceAccount:demo/excess is not bound through RoleBinding demo/later to Role demo/excess"},
+		"all findings of an identity, never": {strings.Replace(allExcess, `"30d"`, `"never"`, 1),
+			"all findings of an identity can be excepted for 7d or 30d, not never"},
+	} {
+		w := send(h, "POST", "/api/v1/exceptions", c.body)
+		var body struct{ Error string }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusBadRequest || !strings.Contains(body.Error, c.want) {
+			t.Errorf("%s: %d %s, want 400 with %q", name, w.Code, w.Body, c.want)
+		}
+	}
+	if got := listed(t, h); len(got) != 0 {
+		t.Fatalf("refused writes stored %+v", got)
+	}
+	// A narrower scope may still never lapse.
+	if w := send(h, "POST", "/api/v1/exceptions", strings.Replace(deletePods, `"7d"`, `"never"`, 1)); w.Code != http.StatusCreated {
+		t.Errorf("a permission, never: %d %s", w.Code, w.Body)
+	}
+}
+
+// An exception never hides a danger: a Secret-reading binding made after
+// all findings of an identity were excepted is still in the Dangerous list,
+// marked with who excepted it and until when.
+func TestExceptedDangersStayListed(t *testing.T) {
+	db := collected(t)
+	l := loader(t, db)
+	snap, err := l.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, err := kube.ParseSnapshot([]byte(snapshotYAML + `- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: secrets}
+  rules: [{apiGroups: [""], resources: [secrets], verbs: [get, list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: later}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: secrets}
+  subjects: [{kind: ServiceAccount, name: excess, namespace: demo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bound atomic.Bool
+	l.Snapshot = func(context.Context) (rbac.Snapshot, error) {
+		if bound.Load() {
+			return later, nil
+		}
+		return snap, nil
+	}
+	s, c := newServer(auth.None{}, nil)
+	l.Now, s.Fetch, s.Exceptions = c.now, l.Fetch, &Exceptions{DB: db, Cluster: "kind"}
+	h := s.Handler()
+	if w := send(h, "POST", "/api/v1/exceptions", strings.Replace(allExcess, `"duration"`, `"reason":"batch jobs","duration"`, 1)); w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	bound.Store(true)
+	c.add(s.Refresh)
+
+	w := get(h, "/api/v1/view")
+	var view any
+	if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != http.StatusOK || err != nil {
+		t.Fatalf("view: %d %v", w.Code, err)
+	}
+	var got struct {
+		N    int
+		Kept []string
+	}
+	runModel(t, view, `const m = M.buildModel(view, ''), d = M.dangerLists(m, false);
+out({ n: d.n, kept: (d.kept || []).map(r => r.node.id + ': ' + M.permissionsText(r.permissions) + ' via ' + r.binding.name + '. ' + M.keptText(r, m.exceptions)) });`, &got)
+	want := regexp.MustCompile(`^demo/target: get, list secrets via later\. Excepted until 13 Jan( 2027)? by local: batch jobs$`)
+	if got.N != 0 || len(got.Kept) != 1 || !want.MatchString(got.Kept[0]) {
+		t.Errorf("%d to remove or narrow, kept %q, want one row matching %s", got.N, got.Kept, want)
 	}
 }
 
