@@ -267,12 +267,18 @@ func (o *OIDC) finish(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, ls.Redirect, http.StatusFound)
 }
 
+// allow returns the verified email, else "", and whether the user may sign
+// in. An unverified email never names the user: anyone may claim any address
+// in an account they make themselves.
 func (o *OIDC) allow(claims map[string]any) (string, bool) {
 	email, _ := claims["email"].(string)
+	if !verified(claims["email_verified"]) {
+		email = ""
+	}
 	if o.cfg.AllowAny {
 		return email, true
 	}
-	if email != "" && verified(claims["email_verified"]) &&
+	if email != "" &&
 		slices.ContainsFunc(o.cfg.AllowedEmails, func(a string) bool { return strings.EqualFold(a, email) }) {
 		return email, true
 	}

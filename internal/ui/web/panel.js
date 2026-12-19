@@ -253,11 +253,11 @@ export function exceptText(target, node, all, duration) {
   };
 }
 
-const segment = (name, value, label, checked) => `<label title="${esc(label)}"><input type="radio" name="${name}" value="${esc(value)}"${checked ? ' checked' : ''}>`
+const segment = (name, value, label, checked, disabled = false) => `<label title="${esc(label)}"><input type="radio" name="${name}" value="${esc(value)}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}>`
   + `<span>${esc(label)}</span></label>`;
 
-/* The except dialog: for a finding, a switch between it and all findings of the identity; for all findings, no switch.
-   A month is chosen; Enter in the reason saves. The words that follow the choices come from exceptText. */
+/* The except dialog: for a finding, a switch between it and all findings of the identity; for all findings, no switch,
+   and no duration that never lapses. A month is chosen; Enter in the reason saves. The words that follow the choices come from exceptText. */
 export function exceptForm(target, node, model) {
   const durations = model.exceptionDurations, chosen = (durations.find(d => d.name === DEFAULT_DURATION) || durations[0]).name;
   const all = target.kind === 'subject', t = exceptText(target, node, all, durations.find(d => d.name === chosen));
@@ -267,7 +267,7 @@ export function exceptForm(target, node, model) {
   return `<form class="except" novalidate><header><div><h2 id="exceptTitle">Add exception</h2><p id="exceptTarget" class="target">${esc(t.what)}</p></div>`
     + `<button class="btn icon" type="button" data-cancel aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button></header>`
     + `<div class="body">${scope}`
-    + `<fieldset class="field"><legend>Duration</legend><div class="seg">${durations.map(d => segment('duration', d.name, DURATION_LABELS[d.name] || (d.ms ? d.label : 'Forever'), d.name === chosen)).join('')}</div>`
+    + `<fieldset class="field"><legend>Duration</legend><div class="seg">${durations.map(d => segment('duration', d.name, DURATION_LABELS[d.name] || (d.ms ? d.label : 'Forever'), d.name === chosen, all && !d.ms)).join('')}</div>`
     + `<p class="hint until">${esc(t.until)}</p></fieldset>`
     + `<div class="field"><label for="exceptReason">Reason <span>(optional)</span></label>`
     + `<input id="exceptReason" name="reason" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. monthly backup job"></div>`

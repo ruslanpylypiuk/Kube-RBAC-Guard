@@ -93,15 +93,12 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 	for gi, st := range states {
 		g, who := st.grant, everyone(st.grant.Subject)
 		blank := rbac.RiskRow{Subject: g.Subject, GrantRef: g.Ref(), Everyone: who != ""}
-		remove, narrow, review := rowOf(blank), rowOf(blank), rowOf(blank)
-		excepted := 0
+		remove, narrow, review, excepted := rowOf(blank), rowOf(blank), rowOf(blank), rowOf(blank)
 		for ti, d := range st.dangers {
 			p := st.permissions[ti]
 			switch p.Verdict {
 			case rbac.Excepted:
-				if len(d.reached) > 0 {
-					excepted = 1
-				}
+				excepted.add(ti, p, d.reached, nil)
 				continue
 			case rbac.Unused:
 				remove.add(ti, p, d.never, nil)
@@ -115,8 +112,8 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 			}
 		}
 
-		n := excepted
-		for _, r := range []*row{remove, narrow, review} {
+		n := 0
+		for _, r := range []*row{remove, narrow, review, excepted} {
 			if len(r.risks) > 0 {
 				n++
 			}
@@ -129,7 +126,9 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 			out.Managed += n
 			continue
 		}
-		out.Excepted += excepted
+		if len(excepted.risks) > 0 {
+			out.Excepted++
+		}
 		if len(remove.risks) > 0 {
 			remove.Action, remove.Targets = safeAction(states, gi, remove.tuples, shared[gi], kept, bootstrap)
 		}
@@ -145,8 +144,9 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 		out.Remove = remove.appendTo(out.Remove)
 		out.Narrow = narrow.appendTo(out.Narrow)
 		out.Review = review.appendTo(out.Review)
+		out.Kept = excepted.appendTo(out.Kept)
 	}
-	for _, list := range [][]rbac.RiskRow{out.Remove, out.Narrow, out.Review} {
+	for _, list := range [][]rbac.RiskRow{out.Remove, out.Narrow, out.Review, out.Kept} {
 		slices.SortFunc(list, func(a, b rbac.RiskRow) int {
 			return cmp.Or(
 				cmp.Compare(b.Level, a.Level),
@@ -228,7 +228,7 @@ func describe(res Result) map[string]string {
 			}
 		}
 	}
-	for _, list := range [][]rbac.RiskRow{res.Risks.Remove, res.Risks.Narrow, res.Risks.Review} {
+	for _, list := range [][]rbac.RiskRow{res.Risks.Remove, res.Risks.Narrow, res.Risks.Review, res.Risks.Kept} {
 		for _, r := range list {
 			for _, id := range r.IDs {
 				out[id] = risk.Why(id)

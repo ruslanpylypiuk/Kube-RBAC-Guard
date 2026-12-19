@@ -303,11 +303,11 @@ GET    /api/v1/exceptions        the active ones
 POST   /api/v1/exceptions        {"subject": {...}, "binding": {...}, "role": {...},
                                   "scope": {"kind": "permission", "ruleIndex": 1, "verb": "get", "apiGroup": "", "resource": "secrets"},
                                   "duration": "7d" | "30d" | "never", "reason": "monthly backup"}
-                                 every finding of the subject: "scope": {"kind": "subject"}, no binding or role
+                                 every finding of the subject: "scope": {"kind": "subject"}, no binding or role, 7d or 30d
 DELETE /api/v1/exceptions/{id}
 ```
 
-Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
+Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). An exception must name access the cluster grants now: a subject with no binding, or a binding and role that do not bind it, answers `400`, so nobody can except an identity before someone grants it something. One for every finding of a subject must lapse, after `7d` or `30d`. Dangerous permissions an exception keeps stay in the Dangerous list, under Excepted, with who excepted them and until when. Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
 
 ### Port-forward (auth none)
 
@@ -373,7 +373,7 @@ spec:
           - {path: /, pathType: Prefix, backend: {service: {name: kbg-kuberbacguard-ui, port: {number: 80}}}}
 ```
 
-How sign-in works: the Authorization Code flow with PKCE and `response_mode=query`. The state, nonce and PKCE verifier live in a sealed cookie for 10 minutes, and the redirect URI is built from `ui.externalURL`, never from the request's `Host`. The ID token is checked against the issuer's keys, its audience and its nonce. A user is let in when their email is in `allowedEmails` and `email_verified` is true, or one of their groups (claim `groupsClaim`) is in `allowedGroups`; with both lists empty the UI refuses to start unless `allowAny: true`. The session is an AES-GCM sealed cookie (`__Host-krg_session`, `HttpOnly; Secure; SameSite=Lax`) holding only the subject, email and expiry, valid for `ui.auth.sessionTTL` (default 8h). Sessions are stateless: sign-out (`POST /auth/logout`, same origin only) clears the cookie, but a copied cookie stays valid until it expires. Replacing `session-key` signs everyone out. The issuer is contacted at the first sign-in, not at start, so an unreachable issuer never stops the UI.
+How sign-in works: the Authorization Code flow with PKCE and `response_mode=query`. The state, nonce and PKCE verifier live in a sealed cookie for 10 minutes, and the redirect URI is built from `ui.externalURL`, never from the request's `Host`. The ID token is checked against the issuer's keys, its audience and its nonce. A user is let in when their email is in `allowedEmails` and `email_verified` is true, or one of their groups (claim `groupsClaim`) is in `allowedGroups`; with both lists empty the UI refuses to start unless `allowAny: true`. The user, whom exceptions record, is the email only when `email_verified` is true, else the token's subject (`sub`): with `allowAny` or a group, an account that claims someone else's address cannot sign as them. The session is an AES-GCM sealed cookie (`__Host-krg_session`, `HttpOnly; Secure; SameSite=Lax`) holding only the subject, verified email and expiry, valid for `ui.auth.sessionTTL` (default 8h). Sessions are stateless: sign-out (`POST /auth/logout`, same origin only) clears the cookie, but a copied cookie stays valid until it expires. Replacing `session-key` signs everyone out. The issuer is contacted at the first sign-in, not at start, so an unreachable issuer never stops the UI.
 
 Other issuers: Keycloak and Okta work the same way. Google sends no groups claim, so use `allowedEmails`. Entra ID sends group object IDs, and its group overage claim (more than about 200 groups) is not supported.
 
@@ -418,7 +418,7 @@ networkPolicy:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
 ```
 
-For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trustedCIDRs` to the addresses it connects from, never to the whole pod network, because any pod could then set the header. The chart refuses proxy mode when only loopback is trusted and no sidecar is configured, since nothing could then sign in.
+For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trustedCIDRs` to the addresses it connects from, never to the whole pod network, because any pod could then set the header. Set `networkPolicy.enabled: true` with the proxy in `networkPolicy.uiFrom`, so no other pod reaches the UI port. The chart refuses proxy mode when only loopback is trusted and no sidecar is configured, since nothing could then sign in; when a trusted CIDR is a `/0`; and when addresses beyond loopback are trusted without `networkPolicy.enabled`.
 
 ### UI memory
 
