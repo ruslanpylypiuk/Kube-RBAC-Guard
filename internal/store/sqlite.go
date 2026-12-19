@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
@@ -86,7 +87,12 @@ CREATE TABLE IF NOT EXISTS exceptions (
 	created_at        BIGINT NOT NULL
 );`
 
-type SQLite struct{ db *sql.DB }
+type SQLite struct {
+	db *sql.DB
+	// missing maps "table.column" to the value a column a later version
+	// added reads as, for a read-only open of a database not yet migrated.
+	missing map[string]string
+}
 
 // Open opens the database for writing, creating the file, its schema and any
 // missing columns. A new file gets mode 0660, and SQLite gives the -wal and
@@ -132,7 +138,8 @@ func create(path string) error {
 
 // OpenReadOnly opens an existing database for reading only. It never creates
 // the file, its schema or columns, and the connection refuses every write.
-// A missing file is an error wrapping fs.ErrNotExist.
+// A missing file is an error wrapping fs.ErrNotExist. A database an older
+// collector wrote is read as it is, columns added since at their defaults.
 func OpenReadOnly(path string) (*SQLite, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
@@ -146,7 +153,20 @@ func OpenReadOnly(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db}, nil
+	// Until a collector of this version migrates it, a database an older one
+	// wrote lacks the columns added since; they read as their defaults.
+	missing := map[string]string{}
+	for _, col := range added {
+		have, err := hasColumn(db, col.table, col.name)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		if !have {
+			missing[col.table+"."+col.name] = col.zero
+		}
+	}
+	return &SQLite{db: db, missing: missing}, nil
 }
 
 // uri escapes path, so a name holding #, ? or % opens that file.
@@ -154,19 +174,24 @@ func uri(path, query string) string {
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + query
 }
 
+// added lists the columns later phases introduced, with their definition and
+// the value a row stored before them has. A usage row stored before
+// common_groups has none, so no Group binding stands in for another grant on
+// its key.
+var added = []struct{ table, name, def, zero string }{
+	{"windows", "webhook_batches_received", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "events_truncated", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"windows", "seen", "TEXT NOT NULL DEFAULT '{}'", "'{}'"},
+	{"windows", "settled_at", "BIGINT NOT NULL DEFAULT 0", "0"},
+	{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'", "'[]'"},
+}
+
 // migrate adds the columns later phases introduced to a database created
-// before them. A usage row stored before common_groups has none, so no
-// Group binding stands in for another grant on its key.
+// before them.
 func migrate(db *sql.DB) error {
-	for _, col := range []struct{ table, name, def string }{
-		{"windows", "webhook_batches_received", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "events_truncated", "BIGINT NOT NULL DEFAULT 0"},
-		{"windows", "seen", "TEXT NOT NULL DEFAULT '{}'"},
-		{"windows", "settled_at", "BIGINT NOT NULL DEFAULT 0"},
-		{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'"},
-	} {
+	for _, col := range added {
 		have, err := hasColumn(db, col.table, col.name)
 		if err != nil {
 			return err
@@ -178,6 +203,18 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// columns lists names for a SELECT from table, each column this database
+// lacks replaced by its default.
+func (s *SQLite) columns(table string, names ...string) string {
+	out := slices.Clone(names)
+	for i, n := range out {
+		if zero, ok := s.missing[table+"."+n]; ok {
+			out[i] = zero + " AS " + n
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func hasColumn(db *sql.DB, table, column string) (bool, error) {
@@ -249,7 +286,7 @@ func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		}
 	}
 
-	stored, found, err := readWindow(ctx, tx, w.Cluster)
+	stored, found, err := s.readWindow(ctx, tx, w.Cluster)
 	if err != nil {
 		return err
 	}
@@ -360,13 +397,14 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
+func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
 	w := rbac.Window{Cluster: cluster}
 	var start, end, settled int64
 	var sources, named, gaps, seen string
-	err := q.QueryRowContext(ctx, `SELECT start_at, end_at, events_seen, events_counted, events_denied, events_malformed,
-		sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
-		events_truncated, seen, settled_at FROM windows WHERE cluster = ?`, cluster).
+	cols := s.columns("windows", "start_at", "end_at", "events_seen", "events_counted", "events_denied", "events_malformed",
+		"sources", "named_resources", "gaps", "webhook_batches_received", "webhook_batches_rejected", "webhook_batches_throttled",
+		"events_truncated", "seen", "settled_at")
+	err := q.QueryRowContext(ctx, `SELECT `+cols+` FROM windows WHERE cluster = ?`, cluster).
 		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps,
 			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &seen, &settled)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -427,12 +465,14 @@ func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.
 		return nil, rbac.Window{Cluster: cluster}, err
 	}
 	defer tx.Rollback()
-	w, _, err := readWindow(ctx, tx, cluster)
+	w, _, err := s.readWindow(ctx, tx, cluster)
 	if err != nil {
 		return nil, w, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT subject_kind, subject_namespace, subject_name, verb, api_group, resource,
-		subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups, common_groups FROM usage WHERE cluster = ?
+	cols := s.columns("usage", "subject_kind", "subject_namespace", "subject_name", "verb", "api_group", "resource",
+		"subresource", "namespace", "name", "non_resource_url", "count", "first_seen", "last_seen", "groups", "common_groups")
+	//nolint:gosec // G202: cols holds only constant column names and defaults
+	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM usage WHERE cluster = ?
 		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
 	if err != nil {
 		return nil, w, err
