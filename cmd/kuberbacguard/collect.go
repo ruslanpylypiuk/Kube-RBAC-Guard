@@ -66,7 +66,7 @@ func runCollect(ctx context.Context, args []string) error {
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
-	metricsListen := fs.String("metrics-listen", ":9090", "address for /metrics and /healthz; empty disables them")
+	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address for /metrics and /healthz; empty disables them")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
