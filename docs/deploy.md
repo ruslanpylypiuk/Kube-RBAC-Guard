@@ -30,7 +30,7 @@ helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2
   --set mode=file --set cluster=prod
 ```
 
-The collector runs as root with every capability dropped, a read-only root filesystem and no privilege escalation, because the API server writes the log as root with mode `0600`. Its primary group is 65532, which it shares with the optional [web UI](#web-ui). Set `file.auditLogDir` if your `--audit-log-path` is elsewhere. The cursor (inode and offset) is saved with the counts, so a restarted pod resumes where the last commit ended, across log rotation.
+The collector runs as root with every capability dropped, a read-only root filesystem and no privilege escalation, because the API server writes the log as root with mode `0600`. Its primary group is 65532, which it shares with the optional [web UI](#web-ui). Set `file.auditLogDir` if your `--audit-log-path` is elsewhere. The cursor (inode and offset) is saved with the counts, so a restarted pod resumes where the last commit ended, across log rotation. The first start reads the rotated backups (`audit-<time>.log`, compressed or not) oldest first, then `audit.log`; `file.start=end` starts at the end of `audit.log` instead. A collector that finds no position saved for its path takes the one saved for another path that points into the same files, so changing `file.auditLogDir` or `file.auditLogFile` to another mount of the same log does not count it again; it logs a warning when the positions it finds point elsewhere.
 
 File mode supports one API server: the store is one ReadWriteOnce volume. On a control plane with several servers, use webhook mode, which receives every server's events in one place.
 
@@ -442,16 +442,32 @@ Every mode serves `/metrics` and `/healthz` on port 9090 (Service `<release>-kub
 
 | Metric | Meaning |
 |---|---|
-| `kuberbacguard_events_total{result}` | events read: `counted`, `denied`, `skipped` (other stages, duplicates), `malformed` |
+| `kuberbacguard_events_total{result}` | events read: `counted`, `denied`, `skipped` (a later stage of a request already read, or no request), `malformed`; and `redelivered`: webhook events the API server sent again, dropped unread |
 | `kuberbacguard_flush_total{result}` | store commits, `ok` or `error` |
 | `kuberbacguard_flush_duration_seconds` | commit latency |
 | `kuberbacguard_last_flush_timestamp_seconds` | time of the last successful commit; alert when it stops moving |
 | `kuberbacguard_pending_keys` | accesses held in memory until the next commit |
 | `kuberbacguard_webhook_batches_total{code}` | webhook answers by HTTP status; `429` means the collector was busy |
+| `kuberbacguard_webhook_tls_handshake_errors_total` | webhook connections whose TLS handshake failed: a caller that does not trust the certificate (wrong CA, or a name the certificate lacks) or speaks plain HTTP. A connection closed before its handshake began is not counted |
+| `kuberbacguard_webhook_certificate_expiry_timestamp_seconds` | webhook with TLS: when the served certificate expires; updated when a renewed one is loaded |
 | `kuberbacguard_source_requests_total{code}` | eks: `FilterLogEvents` calls by result: `ok`, a throttling or server error code, `transport`, `error` |
-| `kuberbacguard_source_lag_seconds` | eks: how far the head pass trails the log's clock; about `--settle` while it keeps up |
+| `kuberbacguard_source_lag_seconds` | eks: how far the head pass trails the log's clock; about `--settle` while it keeps up. Absent in other modes and before the first search |
 
-`/healthz` answers `503` after a failed commit. The collector then exits and Kubernetes restarts it: file and eks mode reread from the saved cursor, webhook mode relies on the API server's retries.
+`/healthz` answers `503` after a failed commit. The collector then exits and Kubernetes restarts it: file and eks mode reread from the saved cursor, webhook mode relies on the API server's retries. A commit that finds the database locked by another writer (the UI adding an exception, or someone holding a lock) waits 10 seconds for it, and is retried by the next flush; three such waits in a row are a failed commit. Each counts in `kuberbacguard_flush_total{result="error"}`.
+
+An API server that cannot deliver its batches over TLS leaves no trace in `/healthz` or in the event counts: its batches never arrive. Alert on the handshake errors, and on a certificate that is about to expire:
+
+```yaml
+groups:
+  - name: kuberbacguard
+    rules:
+      - alert: KubeRBACGuardWebhookTLSFailing
+        expr: increase(kuberbacguard_webhook_tls_handshake_errors_total[10m]) > 0
+        annotations:
+          summary: An audit webhook caller fails the TLS handshake; check the CA and server address in its kubeconfig.
+      - alert: KubeRBACGuardWebhookCertificateExpiring
+        expr: kuberbacguard_webhook_certificate_expiry_timestamp_seconds - time() < 7 * 86400
+```
 
 ## Releasing
 

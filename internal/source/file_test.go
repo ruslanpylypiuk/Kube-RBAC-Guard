@@ -446,3 +446,64 @@ func TestFollowAcrossCompressedRotation(t *testing.T) {
 		t.Fatalf("resumed: got %v gaps %v, want %v", r2.ids, r2.gaps, want)
 	}
 }
+
+// A first start from the beginning reads the rotated backups, oldest first
+// and compressed or not, before the live file. Starting at the end reads none.
+func TestFirstStartReadsBackups(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	write(t, path, evs("a", 2))
+	rotate(t, path, "2026-12-14T09-00-00.000")
+	gzipFile(t, filepath.Join(dir, "audit-2026-12-14T09-00-00.000.log"), false)
+	write(t, path, evs("b", 3))
+	rotate(t, path, "2026-12-14T09-10-00.000")
+	write(t, path, evs("c", 2))
+
+	f := &File{Path: path}
+	r := run(t, f, rbac.Cursor{})
+	if want := slices.Concat(ids("a", 2), ids("b", 3), ids("c", 2)); !slices.Equal(r.ids, want) || len(r.gaps) != 0 {
+		t.Fatalf("got %v gaps %v, want %v", r.ids, r.gaps, want)
+	}
+	write(t, path, evs("d", 1))
+	if again := run(t, f, r.cursor); !slices.Equal(again.ids, ids("d", 1)) {
+		t.Fatalf("resumed with %v", again.ids)
+	}
+	if end := run(t, &File{Path: path, StartAtEnd: true}, rbac.Cursor{}); len(end.ids) != 0 {
+		t.Fatalf("starting at the end read %v", end.ids)
+	}
+}
+
+// The same log reached through another path, such as its directory mounted
+// elsewhere, resumes from the position saved under the old path. A position
+// in another log, or of another kind of source, is not taken.
+func TestAdoptThePositionOfTheSameLogUnderAnotherPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	write(t, path, evs("a", 3))
+	saved := run(t, &File{Path: path}, rbac.Cursor{}).cursor
+	write(t, path, evs("b", 2))
+
+	link := filepath.Join(t.TempDir(), "mnt")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	moved := &File{Path: filepath.Join(link, "audit.log")}
+	other := filepath.Join(t.TempDir(), "audit.log")
+	write(t, other, evs("x", 4))
+	elsewhere := run(t, &File{Path: other}, rbac.Cursor{}).cursor
+	webhook := rbac.Cursor{Source: "webhook", Position: saved.Position}
+
+	got, ok := moved.Adopt([]rbac.Cursor{webhook, elsewhere, saved})
+	if !ok || got.Source != saved.Source || !bytes.Equal(got.Position, saved.Position) {
+		t.Fatalf("adopted %+v, %v; want the position saved under %s", got, ok, saved.Source)
+	}
+	if r := run(t, moved, got); !slices.Equal(r.ids, ids("b", 2)) {
+		t.Fatalf("resumed with %v", r.ids)
+	}
+	if _, ok := moved.Adopt([]rbac.Cursor{webhook, elsewhere}); ok {
+		t.Fatal("adopted a position in another log")
+	}
+	if _, ok := (&File{Path: other}).Adopt([]rbac.Cursor{saved}); ok {
+		t.Fatal("another log adopted this one's position")
+	}
+}

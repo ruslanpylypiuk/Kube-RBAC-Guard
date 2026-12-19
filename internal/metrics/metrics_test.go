@@ -154,7 +154,7 @@ func TestWebhookRunMetricsEqualWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &source.Webhook{Listener: ln, Answered: m.WebhookBatch}
+	w := &source.Webhook{Listener: ln, Answered: m.WebhookBatch, Redelivered: m.Redelivered}
 	c := collect.New(collect.Config{Cluster: "kind", SourceID: w.ID(), Observer: m, FlushInterval: time.Hour}, st)
 	w.Commit, w.Batch = c.Flush, c.RecordBatch
 	ctx, cancel := context.WithCancel(context.Background())
@@ -162,7 +162,7 @@ func TestWebhookRunMetricsEqualWindow(t *testing.T) {
 	go func() { done <- c.Run(ctx, w) }()
 
 	url := "http://" + ln.Addr().String() + "/"
-	for _, body := range [][]byte{list(lines[:5]), list(append(lines[5:], `"not an event"`)), []byte(`{"kind":`)} {
+	for _, body := range [][]byte{list(lines[:5]), list(lines[:5]), list(append(lines[5:], `"not an event"`)), []byte(`{"kind":`)} {
 		req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 		req.Close = true
 		resp, err := http.DefaultClient.Do(req)
@@ -184,7 +184,10 @@ func TestWebhookRunMetricsEqualWindow(t *testing.T) {
 	}
 	s := scrapeMetrics(t, m.Handler(c.Err))
 	assertWindow(t, s, win)
-	if got := s.value(t, "kuberbacguard_webhook_batches_total", "code", "200"); got != float64(win.WebhookBatches.Received) || got != 2 {
+	if got := s.value(t, "kuberbacguard_events_total", "result", "redelivered"); got != 5 {
+		t.Errorf("redelivered events %v, want the 5 of the batch sent twice", got)
+	}
+	if got := s.value(t, "kuberbacguard_webhook_batches_total", "code", "200"); got != float64(win.WebhookBatches.Received) || got != 3 {
 		t.Errorf("200 batches %v, window %+v", got, win.WebhookBatches)
 	}
 	if got := s.value(t, "kuberbacguard_webhook_batches_total", "code", "400"); got != float64(win.WebhookBatches.Rejected) || got != 1 {
@@ -207,6 +210,32 @@ func TestSourceMetrics(t *testing.T) {
 	}
 	if got := s.value(t, "kuberbacguard_source_lag_seconds"); got != 303 {
 		t.Errorf("lag %v", got)
+	}
+}
+
+// A gauge that only one mode can measure is absent until it is measured, so
+// no other mode reads as having no lag or an expired certificate. Counters
+// start at zero.
+func TestModeMetricsAppearOnceMeasured(t *testing.T) {
+	m := metrics.New()
+	s := scrapeMetrics(t, m.Handler(func() error { return nil }))
+	for _, name := range []string{"kuberbacguard_source_lag_seconds", "kuberbacguard_webhook_certificate_expiry_timestamp_seconds"} {
+		if _, ok := s[name]; ok {
+			t.Errorf("%s exported before it was measured", name)
+		}
+	}
+	if s.value(t, "kuberbacguard_webhook_tls_handshake_errors_total") != 0 || s.value(t, "kuberbacguard_events_total", "result", "redelivered") != 0 {
+		t.Error("counters do not start at zero")
+	}
+	expires := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	m.SourceLag(time.Minute)
+	m.WebhookCertificate(expires)
+	m.TLSHandshakeFailed()
+	s = scrapeMetrics(t, m.Handler(func() error { return nil }))
+	if s.value(t, "kuberbacguard_source_lag_seconds") != 60 ||
+		s.value(t, "kuberbacguard_webhook_certificate_expiry_timestamp_seconds") != float64(expires.Unix()) ||
+		s.value(t, "kuberbacguard_webhook_tls_handshake_errors_total") != 1 {
+		t.Error("measured values not exported")
 	}
 }
 

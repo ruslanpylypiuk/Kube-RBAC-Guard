@@ -40,7 +40,9 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      terminationGracePeriodSeconds: 45
+      # The final flush takes up to 30s, then the metrics server up to 5s;
+      # before them the webhook waits up to 30s for batches in flight.
+      terminationGracePeriodSeconds: {{ ternary 75 45 (eq .Values.mode "webhook") }}
       containers:
         {{- include "kuberbacguard.containers" . | nindent 8 }}
       volumes:

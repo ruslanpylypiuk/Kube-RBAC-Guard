@@ -69,7 +69,7 @@ func runCollect(ctx context.Context, args []string) error {
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
-	metricsListen := fs.String("metrics-listen", ":9090", "address for /metrics and /healthz; empty disables them")
+	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address for /metrics and /healthz; empty disables them")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -133,7 +133,8 @@ func runCollect(ctx context.Context, args []string) error {
 			return fmt.Errorf("collect: webhook mode needs --tls-cert-file and --tls-key-file, or --insecure-http")
 		}
 		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, MaxBodyBytes: *maxBody,
-			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Logf: log.Printf}
+			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Redelivered: m.Redelivered,
+			HandshakeFailed: m.TLSHandshakeFailed, CertificateLoaded: m.WebhookCertificate, Logf: log.Printf}
 		cfg.SourceID = w.ID()
 		cfg.IdleGap = webhookIdleGap
 		src, what = w, "audit webhook on "+*listen
