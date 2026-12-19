@@ -8,7 +8,7 @@ mode: file
 cluster: default
 
 image:
-  repository: kuberbacguard
+  repository: ghcr.io/ruslanpylypiuk/kuberbacguard
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
