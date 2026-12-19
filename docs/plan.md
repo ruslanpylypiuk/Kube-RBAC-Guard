@@ -39,7 +39,7 @@ Finding     = {grant, verdict, matchedCount, observedVerbs, suggestion}
 Verdict     = Used | Unused | Unobservable | Redundant
 ```
 
-`Verdict` is a closed enum, not a set of booleans. `Unobservable` means absence from the log proves nothing for this grant (see the observability table). `Redundant` means every request this grant allowed was also allowed by another grant the subject holds.
+`Verdict` is a closed enum, not a set of booleans. `Unobservable` means absence from the log proves nothing for this grant (see the observability table). `Redundant` means every request this grant allowed was also allowed by another grant the subject holds. A Group binding counts only for request shapes whose requester was in the group on every request, so usage keeps, per shape, the groups seen on any request and those seen on every one.
 
 ## Event normalization (pure, table-driven)
 
@@ -60,14 +60,17 @@ One audit event becomes zero or more `AccessKey`s. Each rule below comes from a 
 
 ## Observability table
 
-A grant is `Unobservable` when its verb or resource can be exercised without leaving an event credited to the subject. It is reported, with the reason, but never proposed for removal. This is a data table so later phases can extend it.
+A grant is `Unobservable` when its verb or resource can be exercised without leaving an event credited to the subject, or when the log did not cover the time the grant existed. It is reported, with the reason, but never proposed for removal. This is a data table so later phases can extend it.
 
 | Match | Why |
 |---|---|
-| verbs `bind`, `escalate`, `use`, `approve`, `sign`, `attest`, `request-serviceaccounts-token-audience`, `impersonate-on:*` | Checked inside another request, never logged as a request verb |
+| verbs `bind`, `escalate`, `use`, `approve`, `sign`, `attest`, `request-serviceaccounts-token-audience`, `impersonate-on:*`, and any other verb but `get`, `list`, `watch`, `create`, `update`, `patch`, `delete`, `deletecollection`, `impersonate` (such as Rancher's `updatepsa`) | Checked inside another request or by another server, never logged as a request verb |
+| non-resource URLs, when not seen | A server that delegates authorization (kube-rbac-proxy, controller-runtime metrics, kube-scheduler, kube-controller-manager) checks its own paths with a SubjectAccessReview, which the log credits to that server without the path |
+| every permission of a grant whose binding or role was created after the window's start | It existed for only part of the window; the reason says how long |
+| every permission, when the whole log went unread for more than half of the window | Unused would rest more on what was not read than on what was. A shorter whole-log gap stays a Confidence line |
 | resources `nodes/metrics`, `nodes/stats`, `nodes/log`, `nodes/spec`, `nodes/checkpoint`, `nodes/pods`, `nodes/configz`, `nodes/healthz` | The kubelet checks them with a SubjectAccessReview that has no body at Metadata level. `nodes/proxy` is partly observable (through the API server) and is treated as Unobservable when not seen |
 | `list` on a resource the same subject watched, when no such `list` was seen | Clients list before they watch, at startup and when a watch expires, so a window without a restart shows the watch alone. Seen on k3s: Traefik watched Secrets 886 times and never listed them. The `list` may be in another rule than the `watch`. Narrowing a wildcard keeps `list` for each watched resource, and a grant that holds such a `list` is not Redundant |
-| a `resourceNames` rule when the collector ran without an RBAC snapshot | Object names were not recorded |
+| a `resourceNames` rule when the collector ran without an RBAC snapshot, or learned the rule's pattern at or after the window's first event | Object names were not recorded for the whole window |
 
 ## Object names
 
@@ -499,7 +502,7 @@ Rejected: an overlap window deduplicated by record ID (rereads every record once
 
 - A silence of at least its threshold plus a minute is always found, one shorter than the threshold never. An ongoing silence is recorded in segments as both passes advance, and the store joins them.
 - Class silence counts only live minutes, so an outage of the whole log is one whole-log gap, not one per class.
-- A whole-log gap stays a Confidence line, as file mode's gaps do. Making every unused grant `Unobservable` after any hole would make the report useless on the first restart; the operator reads the line and widens the window. Class gaps change verdicts because they mean a kind of request is not delivered while the rest is (a policy or setting change), which no window widening fixes.
+- A whole-log gap stays a Confidence line, as file mode's gaps do, until it covers more than half of the analysed window (see the observability table). Making every unused grant `Unobservable` after any hole would make the report useless on the first restart; the operator reads the line and widens the window. Class gaps change verdicts because they mean a kind of request is not delivered while the rest is (a policy or setting change), which no window widening fixes.
 - No idle gap at start (`IdleGap = 0`): the log keeps the records of the downtime, and the restart reads them. Only a silent log is a gap.
 - In the report, gaps are filtered to the analysed window, so the UI's idle threshold shows only the holes that matter to it.
 

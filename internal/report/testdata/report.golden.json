@@ -539,30 +539,7 @@
                   "verdict": "Used",
                   "count": 7
                 }
-              ],
-              "suggestion": {
-                "action": "NarrowRule",
-                "targets": [
-                  {
-                    "role": {
-                      "kind": "ClusterRole",
-                      "name": "monitoring"
-                    },
-                    "ruleIndex": 1
-                  }
-                ],
-                "rules": [
-                  {
-                    "verbs": [
-                      "get"
-                    ],
-                    "nonResourceURLs": [
-                      "/healthz/etcd",
-                      "/metrics"
-                    ]
-                  }
-                ]
-              }
+              ]
             }
           ]
         }

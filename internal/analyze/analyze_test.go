@@ -123,6 +123,35 @@ func TestAggregatedRuleUsageIsShared(t *testing.T) {
 	}
 }
 
+// A Group binding stands in for alice's own binding only when she was in
+// the group on every request; otherwise the requests without the group
+// needed her binding. bob, always in devs, keeps the devs binding Used.
+func TestGroupCoversOnlyWhereAlwaysAMember(t *testing.T) {
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("pod-reader", podsRead)},
+		RoleBindings: []rbacv1.RoleBinding{
+			roleBinding("app", "alice", "pod-reader", rbacv1.Subject{Kind: rbacv1.UserKind, Name: "alice"}),
+			roleBinding("app", "devs", "pod-reader", rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "devs"}),
+		},
+	}
+	for _, c := range []struct {
+		common []string
+		want   rbac.Verdict
+	}{{[]string{"devs"}, rbac.Redundant}, {nil, rbac.Used}} {
+		alice := use(rbac.Subject{Kind: rbac.KindUser, Name: "alice"}, "get", "", "pods", "app", "devs")
+		alice.CommonGroups = c.common
+		bob := use(rbac.Subject{Kind: rbac.KindUser, Name: "bob"}, "get", "", "pods", "app", "devs")
+		bob.CommonGroups = []string{"devs"}
+		res := Analyze(s, []rbac.Usage{alice, bob}, window(), Options{})
+		if got := findings(res, "alice")[0].Verdict; got != c.want {
+			t.Errorf("in devs on every request %v: alice's own binding reads %s, want %s", c.common != nil, got, c.want)
+		}
+		if got := findings(res, "devs")[0].Verdict; got != rbac.Used {
+			t.Errorf("in devs on every request %v: the devs binding reads %s, want Used", c.common != nil, got)
+		}
+	}
+}
+
 // Two grants that cover each other: exactly one becomes Redundant.
 func TestRedundantKeepsOneCover(t *testing.T) {
 	s := rbac.Snapshot{

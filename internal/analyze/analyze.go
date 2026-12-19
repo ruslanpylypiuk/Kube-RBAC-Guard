@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
@@ -112,16 +114,16 @@ func expand(rule rbacv1.PolicyRule) []tuple {
 }
 
 // blindSpots explains why t, a tuple of g's rule or one request it allows,
-// can be exercised through g without the log showing it. names is the rule's
-// nameReason.
-func blindSpots(g rbac.Grant, t tuple, names string, platforms []string, silent []silence) []string {
+// can be exercised through g without the log showing it. whole holds the
+// reasons that apply to every tuple of g.
+func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence) []string {
 	var out []string
-	if t.url == "" {
+	if t.url != "" {
+		out = []string{"non-resource URL " + t.url + " " + delegatedURL}
+	} else {
 		out = tupleReasons(t.verb, t.apiGroup, t.resource)
 	}
-	if names != "" {
-		out = append(out, names)
-	}
+	out = append(out, whole...)
 	out = append(out, platformReasons(g, t, platforms)...)
 	return append(out, silenceReasons(t, silent)...)
 }
@@ -192,13 +194,13 @@ func (st *grantState) reasons(ti int) []string {
 
 // nameReason explains why a resourceNames rule is unobservable: its object
 // names were not recorded for the whole window.
-func nameReason(rule rbacv1.PolicyRule, w rbac.Window) string {
+func nameReason(rule rbacv1.PolicyRule, w rbac.Window) []string {
 	if len(rule.ResourceNames) == 0 {
-		return ""
+		return nil
 	}
 	full := map[[2]string]bool{}
 	for _, n := range w.NamedResources {
-		if n.Since.IsZero() || !n.Since.After(w.Start) {
+		if n.Since.IsZero() || n.Since.Before(w.Start) {
 			full[[2]string{n.APIGroup, n.Resource}] = true
 		}
 	}
@@ -208,39 +210,54 @@ func nameReason(rule rbacv1.PolicyRule, w rbac.Window) string {
 				if g != "" {
 					r += "." + g
 				}
-				return "object names for " + r + " were not recorded for the whole window, so resourceNames cannot be checked"
+				return []string{"object names for " + r + " were not recorded for the whole window, so resourceNames cannot be checked"}
 			}
 		}
 	}
-	return ""
+	return nil
+}
+
+// lifetimeReason explains why a grant whose binding or role was created
+// inside the window proves little by its absence from the log: it existed
+// for only part of the time the window vouches for.
+func lifetimeReason(g rbac.Grant, created map[rbac.ObjectRef]time.Time, w rbac.Window) []string {
+	ref := g.Binding
+	if created[g.Role].After(created[ref]) {
+		ref = g.Role
+	}
+	at := created[ref]
+	if w.Start.IsZero() || !at.After(w.Start) {
+		return nil
+	}
+	return []string{ref.String() + " was created at " + at.UTC().Format(time.RFC3339) + ", so it existed for only " +
+		short(max(w.End.Sub(at), 0)) + " of the " + short(w.End.Sub(w.Start)) + " window"}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
 	grants := rbac.ExpandGrants(s)
 	aggregated := map[string]bool{}
 	bootstrap := map[rbac.ObjectRef]bool{}
+	created := map[rbac.ObjectRef]time.Time{}
+	object := func(ref rbac.ObjectRef, m *metav1.ObjectMeta) {
+		created[ref] = m.CreationTimestamp.Time
+		if m.Annotations[autoupdateAnnotation] == "true" {
+			bootstrap[ref] = true
+		}
+	}
 	for _, cr := range s.ClusterRoles {
 		if cr.AggregationRule != nil {
 			aggregated[cr.Name] = true
 		}
-		if cr.Annotations[autoupdateAnnotation] == "true" {
-			bootstrap[rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: cr.Name}] = true
-		}
+		object(rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: cr.Name}, &cr.ObjectMeta)
 	}
 	for _, r := range s.Roles {
-		if r.Annotations[autoupdateAnnotation] == "true" {
-			bootstrap[rbac.ObjectRef{Kind: rbac.KindRole, Namespace: r.Namespace, Name: r.Name}] = true
-		}
+		object(rbac.ObjectRef{Kind: rbac.KindRole, Namespace: r.Namespace, Name: r.Name}, &r.ObjectMeta)
 	}
 	for _, b := range s.ClusterRoleBindings {
-		if b.Annotations[autoupdateAnnotation] == "true" {
-			bootstrap[rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: b.Name}] = true
-		}
+		object(rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: b.Name}, &b.ObjectMeta)
 	}
 	for _, b := range s.RoleBindings {
-		if b.Annotations[autoupdateAnnotation] == "true" {
-			bootstrap[rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}] = true
-		}
+		object(rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, &b.ObjectMeta)
 	}
 
 	exceptions := map[exceptionKey][]*rbac.Exception{}
@@ -266,12 +283,13 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 
 	srcPlatforms := platforms(w)
 	silent := silences(w, srcPlatforms)
+	unread := unreadReason(w)
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule)}
-		names := nameReason(g.Rule, w)
-		blind := func(t tuple) []string { return blindSpots(g, t, names, srcPlatforms, silent) }
+		whole := slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w))
+		blind := func(t tuple) []string { return blindSpots(g, t, whole, srcPlatforms, silent) }
 		for ti := range st.tuples {
 			st.tuples[ti].reasons = blind(st.tuples[ti])
 		}
@@ -322,7 +340,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		states[gi] = st
 	}
 
-	coveredBy := markRedundant(states, applying)
+	coveredBy := markRedundant(states, applying, usage)
 	locations := locate(states, aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap)
 
@@ -416,11 +434,12 @@ func hasReasons(st *grantState) bool {
 }
 
 // markRedundant marks a Used, fully observable grant Redundant when every
-// request it allowed was also allowed by another grant still standing. Grants
-// are visited least-used first, and a grant is only marked while its covering
-// grants remain unmarked, so every request keeps at least one grant that is
-// not Redundant.
-func markRedundant(states []*grantState, applying [][]int) map[int][]rbac.GrantRef {
+// request it allowed was also allowed by another grant still standing. A
+// Group grant stands in only where the requester was in the group on every
+// request of the key. Grants are visited least-used first, and a grant is
+// only marked while its covering grants remain unmarked, so every request
+// keeps at least one grant that is not Redundant.
+func markRedundant(states []*grantState, applying [][]int, usage []rbac.Usage) map[int][]rbac.GrantRef {
 	order := make([]int, 0, len(states))
 	for gi, st := range states {
 		if st.verdict == rbac.Used && !hasReasons(st) {
@@ -435,7 +454,11 @@ func markRedundant(states []*grantState, applying [][]int) map[int][]rbac.GrantR
 		var cover []rbac.GrantRef
 		covered := true
 		for _, ui := range states[gi].matched {
-			other := slices.IndexFunc(applying[ui], func(o int) bool { return o != gi && states[o].verdict != rbac.Redundant })
+			other := slices.IndexFunc(applying[ui], func(o int) bool {
+				s := states[o].grant.Subject
+				return o != gi && states[o].verdict != rbac.Redundant &&
+					(s.Kind != rbac.KindGroup || slices.Contains(usage[ui].CommonGroups, s.Name))
+			})
 			if other < 0 {
 				covered = false
 				break
@@ -618,7 +641,7 @@ func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, []concrete, b
 	for ti, t := range first.tuples {
 		literal := concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
 		original[literal] = true
-		if len(t.reasons) > 0 || slices.ContainsFunc(gis, func(gi int) bool { return states[gi].excepted[ti] != nil }) {
+		if slices.ContainsFunc(gis, func(gi int) bool { return len(states[gi].tuples[ti].reasons) > 0 || states[gi].excepted[ti] != nil }) {
 			keep[literal] = true
 			continue
 		}

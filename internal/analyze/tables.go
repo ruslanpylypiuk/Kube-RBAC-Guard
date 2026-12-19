@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,20 @@ var unobservableVerbs = []struct {
 	{"impersonate-on:", nil, "checked inside an impersonated request, never logged as a request verb"},
 	{"impersonate:", []groupResource{{"", "users"}, {"", "groups"}, {"", "serviceaccounts"}, {"", "nodes"}, {authnGroup, "users"}, {authnGroup, "groups"}, {authnGroup, "serviceaccounts"}, {authnGroup, "nodes"}, {authnGroup, "uids"}, {authnGroup, "userextras"}}, "constrained impersonation check, never logged as a request verb"},
 }
+
+// requestVerbs are the verbs an audit record credits to its subject: the
+// request verbs, and impersonate, which the normalizer credits from the
+// impersonated user. Any other literal verb in a rule is checked inside
+// another request or by another server, so it is unobservable; the rows of
+// unobservableVerbs explain the known ones and where `*` reaches them.
+var requestVerbs = []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection", "impersonate"}
+
+const otherVerb = "checked inside another request or by another server, never logged as a request verb"
+
+// delegatedURL is why an unseen non-resource URL proves nothing: a server
+// that delegates authorization to the API server checks its own paths with a
+// SubjectAccessReview, which the log credits to that server without the path.
+const delegatedURL = "may be checked by a server that delegates authorization (kube-rbac-proxy, controller-runtime metrics, kube-scheduler, kube-controller-manager) through a SubjectAccessReview, which the subject's audit records never show"
 
 // unobservableResources are checked by the kubelet with a SubjectAccessReview
 // that has no body at Metadata level, so the subject is never credited.
@@ -190,6 +205,65 @@ func silences(w rbac.Window, platforms []string) []silence {
 	return out
 }
 
+// unreadReason is the rule for gaps in the whole log: nothing reads Unused
+// once the log went unread for more than half of the window, because Unused
+// would then rest more on what was not read than on what was. A smaller gap
+// stays a Confidence line: every restart leaves one, and turning every
+// unused grant Unobservable for it would make the report useless.
+func unreadReason(w rbac.Window) []string {
+	window := w.End.Sub(w.Start)
+	if window <= 0 {
+		return nil
+	}
+	var spans [][2]time.Time
+	for _, g := range w.Gaps {
+		if g.Class != "" || !g.Overlaps(w.Start, w.End) {
+			continue
+		}
+		from, to := g.From, g.To
+		if from.Before(w.Start) {
+			from = w.Start
+		}
+		if to.IsZero() || to.After(w.End) {
+			to = w.End
+		}
+		spans = append(spans, [2]time.Time{from, to})
+	}
+	slices.SortFunc(spans, func(a, b [2]time.Time) int { return a[0].Compare(b[0]) })
+	var unread time.Duration
+	var reached time.Time
+	for _, s := range spans {
+		from, to := s[0], s[1]
+		if from.Before(reached) {
+			from = reached
+		}
+		if to.After(from) {
+			unread += to.Sub(from)
+			reached = to
+		}
+	}
+	if 2*unread <= window {
+		return nil
+	}
+	return []string{"the log was not read for " + short(unread) + " of the " + short(window) + " window"}
+}
+
+// short formats a duration as the report does: 7d, 23h, 1h30m, 1m, 40s.
+func short(d time.Duration) string {
+	const day = 24 * time.Hour
+	if d < time.Minute {
+		return d.Round(time.Second).String()
+	}
+	if d > day && d%day == 0 {
+		return strconv.FormatInt(int64(d/day), 10) + "d"
+	}
+	s := strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+	if h, ok := strings.CutSuffix(s, "h0m"); ok {
+		return h + "h"
+	}
+	return s
+}
+
 func silenceReasons(t tuple, sil []silence) []string {
 	var out []string
 	for _, s := range sil {
@@ -236,9 +310,11 @@ func tupleReasons(verb, apiGroup, resource string) []string {
 		}
 		return resourceCovers(&pattern, gr.Resource)
 	}
+	known := verb == rbacv1.VerbAll || slices.Contains(requestVerbs, verb)
 	for _, row := range unobservableVerbs {
 		switch {
 		case verbMatchesRow(verb, row.Verb):
+			known = true
 			out = append(out, "verb "+verb+" is "+row.Why)
 		case verb == rbacv1.VerbAll:
 			for _, gr := range row.Scope {
@@ -248,6 +324,9 @@ func tupleReasons(verb, apiGroup, resource string) []string {
 				}
 			}
 		}
+	}
+	if !known {
+		out = append(out, "verb "+verb+" is "+otherVerb)
 	}
 	if rbac.APIGroupMatches(&pattern, "") {
 		for _, row := range unobservableResources {

@@ -143,7 +143,10 @@ func requestKey(cluster string, subject rbac.Subject, ev *auditv1.Event, keepNam
 	k := rbac.AccessKey{Cluster: cluster, Subject: subject, Verb: ev.Verb}
 	if ref := ev.ObjectRef; ref != nil && ref.Resource != "" {
 		k.APIGroup, k.Resource, k.Subresource, k.Namespace = ref.APIGroup, ref.Resource, ref.Subresource, ref.Namespace
-		if keepName(k.APIGroup, k.Resource, k.Subresource) {
+		// A create is authorized with no name; the API server copies the
+		// name from the body into the event afterwards. A subresource, such
+		// as pods/eviction, is created under an object named in the URL.
+		if keepName(k.APIGroup, k.Resource, k.Subresource) && (ev.Verb != "create" || ref.Subresource != "") {
 			k.Name = ref.Name
 		}
 		return k

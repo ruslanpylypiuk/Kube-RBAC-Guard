@@ -282,6 +282,39 @@ func TestExecImpliesCreate(t *testing.T) {
 	}
 }
 
+// A create's key has the name the authorizer saw: none for an object in the
+// body, although the event names it, and the URL's for a subresource or for
+// the create that an update of a missing object implies.
+func TestCreateKeyHasTheNameTheAuthorizerSaw(t *testing.T) {
+	keepAll := func(string, string, string) bool { return true }
+	for name, c := range map[string]struct {
+		verb, resource, subresource string
+		code                        int32
+		want                        []string
+	}{
+		"create":                  {"create", "configmaps", "", 201, []string{"create /configmaps ns=app"}},
+		"create of a subresource": {"create", "pods", "eviction", 201, []string{"create /pods/eviction ns=app name=leader"}},
+		"update":                  {"update", "configmaps", "", 200, []string{"update /configmaps ns=app name=leader"}},
+		"update that created":     {"update", "configmaps", "", 201, []string{"update /configmaps ns=app name=leader", "create /configmaps ns=app name=leader"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := &auditv1.Event{
+				AuditID: "x", Stage: auditv1.StageResponseComplete, Verb: c.verb, User: userInfo("alice"),
+				ObjectRef:      &auditv1.ObjectReference{Resource: c.resource, Subresource: c.subresource, Namespace: "app", Name: "leader"},
+				ResponseStatus: statusCode(c.code),
+				Annotations:    map[string]string{decisionAnnotation: decisionAllow},
+			}
+			var want []string
+			for _, w := range c.want {
+				want = append(want, "User:alice "+w)
+			}
+			if got := keys(Accesses("kind", ev, keepAll)); !slices.Equal(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestNonResourceQueryStripped(t *testing.T) {
 	hz := find(t, loadEvents(t), func(e *auditv1.Event) bool { return e.ObjectRef == nil })[0]
 	if !strings.Contains(hz.RequestURI, "?") {

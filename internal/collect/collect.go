@@ -270,9 +270,10 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	for _, a := range accesses {
 		u, ok := c.usage[a.Key]
 		if !ok {
-			u = &rbac.Usage{AccessKey: a.Key, FirstSeen: a.Time, LastSeen: a.Time}
+			u = &rbac.Usage{AccessKey: a.Key, FirstSeen: a.Time, LastSeen: a.Time, CommonGroups: slices.Clone(a.Groups)}
 			c.usage[a.Key] = u
 		}
+		u.CommonGroups = slices.DeleteFunc(u.CommonGroups, func(g string) bool { return !slices.Contains(a.Groups, g) })
 		u.Count++
 		u.FirstSeen = earliest(u.FirstSeen, a.Time)
 		u.LastSeen = latest(u.LastSeen, a.Time)
@@ -302,10 +303,9 @@ func (c *Collector) Flush(ctx context.Context) error {
 	}
 	deltas := make([]rbac.Usage, 0, len(c.usage))
 	for _, u := range c.usage {
-		g := slices.Clone(u.Groups)
-		slices.Sort(g)
 		d := *u
-		d.Groups = g
+		d.Groups = slices.Sorted(slices.Values(u.Groups))
+		d.CommonGroups = slices.Sorted(slices.Values(u.CommonGroups))
 		deltas = append(deltas, d)
 	}
 	cursor := c.cursor
