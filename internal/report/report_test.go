@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +413,25 @@ func TestDataLossNamesEachCause(t *testing.T) {
 	}
 	if got := DataLoss(rbac.Window{Start: at(0), End: at(48), NamedResources: []rbac.NamedResource{{}}, Gaps: seven}); !strings.HasSuffix(got[0], "UTC: audit.log was replaced; and 2 more") {
 		t.Errorf("seven gaps list five and the rest as a count: %q", got[0])
+	}
+}
+
+// Requests no binding accounts for suggest a snapshot of another cluster;
+// the warning counts the subjects and names the first five.
+func TestUnboundSubjectsAreCountedAndNamed(t *testing.T) {
+	var subjects []rbac.Subject
+	for i := range 7 {
+		subjects = append(subjects, rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: fmt.Sprint("app-", i)})
+	}
+	want := "7 subjects made allowed requests but no binding in the RBAC snapshot names them or a group they were seen in: " +
+		"ServiceAccount:demo/app-0, ServiceAccount:demo/app-1, ServiceAccount:demo/app-2, ServiceAccount:demo/app-3, ServiceAccount:demo/app-4, and 2 more. " +
+		"Check that the snapshot is of the cluster the audit log came from."
+	r := Build(analyze.Result{Window: rbac.Window{Cluster: "c", EventsSeen: 7, EventsCounted: 7}, Unbound: subjects}, time.Time{})
+	if !slices.Contains(r.Warnings, want) {
+		t.Errorf("warnings %q, want %q", r.Warnings, want)
+	}
+	if r := Build(analyze.Result{Window: rbac.Window{Cluster: "c", EventsSeen: 7, EventsCounted: 7}}, time.Time{}); len(r.Warnings) != 0 {
+		t.Errorf("every request accounted for, yet warnings %q", r.Warnings)
 	}
 }
 
