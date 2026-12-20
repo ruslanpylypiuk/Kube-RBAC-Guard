@@ -1,0 +1,6 @@
+rules:
+  # The $/ form fails actionlint 1.7.12 (the newest), which make lint-actions
+  # runs in CI. Switch once actionlint accepts it.
+  self-repository:
+    ignore:
+      - ci.yaml
