@@ -727,16 +727,16 @@ dlg.addEventListener('submit', async e => {
   const all = target.kind === 'subject' || (!!form.elements.scope && form.elements.scope.value === 'subject');
   const duration = form.elements.duration.value, reason = form.elements.reason.value.trim();
   // a verb of the chain may stand for several permissions: one exception each
-  const bodies = all ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies;
+  const bodies = (all ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies).map(body => ({ ...body, duration, reason }));
   const label = primary.textContent, created = [];
   busy(form, true);
   form.setAttribute('aria-busy', 'true');
   primary.textContent = 'Saving…';
   try {
-    for (const body of bodies) created.push(await changeException('POST', { body: { ...body, duration, reason } }));
+    created.push(...await saveExceptions(bodies));
   } catch (err) {
-    const msg = err.message || String(err);
-    error.textContent = created.length ? `${msg} ${created.length} of ${bodies.length} were saved; saving again replaces them.` : msg;
+    const msg = err.message || String(err), saved = err.created || [];
+    error.textContent = saved.length ? `${msg} ${saved.length} of ${bodies.length} were saved; saving again replaces them.` : msg;
     error.hidden = false;
     busy(form, false);
     form.removeAttribute('aria-busy');
@@ -801,11 +801,26 @@ toasts.addEventListener('click', async e => {
 });
 toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); hideToast(); } });
 
+/* Several exceptions in one request, all checked before any is kept. A server from before lists were taken cannot decode
+   one: then one request each, and an error says how many were saved. */
+async function saveExceptions(bodies) {
+  if (bodies.length > 1) {
+    try { return await changeException('POST', { body: bodies }); } catch (err) { if (!(err.status === 400 && /cannot unmarshal array/.test(err.message))) throw err; }
+  }
+  const created = [];
+  for (const body of bodies) {
+    try { created.push(await changeException('POST', { body })); } catch (err) { throw Object.assign(err, { created }); }
+  }
+  return created;
+}
 async function removeAll(ids) {
   // already removed elsewhere is as good as undone
-  for (const id of ids) {
-    try { await changeException('DELETE', { id }); } catch (err) { if (err.status !== 404) throw err; }
+  const gone = err => { if (err.status !== 404) throw err; };
+  if (ids.length > 1) {
+    // a server from before lists were taken has no such route
+    try { return await changeException('DELETE', { ids }); } catch (err) { if (err.status !== 405) return gone(err); }
   }
+  for (const id of ids) await changeException('DELETE', { id }).catch(gone);
 }
 /* Removes exception e; the toast's Undo puts it back as it was: its scope, reason and end date. */
 async function removeOne(e, origin) {

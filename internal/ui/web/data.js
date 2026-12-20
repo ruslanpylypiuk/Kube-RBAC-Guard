@@ -27,10 +27,11 @@ export async function loadView(idle, etag = '') {
   return { view: JSON.parse(text), sig: text.replace(/"generatedAt":"[^"]*"/g, ''), etag: res.headers.get('ETag') || '', ...meta };
 }
 
-/* Adds an exception (POST with its body) or removes one (DELETE with its id). Resolves to the server's answer;
-   rejects with the server's reason and its status. */
-export async function changeException(method, { body, id } = {}) {
-  const res = await fetch(EXCEPTIONS_URL + (id ? '/' + encodeURIComponent(id) : ''), {
+/* Adds an exception (POST with its body), or several (a list of bodies), or removes one (DELETE with its id) or several
+   (with ids). Resolves to the server's answer; rejects with the server's reason and its status. */
+export async function changeException(method, { body, id, ids } = {}) {
+  const query = ids ? '?' + ids.map(x => 'id=' + encodeURIComponent(x)).join('&') : '';
+  const res = await fetch(EXCEPTIONS_URL + (id ? '/' + encodeURIComponent(id) : query), {
     method, credentials: 'same-origin', cache: 'no-store',
     headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
