@@ -40,6 +40,8 @@ func TestScopeJSONAcceptsOnlyItsKindsFields(t *testing.T) {
 		`{"kind":"permission","ruleIndex":0,"verb":"get","apiGroup":"","nonResourceURL":"/x"}`,
 		`{"kind":"permission","ruleIndex":0,"verb":"get","apiGroup":"","resource":"pods","nonResourceURL":"/x"}`,
 		`{"kind":"rule","ruleIndex":0,"extra":1}`,
+		`{"kind":"permission","ruleIndex":0,"verb":"get","apiGroup":""}`,
+		`{"kind":"permission","ruleIndex":-1,"verb":"get","apiGroup":"","resource":"pods"}`,
 	} {
 		var s Scope
 		if err := json.Unmarshal([]byte(bad), &s); err == nil {
@@ -48,6 +50,9 @@ func TestScopeJSONAcceptsOnlyItsKindsFields(t *testing.T) {
 	}
 	if _, err := json.Marshal(Scope{}); err == nil {
 		t.Error("the zero scope marshals")
+	}
+	if _, err := PermissionScope(0, "get", "apps", "", "/healthz"); err == nil {
+		t.Error("a nonResourceURL scope with an apiGroup was accepted")
 	}
 }
 
@@ -69,6 +74,8 @@ func TestTargetValidate(t *testing.T) {
 		"role via cluster binding": func(t *Target) { t.Binding = ObjectRef{Kind: KindClusterRoleBinding, Name: "x"} },
 		"cluster role with ns":     func(t *Target) { t.Role.Kind = KindClusterRole },
 		"unknown binding kind":     func(t *Target) { t.Binding.Kind = "Binding" },
+		"RoleBinding without ns":   func(t *Target) { t.Binding.Namespace, t.Role = "", ObjectRef{Kind: KindClusterRole, Name: "view"} },
+		"unknown role kind":        func(t *Target) { t.Role.Kind = "Policy" },
 		"line break in subject":    func(t *Target) { t.Subject.Name = "excess\nexception X added" },
 		"control in subject ns":    func(t *Target) { t.Subject.Namespace = "demo\r" },
 		"line break in binding":    func(t *Target) { t.Binding.Name = "excess\n" },
@@ -146,5 +153,21 @@ func TestExceptionActive(t *testing.T) {
 	if ValidReason(strings.Repeat("é", MaxReasonLen)) != nil || ValidReason(strings.Repeat("a", MaxReasonLen+1)) == nil ||
 		ValidReason("two\nlines") == nil {
 		t.Error("reason limits")
+	}
+}
+
+// A scope reads as what it covers, with a resource's group after its name.
+func TestScopeString(t *testing.T) {
+	rule, _ := RuleScope(1)
+	deploys, _ := PermissionScope(2, "get", "apps", "deployments", "")
+	secrets, _ := PermissionScope(0, "get", "", "secrets", "")
+	healthz, _ := PermissionScope(0, "get", "", "", "/healthz")
+	for s, want := range map[Scope]string{
+		SubjectScope(): "all findings of the subject", BindingScope(): "the whole binding", rule: "rule 1",
+		deploys: "get deployments.apps in rule 2", secrets: "get secrets in rule 0", healthz: "get /healthz in rule 0",
+	} {
+		if got := s.String(); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
 	}
 }
