@@ -377,6 +377,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/exceptions", s.listExceptions)
 	mux.HandleFunc("POST /api/v1/exceptions", s.writer(s.createException))
 	mux.HandleFunc("DELETE /api/v1/exceptions/{id}", s.writer(s.deleteException))
+	mux.HandleFunc("DELETE /api/v1/exceptions", s.writer(s.deleteExceptions))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		f, ok := files[r.URL.Path]
 		if !ok {

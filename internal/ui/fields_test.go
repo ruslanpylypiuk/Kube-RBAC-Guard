@@ -2,13 +2,16 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
@@ -100,5 +103,59 @@ items:
 	idle := in.View(3 * 24 * time.Hour)
 	if got, earlier := bindings(idle.Used), bindings(idle.Earlier); strings.Join(got, ",") != "both,wild" || strings.Join(earlier, ",") != "both" {
 		t.Errorf("3d: uses through %v, earlier through %v; want both,wild and both", got, earlier)
+	}
+}
+
+// One POST adds several exceptions, all checked before any is stored, and
+// one DELETE removes several; each drops the cached views once.
+func TestExceptionsInABatch(t *testing.T) {
+	db := collected(t)
+	s, _, _ := exceptionServer(t, auth.None{}, db)
+	h := s.Handler()
+	listPods := strings.Replace(deletePods, `"verb":"delete"`, `"verb":"list"`, 1)
+	notBound := strings.Replace(deletePods, `"name":"excess"},
+		"binding"`, `"name":"other"},
+		"binding"`, 1)
+	for name, c := range map[string]struct{ body, want string }{
+		"empty":       {`[]`, "send between 1 and 500 exceptions"},
+		"invalid":     {`[` + deletePods + `,` + strings.Replace(listPods, `"7d"`, `"1d"`, 1) + `]`, "exception 2: duration must be one of 7d, 30d, never"},
+		"repeated":    {`[` + deletePods + `,` + deletePods + `]`, "exception 2: the same target as exception 1"},
+		"not granted": {`[` + deletePods + `,` + notBound + `]`, "exception 2: ServiceAccount:demo/other is not bound through"},
+		"two arrays":  {`[` + deletePods + `] []`, "one JSON object or array expected"},
+	} {
+		if w := send(h, "POST", "/api/v1/exceptions", c.body); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s: %d %s, want 400 with %q", name, w.Code, w.Body, c.want)
+		}
+	}
+	if got := listed(t, h); len(got) != 0 || s.gen != 0 {
+		t.Fatalf("a refused batch stored %d exceptions, %d writes", len(got), s.gen)
+	}
+
+	w := send(h, "POST", "/api/v1/exceptions", `[`+deletePods+`,`+listPods+`]`)
+	var made []rbac.Exception
+	if err := json.Unmarshal(w.Body.Bytes(), &made); w.Code != http.StatusCreated || err != nil || len(made) != 2 || made[0].ID == made[1].ID {
+		t.Fatalf("batch: %d %s", w.Code, w.Body)
+	}
+	if s.gen != 1 {
+		t.Errorf("%d cache invalidations for one batch", s.gen)
+	}
+	if got := facts(t, h); got.excess["delete"] != rbac.Excepted || got.excess["list"] != rbac.Excepted || len(got.exceptions) != 2 {
+		t.Fatalf("after the batch: %+v", got)
+	}
+
+	if w := send(h, "DELETE", "/api/v1/exceptions", ""); w.Code != http.StatusBadRequest {
+		t.Errorf("DELETE without ids: %d %s", w.Code, w.Body)
+	}
+	if w := send(h, "DELETE", "/api/v1/exceptions?id=NOSUCH&id=bad-id", ""); w.Code != http.StatusNotFound || s.gen != 1 {
+		t.Errorf("DELETE of unknown ids: %d %s, %d writes", w.Code, w.Body, s.gen)
+	}
+	if w := send(h, "DELETE", "/api/v1/exceptions?id="+made[0].ID+"&id="+made[1].ID+"&id=NOSUCH", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("batch DELETE: %d %s", w.Code, w.Body)
+	}
+	if got := listed(t, h); len(got) != 0 || s.gen != 2 {
+		t.Errorf("after the batch DELETE: %d exceptions, %d writes", len(got), s.gen)
+	}
+	if got := facts(t, h); got.excess["delete"] != rbac.Unused {
+		t.Errorf("after the batch DELETE: %v", got.excess)
 	}
 }
