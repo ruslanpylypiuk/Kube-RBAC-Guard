@@ -99,9 +99,14 @@ type Usage struct {
 
 // Window describes what the collector observed for one cluster.
 type Window struct {
-	Cluster string    `json:"cluster"`
-	Start   time.Time `json:"start,omitzero"`
-	End     time.Time `json:"end,omitzero"`
+	Cluster string `json:"cluster"`
+	// ClusterUID is the identity of the cluster that owns the window: the
+	// UID of its ClusterRole cluster-admin, or the one its collector was
+	// given. Empty until a collector that knows it flushes; a flush with
+	// another identity is refused.
+	ClusterUID string    `json:"clusterUID,omitempty"`
+	Start      time.Time `json:"start,omitzero"`
+	End        time.Time `json:"end,omitzero"`
 	// ObservedFrom is set only when Start was moved later to count usage
 	// within an idle threshold before End; it keeps the collector's start.
 	ObservedFrom  time.Time `json:"observedFrom,omitzero"`
