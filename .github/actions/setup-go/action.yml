@@ -1,0 +1,46 @@
+name: Set up Go
+description: >-
+  Installs the Go version go.mod names and restores the calling job's own
+  module and build cache. Only pushes to main save it, and only when go.sum
+  or the Go version changed, so pull requests can neither poison nor flood it.
+inputs:
+  cache:
+    description: Cache name, one per job and matrix leg, since each builds different things.
+    required: true
+  cache-path:
+    description: More paths to cache, one per line.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+        cache: false
+    - id: go
+      shell: bash
+      env:
+        NAME: ${{ inputs.cache }}
+        EXTRA: ${{ inputs.cache-path }}
+      run: |
+        echo "prefix=go-$NAME-$RUNNER_OS-$RUNNER_ARCH-$(go env GOVERSION)-" >> "$GITHUB_OUTPUT"
+        {
+          echo "path<<EOF"
+          go env GOMODCACHE GOCACHE
+          if [[ -n $EXTRA ]]; then echo "$EXTRA"; fi
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+    # actions/cache saves in its post step at the end of the job, if the job passed.
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.go.outputs.path }}
+        key: ${{ steps.go.outputs.prefix }}${{ hashFiles('go.sum') }}
+        restore-keys: ${{ steps.go.outputs.prefix }}
+    - if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.go.outputs.path }}
+        key: ${{ steps.go.outputs.prefix }}${{ hashFiles('go.sum') }}
+        restore-keys: ${{ steps.go.outputs.prefix }}

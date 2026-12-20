@@ -6,21 +6,28 @@ on:
 permissions:
   contents: read
 jobs:
+  # golangci-lint's govet runs every go vet analyzer, so test has no vet step.
   test:
     runs-on: ubuntu-latest
+    outputs:
+      coverage: ${{ steps.cover.outputs.total }}
     env:
-      # Measured 79.0% on 2026-12-15; raise it as coverage grows.
-      COVER_FLOOR: "77.0"
+      # Measured 91.6% across packages on 2026-12-21; raise it as coverage grows.
+      COVER_FLOOR: "89.5"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test -race -coverprofile=cover.out ./...
+          cache: test
+      # -coverpkg counts a line covered by any package's tests, not only its own.
+      - run: go test -race -coverpkg=./... -coverprofile=cover.out ./...
+      # Race instrumentation inflates the memory this test measures, so it runs without -race too.
+      - run: go test -run '^TestWebhookPeakMemoryAtLimits$' ./internal/source
       - name: coverage floor
+        id: cover
         run: |
           total=$(go tool cover -func=cover.out | awk '/^total:/ { sub("%", "", $3); print $3 }')
+          echo "total=$total" >> "$GITHUB_OUTPUT"
           echo "Coverage: ${total}% (floor ${COVER_FLOOR}%)" | tee -a "$GITHUB_STEP_SUMMARY"
           if ! awk -v t="$total" -v f="$COVER_FLOOR" 'BEGIN { exit !(t >= f) }'; then
             echo "::error::coverage ${total}% is below the floor ${COVER_FLOOR}%"
@@ -31,17 +38,51 @@ jobs:
         with:
           name: coverage
           path: cover.out
+  # Publishes the coverage README badge as a shields.io endpoint on the badges branch.
+  coverage-badge:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: coverage-badge
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          COVERAGE: ${{ needs.test.outputs.coverage }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --heads origin badges >/dev/null; then
+            git fetch --depth=1 origin badges
+            git switch -c badges FETCH_HEAD
+          else
+            git switch --orphan badges
+          fi
+          color=$(awk -v c="$COVERAGE" 'BEGIN { print (c >= 90 ? "brightgreen" : c >= 80 ? "green" : c >= 70 ? "yellowgreen" : c >= 60 ? "yellow" : "red") }')
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$COVERAGE" "$color" >coverage.json
+          git add coverage.json
+          if git diff --cached --quiet; then
+            echo "coverage unchanged at ${COVERAGE}%"
+            exit 0
+          fi
+          git commit -m "coverage ${COVERAGE}%"
+          git push origin badges
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: lint
+          cache-path: ~/.cache/golangci-lint
       - uses: azure/setup-helm@v4
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
+          # setup-go above caches ~/.cache/golangci-lint, saving on main only.
+          skip-cache: true
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: make lint-tidy lint-shell lint-actions lint-chart
@@ -49,22 +90,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: vulncheck
       - run: make vulncheck
-  fuzz:
+  fuzz-targets:
     runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - id: list
+        run: echo "targets=$(./hack/fuzz.sh -l | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+  fuzz:
+    needs: fuzz-targets
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
-      - run: make fuzz FUZZTIME=30s
+          cache: fuzz-${{ matrix.target }}
+      - run: ./hack/fuzz.sh "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: 30s
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: fuzz-failures
+          name: fuzz-failures-${{ matrix.target }}
           path: "**/testdata/fuzz/"
   chart:
     runs-on: ubuntu-latest
@@ -76,9 +133,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: e2e
       - uses: helm/kind-action@v1
         with:
           install_only: true

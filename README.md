@@ -16,6 +16,7 @@
 ---
 
 [![CI](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml/badge.svg)](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ruslanpylypiuk/Kube-RBAC-Guard/badges/coverage.json)](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml?query=branch%3Amain)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-1.35%2B-326CE5?logo=kubernetes&logoColor=white)
@@ -308,8 +309,8 @@ make test                  # unit tests
 make chart-check           # helm lint and template assertions
 make lint                  # golangci-lint, gofmt, go mod tidy, shellcheck, actionlint, kubeconform (needs helm and shellcheck)
 make vulncheck             # govulncheck on the code paths the binary reaches
-make cover                 # unit tests with total coverage; CI fails below the floor in ci.yaml
-make fuzz                  # each fuzz target for 30s (FUZZTIME=...)
+make cover                 # unit tests with coverage across packages; CI fails below the floor in ci.yaml
+make fuzz                  # each fuzz target for 30s (FUZZTIME=...); ./hack/fuzz.sh -l lists them
 make e2e-k3s               # grant, use some, collect, assert the report
 make e2e-k3s-ui            # the same, then serve the database and check the UI's view against the report
 make e2e-k3s-incluster     # the same with the chart installed, in file mode with the UI and in webhook mode
