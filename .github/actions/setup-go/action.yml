@@ -14,7 +14,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v5
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: go.mod
         cache: false
@@ -33,13 +33,13 @@ runs:
         } >> "$GITHUB_OUTPUT"
     # actions/cache saves in its post step at the end of the job, if the job passed.
     - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.go.outputs.path }}
         key: ${{ steps.go.outputs.prefix }}${{ hashFiles('go.sum') }}
         restore-keys: ${{ steps.go.outputs.prefix }}
     - if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.go.outputs.path }}
         key: ${{ steps.go.outputs.prefix }}${{ hashFiles('go.sum') }}
