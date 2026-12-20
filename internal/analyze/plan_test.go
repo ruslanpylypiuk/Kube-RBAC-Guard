@@ -238,3 +238,24 @@ func TestGeneratingAgainAfterApplyingChangesNothing(t *testing.T) {
 		}
 	}
 }
+
+// A lock the identity gets and updates keeps its create in the generated
+// Role, with why, since it is made again only when it is missing.
+func TestGeneratedRoleKeepsImpliedCreate(t *testing.T) {
+	const coord = "coordination.k8s.io"
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("locker", rule("create,delete,get,update", coord, "leases"))},
+		RoleBindings: []rbacv1.RoleBinding{roleBinding("a", "lock", "locker", userSubject("alice"))},
+	}
+	p := planFor(t, s, []rbac.Usage{use(alice, "get", coord, "leases", "a"), use(alice, "update", coord, "leases", "a")}, alice)
+	r := roleIn(p, "a")
+	create := rbac.Request{Verb: "create", APIGroup: coord, Resource: "leases", ResourceRequest: true}
+	if !roleAllows(r, create) || roleAllows(r, rbac.Request{Verb: "delete", APIGroup: coord, Resource: "leases", ResourceRequest: true}) {
+		t.Fatalf("the Role in a does not keep create and drop delete: %+v", r)
+	}
+	for _, pr := range r.Rules {
+		if rbac.RuleAllows(create, &pr.Rule) && (pr.Verdict != rbac.Unobservable || !strings.Contains(pr.Reason, "only when it is missing")) {
+			t.Errorf("create is kept as %s (%q), want Unobservable for the upkeep", pr.Verdict, pr.Reason)
+		}
+	}
+}

@@ -306,7 +306,8 @@ func showKey(k rbac.AccessKey) string { return showRequest(request{key: k, logge
 
 // needed reports whether id needs request k by the analysis' own account:
 // it made a request of that kind, the log could not show one, a watch it
-// made implies the list, or an exception keeps it.
+// made implies the list, a get and an update it made imply the create, or an
+// exception keeps it.
 func needed(c cluster, current []rbac.Grant, excs []rbac.Exception, id rbac.Subject, k rbac.AccessKey) bool {
 	same := func(r request) bool {
 		o := r.key
@@ -316,7 +317,14 @@ func needed(c cluster, current []rbac.Grant, excs []rbac.Exception, id rbac.Subj
 		o := r.key
 		return o.Subject == id && o.Verb == "watch" && k.Verb == "list" && o.APIGroup == k.APIGroup && o.CombinedResource() == k.CombinedResource()
 	}
+	upkept := func(verb string) func(request) bool {
+		return func(r request) bool {
+			o := r.key
+			return o.Subject == id && o.Verb == verb && k.Verb == "create" && o.Subresource == "" && o.APIGroup == k.APIGroup && o.CombinedResource() == k.CombinedResource()
+		}
+	}
 	if k.NonResourceURL != "" || slices.ContainsFunc(c.requests, same) || slices.ContainsFunc(c.requests, watched) ||
+		slices.ContainsFunc(c.requests, upkept("get")) && slices.ContainsFunc(c.requests, upkept("update")) ||
 		len(tupleSpots(tuple{verb: k.Verb, apiGroup: k.APIGroup, resource: k.CombinedResource()})) > 0 {
 		return true
 	}
