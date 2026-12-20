@@ -66,10 +66,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
-      # Signing and attesting get a short-lived Sigstore certificate for this workflow.
-      id-token: write
-      attestations: write
+      packages: write # pushes the image, its signature and its attestations
+      id-token: write # gets the short-lived Sigstore certificate that signs and attests
+      attestations: write # stores the attestations on GitHub too
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,8 +127,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      packages: write
+      contents: write # creates the GitHub release
+      packages: write # pushes the chart
     env:
       VERSION: ${{ needs.check.outputs.version }}
       GH_TOKEN: ${{ github.token }}
