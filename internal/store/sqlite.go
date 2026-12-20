@@ -119,15 +119,36 @@ func Open(path string) (*SQLite, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	// A second process that creates or migrates the schema at the same
+	// moment gets SQLITE_BUSY at once, which busy_timeout does not cover,
+	// so the step runs again until busyTimeout has passed.
+	deadline := time.Now().Add(busyTimeout)
+	for {
+		err = createSchema(db)
+		if err == nil {
+			return &SQLite{db: db}, nil
+		}
+		if !busy(err) || time.Now().After(deadline) {
+			db.Close()
+			return nil, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func createSchema(db *sql.DB) error {
 	if _, err := db.Exec(schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("create schema: %w", err)
+		return fmt.Errorf("create schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate schema: %w", err)
+		return fmt.Errorf("migrate schema: %w", err)
 	}
-	return &SQLite{db: db}, nil
+	return nil
+}
+
+func busy(err error) bool {
+	se := (*sqlite.Error)(nil)
+	return errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
 func create(path string) error {
@@ -251,7 +272,7 @@ func keyArgs(k rbac.AccessKey) []any {
 // than busyTimeout fails with an error whose Temporary method reports true.
 func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
 	err := s.flush(ctx, deltas, w, c)
-	if se := (*sqlite.Error)(nil); errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY {
+	if busy(err) {
 		return busyError{err}
 	}
 	return err
