@@ -327,6 +327,27 @@ func NothingCounted(w rbac.Window) string {
 	return s
 }
 
+// AuditLag says why nothing may be proposed when the audit log of w ends
+// more than limit before RBAC was read at readAt, or is empty. A grant
+// added after the log's end, or first used after it, has no request in the
+// log, so it would read Unused. A window that ends after the read has no
+// lag; a limit of zero checks none.
+func AuditLag(w rbac.Window, readAt time.Time, limit time.Duration) string {
+	lag := readAt.Sub(w.End)
+	if limit <= 0 || w.End.IsZero() || lag <= limit {
+		return ""
+	}
+	return fmt.Sprintf("The audit log ends at %s, %s before RBAC was read: grants and requests since then are not in it. Run collect, or pass --max-audit-lag %s to accept that",
+		Stamp(w.End), analyze.Short(lag), analyze.Short(lag.Truncate(time.Hour)+time.Hour))
+}
+
+// FromFile adds the confidence line of RBAC read from a file, after the
+// window's: no time it was read at is known, so no lag can be told.
+func FromFile(r *Report) {
+	line := fmt.Sprintf("RBAC was read from a file, so a grant changed after the log's end (%s) reads Unused.", Stamp(r.Window.End))
+	r.Confidence = slices.Insert(r.Confidence, min(1, len(r.Confidence)), line)
+}
+
 // Uncredited warns when most requests in the window carry no authorizer
 // decision: the permissions they used may read Unused.
 func Uncredited(w rbac.Window) string {

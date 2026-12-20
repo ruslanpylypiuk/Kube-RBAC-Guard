@@ -34,6 +34,8 @@ func runServe(ctx context.Context, args []string) error {
 	healthListen := fs.String("health-listen", ":8081", "address for /healthz; empty disables it")
 	refresh := fs.Duration("refresh", 5*time.Minute, "how often the view is rebuilt from the store and the API")
 	maxRBACAge := fs.Duration("max-rbac-age", 15*time.Minute, "propose nothing once RBAC was last read from the API this long ago; a request then waits for a read")
+	maxAuditLag := fs.Duration("max-audit-lag", 15*time.Minute,
+		"propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it")
 	readOnly := fs.Bool("read-only", false, "refuse to add or remove exceptions, and offer no such action in the page")
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig (default: standard loading rules, then in-cluster)")
 	kubeContext := fs.String("context", "", "kubeconfig context")
@@ -61,6 +63,9 @@ func runServe(ctx context.Context, args []string) error {
 	}
 	if *maxRBACAge <= 0 {
 		return fmt.Errorf("serve: --max-rbac-age must be positive")
+	}
+	if *maxAuditLag <= 0 {
+		return fmt.Errorf("serve: --max-audit-lag must be positive")
 	}
 	if *snapshotFile == "" && *refresh > *maxRBACAge {
 		return fmt.Errorf("serve: --refresh %s is longer than --max-rbac-age %s, so the page would propose nothing between reads; lower --refresh or raise --max-rbac-age",
@@ -124,7 +129,7 @@ func runServe(ctx context.Context, args []string) error {
 	if *snapshotFile != "" {
 		l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return kube.ReadSnapshotFile(*snapshotFile) }
 		// a file has no time it was read from the cluster
-		*maxRBACAge = 0
+		*maxRBACAge, *maxAuditLag = 0, 0
 	} else {
 		cs, err := kube.Client(*kubeconfig, *kubeContext)
 		if err != nil {
@@ -134,7 +139,7 @@ func runServe(ctx context.Context, args []string) error {
 		l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
 	}
 	srv := &ui.Server{Auth: guard, Fetch: l.Fetch, Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster}, ReadOnly: *readOnly,
-		Refresh: *refresh, MaxRBACAge: *maxRBACAge, Now: time.Now, Logf: log.Printf}
+		Refresh: *refresh, MaxRBACAge: *maxRBACAge, MaxAuditLag: *maxAuditLag, Now: time.Now, Logf: log.Printf}
 
 	if *healthListen != "" {
 		addr, stop, err := start(*healthListen, ui.Health())

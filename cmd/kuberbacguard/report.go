@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,8 +18,12 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
-// now is the clock report reads exceptions' expiry against; tests replace it.
+// now is the clock report and generate read exceptions' expiry against,
+// and the time they read RBAC at; tests replace it.
 var now = time.Now
+
+// loadSnapshot reads RBAC from the API; tests replace it.
+var loadSnapshot = kube.LoadSnapshot
 
 func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
@@ -36,8 +41,11 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res := analyze.Analyze(l.snap, l.usage, l.window, analyze.Options{IncludeSystem: *includeSystem, Exceptions: l.exceptions})
+	res := analyze.Analyze(l.snap, l.usage, l.window, analyze.Options{IncludeSystem: *includeSystem, Exceptions: l.exceptions, Hold: l.hold})
 	r := report.Build(res, now())
+	if *in.snapshotFile != "" {
+		report.FromFile(&r)
+	}
 
 	w, done, err := output(*out, stdout)
 	if err != nil {
@@ -55,6 +63,7 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 type inputs struct {
 	db, cluster, kubeconfig, kubeContext, snapshotFile *string
 	ignoreExceptions                                   *bool
+	maxAuditLag                                        *time.Duration
 }
 
 func inputFlags(fs *flag.FlagSet) inputs {
@@ -65,6 +74,8 @@ func inputFlags(fs *flag.FlagSet) inputs {
 		kubeContext:      fs.String("context", "", "kubeconfig context"),
 		snapshotFile:     fs.String("snapshot-file", "", "read RBAC from this file (kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml) instead of the API"),
 		ignoreExceptions: fs.Bool("ignore-exceptions", false, "treat permissions that exceptions keep as Unused, as if no exception existed"),
+		maxAuditLag: fs.Duration("max-audit-lag", 15*time.Minute,
+			"propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it"),
 	}
 }
 
@@ -73,12 +84,18 @@ type loaded struct {
 	usage      []rbac.Usage
 	window     rbac.Window
 	exceptions []rbac.Exception
+	// hold says why nothing may be proposed: the log ends too long before
+	// RBAC was read.
+	hold []string
 }
 
 // load reads the usage and the exceptions in force from the database and
 // the RBAC snapshot from the file or the API; cmd prefixes its errors.
 func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	var l loaded
+	if *in.maxAuditLag <= 0 {
+		return l, usageError{cmd, errors.New("--max-audit-lag must be positive")}
+	}
 	st, err := store.OpenReadOnly(*in.db)
 	if err != nil {
 		return l, fmt.Errorf("%s: %w", cmd, err)
@@ -109,10 +126,14 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 		if cerr != nil {
 			return l, fmt.Errorf("%s: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cmd, cerr)
 		}
-		l.snap, err = kube.LoadSnapshot(ctx, cs)
+		l.snap, err = loadSnapshot(ctx, cs)
 	}
 	if err != nil {
 		return l, fmt.Errorf("%s: read RBAC snapshot: %w", cmd, err)
+	}
+	// a file has no time it was read at: the report says so instead
+	if why := report.AuditLag(l.window, now(), *in.maxAuditLag); *in.snapshotFile == "" && why != "" {
+		l.hold = []string{why}
 	}
 	return l, nil
 }

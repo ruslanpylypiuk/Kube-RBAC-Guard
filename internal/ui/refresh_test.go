@@ -429,6 +429,41 @@ func TestNoLimitNeverHolds(t *testing.T) {
 	}
 }
 
+// A log that ends more than --max-audit-lag before RBAC was read holds the
+// view with the API up: an excepted permission stays Excepted, the plan
+// answers 409, and the held view is cached until the next read.
+func TestLaggingLogHoldsTheView(t *testing.T) {
+	r := newRBACServer(t)
+	r.s.MaxAuditLag = 15 * time.Minute
+	if w := send(r.h, "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusCreated {
+		t.Fatalf("except: %d %s", w.Code, w.Body)
+	}
+	// the window ends at Dec 17 09:00: read 10 minutes after it, the log is within the limit
+	r.c.add(72*time.Hour + 10*time.Minute)
+	if v, _ := r.view(t); v.Held != nil || excessVerdicts(v)["list"] != "Unused" {
+		t.Fatalf("10m after the end: held %+v, verdicts %v", v.Held, excessVerdicts(v))
+	}
+	r.c.add(6 * time.Minute)
+	r.view(t) // its read ran behind the answer
+	why := "The audit log ends at Dec 17 09:00 UTC, 16m before RBAC was read: grants and requests since then are not in it. Run collect, or pass --max-audit-lag 1h to accept that"
+	v, tag := r.view(t)
+	got := excessVerdicts(v)
+	if got["get"] != "Used" || got["list"] != "Unobservable "+why || got["delete"] != "Excepted" {
+		t.Errorf("verdicts %q", got)
+	}
+	if v.Held == nil || !slices.Equal(v.Held.Reasons, []string{why}) || len(v.Report.Warnings) == 0 || v.Report.Warnings[0] != why {
+		t.Errorf("held %+v, warnings %q", v.Held, v.Report.Warnings)
+	}
+	if w := get(r.h, planURL(excessSA.String(), "")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), why) {
+		t.Errorf("plan: %d %s", w.Code, w.Body)
+	}
+	n := r.reads.Load()
+	r.c.add(time.Minute)
+	if _, again := r.view(t); again != tag || r.reads.Load() != n {
+		t.Errorf("a minute later: tag %s, was %s, %d reads", again, tag, r.reads.Load()-n)
+	}
+}
+
 // Perf: 100 requests in a minute at a refresh of 5 minutes read RBAC once.
 func TestRBACReadsPerMinute(t *testing.T) {
 	r := newRBACServer(t)
