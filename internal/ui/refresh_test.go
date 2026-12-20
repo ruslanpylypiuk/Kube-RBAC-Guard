@@ -211,17 +211,15 @@ func TestUnchangedReadKeepsTheEntityTag(t *testing.T) {
 	h := s.Handler()
 	poll := func(what string, tag string) (int, string, string) {
 		t.Helper()
-		var code int
-		var body, etag string
-		// the first request after the expiry starts the read; poll until it is in
+		// The first request after the expiry starts the read and is answered
+		// from the old inputs; poll until the read is in, then ask once more.
 		for range 200 {
-			if code, body, etag = within(t, h, "/api/v1/view", "If-None-Match", tag); etag != "" && (code == http.StatusOK || code == http.StatusNotModified) {
-				s.mu.Lock()
-				fresh := s.Now().Before(s.cur.expires)
-				s.mu.Unlock()
-				if fresh {
-					return code, body, etag
-				}
+			within(t, h, "/api/v1/view", "If-None-Match", tag)
+			s.mu.Lock()
+			fresh := s.Now().Before(s.cur.expires)
+			s.mu.Unlock()
+			if fresh {
+				return within(t, h, "/api/v1/view", "If-None-Match", tag)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
