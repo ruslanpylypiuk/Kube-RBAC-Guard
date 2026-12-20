@@ -34,8 +34,9 @@ func kbg(t *testing.T, dir string, args ...string) (stdout, stderr string, code 
 	home := t.TempDir()
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = dir
+	// A race build otherwise sleeps a second before it exits 0.
 	cmd.Env = append(os.Environ(), "KBG_MAIN=1", "HOME="+home, "KUBECONFIG="+filepath.Join(home, "none"),
-		"KUBERNETES_SERVICE_HOST=", "KUBERNETES_SERVICE_PORT=")
+		"KUBERNETES_SERVICE_HOST=", "KUBERNETES_SERVICE_PORT=", "GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
