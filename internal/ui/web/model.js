@@ -102,14 +102,14 @@ function countActions(subject) {
    the never-used permissions they can remove. */
 export function rankCandidates(nodes) {
   const whole = n => n.removals.some(r => r.whole);
-  return nodes.filter(n => n.stats.unused > 0)
+  return nodes.filter(n => n.lead && n.stats.unused > 0)
     .sort((a, b) => whole(b) - whole(a) || b.stats.unused - a.stats.unused || a.name.localeCompare(b.name));
 }
 /* "delete 2 bindings · 27 never used" */
 export function candidateText(n, unusedLabel = 'never used') {
   const whole = n.removals.filter(r => r.whole).length, leave = n.removals.length - whole;
   return [whole && `delete ${whole === 1 ? 'a binding' : whole + ' bindings'}`, leave && `leave ${leave === 1 ? 'a binding' : leave + ' bindings'}`,
-    `${n.stats.unused} ${unusedLabel}`].filter(Boolean).join(' · ');
+    `${n.stats.unused} ${unusedLabel}`, n.siblings && `shared with ${n.siblings} other workload${n.siblings === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
 }
 
 /* The dangerous permissions as the switch leaves them, each row with the node of its identity. A broad group, such as
@@ -117,7 +117,7 @@ export function candidateText(n, unusedLabel = 'never used') {
    ones to remove, narrow or review: every row but those an exception keeps. */
 export function dangerLists(model, hideSystem) {
   const nodes = new Map();
-  for (const n of model.nodes) if (!nodes.has(n.skey)) nodes.set(n.skey, n);
+  for (const n of model.nodes) if (n.lead && !nodes.has(n.skey)) nodes.set(n.skey, n);
   let hidden = 0;
   const pick = rows => rows.map(row => {
     const node = nodes.get(subjectKey(row.subject));
@@ -316,7 +316,8 @@ export function buildModel(view, idle) {
     if (!dangers.has(k)) dangers.set(k, { remove: [], narrow: [], review: [], kept: [] });
     dangers.get(k)[part].push({ ...row, names: namesOf(ruleOfRow(row, subjectBy.get(k))), whole: !!(r && r.whole && b && !managedBinding(b)) });
   }
-  const nodes = [], byId = new Map(), running = new Set();
+  // running: ServiceAccount -> how many workloads run as it
+  const nodes = [], byId = new Map(), running = new Map();
   const add = (node, ...ids) => {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
     node.stats = countPerms(node.subject);
@@ -335,22 +336,28 @@ export function buildModel(view, idle) {
     nodes.push(node);
   };
 
-  for (const w of view.workloads || []) {
+  // Workloads that run as one ServiceAccount share its permissions: the first by name leads them, and only the lead
+  // counts in totals and lists, and carries the account's dangerous rows. siblings: how many others run as it.
+  const workloads = [...(view.workloads || [])].sort((a, b) => a.name.localeCompare(b.name));
+  for (const w of workloads) {
     const skey = `sa:${w.namespace}/${w.serviceAccount}`;
-    running.add(skey);
     add({
       type: 'workload', kind: w.kind, name: w.name, ns: w.namespace, sa: w.serviceAccount, pods: w.pods || [],
-      subject: subjectBy.get(skey) || null, skey, system: w.namespace === SYSTEM_NS,
+      subject: subjectBy.get(skey) || null, skey, system: w.namespace === SYSTEM_NS, lead: !running.has(skey), siblings: 0,
     }, `${w.namespace}/${w.name}`, `${w.namespace}/${w.kind.toLowerCase()}:${w.name}`);
+    running.set(skey, (running.get(skey) || 0) + 1);
   }
+  for (const n of nodes) n.siblings = running.get(n.skey) - 1;
+  // without the workloads (a snapshot file, or listing them failed) nobody can tell which account no pod runs as
+  const workloadsRead = view.workloadsRead !== false;
   for (const s of subjects) {
     const skey = subjectKey(s.subject);
     if (running.has(skey)) continue;
     const { kind, name, namespace } = s.subject;
     const isSA = kind === 'ServiceAccount';
     add({
-      type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [],
-      subject: s, skey, system: !!s.system || (isSA ? namespace === SYSTEM_NS : name.startsWith(SYSTEM_PREFIX)),
+      type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [], podless: isSA && workloadsRead,
+      subject: s, skey, system: !!s.system || (isSA ? namespace === SYSTEM_NS : name.startsWith(SYSTEM_PREFIX)), lead: true, siblings: 0,
     }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
   }
 
