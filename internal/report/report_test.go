@@ -385,3 +385,31 @@ func TestHeldReportSaysWhyFirst(t *testing.T) {
 		t.Errorf("the Markdown report does not warn of the hold first:\n%s", md.String())
 	}
 }
+
+// The lag is the time RBAC was read less the log's end: at the limit there
+// is none to report, past it the reason names the end, the lag and a limit
+// that accepts it. A window that ends after the read, or a limit of zero,
+// has none.
+func TestAuditLag(t *testing.T) {
+	end := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	w := rbac.Window{End: end}
+	cases := []struct {
+		read  time.Duration
+		limit time.Duration
+		want  string
+	}{
+		{15 * time.Minute, 15 * time.Minute, ""},
+		{-time.Hour, 15 * time.Minute, ""},
+		{24 * time.Hour, 0, ""},
+		{40 * time.Second, 30 * time.Second, "The audit log ends at Dec 10 10:00 UTC, 40s before RBAC was read: grants and requests since then are not in it. Run collect, or pass --max-audit-lag 1h to accept that"},
+		{24 * time.Hour, 15 * time.Minute, "The audit log ends at Dec 10 10:00 UTC, 24h before RBAC was read: grants and requests since then are not in it. Run collect, or pass --max-audit-lag 25h to accept that"},
+	}
+	for _, c := range cases {
+		if got := AuditLag(w, end.Add(c.read), c.limit); got != c.want {
+			t.Errorf("read %s after the end, limit %s: %q, want %q", c.read, c.limit, got, c.want)
+		}
+	}
+	if got := AuditLag(rbac.Window{}, end, time.Minute); got != "" {
+		t.Errorf("no events: %q", got)
+	}
+}

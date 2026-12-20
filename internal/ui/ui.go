@@ -396,8 +396,11 @@ type Server struct {
 	// anything. Past it a request waits for a read, and when that fails the
 	// view is held. Zero for RBAC that has no age, read from a file.
 	MaxRBACAge time.Duration
-	Now        func() time.Time
-	Logf       func(format string, args ...any)
+	// MaxAuditLag is how long before the last good read the audit log may
+	// end for a view to propose anything. Zero for RBAC read from a file.
+	MaxAuditLag time.Duration
+	Now         func() time.Time
+	Logf        func(format string, args ...any)
 
 	flight singleflight.Group
 	mu     sync.Mutex
@@ -726,7 +729,7 @@ func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 	s.mu.Unlock()
 	due := cur == nil || !now.Before(cur.expires)
 	switch {
-	case cur != nil && cur.err == nil && due && s.held(cur, now) != nil:
+	case cur != nil && cur.err == nil && due && s.stale(cur, now):
 		next, err := s.wait(ctx, "read", s.read)
 		if err != nil {
 			return nil, err
@@ -748,15 +751,27 @@ func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 	return s.wait(ctx, fmt.Sprintf("exceptions@%d", gen), func() (any, error) { return s.rereadExceptions(gen) })
 }
 
-// held says why a view of cur proposes nothing at now, or is nil: RBAC was
-// last read with success MaxRBACAge or longer before now. A read that was
-// due has run first, so reads have failed since.
+// stale says RBAC was last read with success MaxRBACAge or longer before
+// now.
+func (s *Server) stale(cur *inputs, now time.Time) bool {
+	return s.MaxRBACAge > 0 && !now.Before(cur.readAt.Add(s.MaxRBACAge))
+}
+
+// held says why a view of cur proposes nothing at now, or is nil. Stale
+// RBAC: a read that was due has run first, so reads have failed since. The
+// audit log ends more than MaxAuditLag before the last good read.
 func (s *Server) held(cur *inputs, now time.Time) *Held {
-	if s.MaxRBACAge <= 0 || now.Before(cur.readAt.Add(s.MaxRBACAge)) {
+	var reasons []string
+	if s.stale(cur, now) {
+		reasons = append(reasons, "RBAC was last read at "+report.Stamp(cur.readAt)+", and reads have failed since: the grants may have changed")
+	}
+	if why := report.AuditLag(cur.in.Window, cur.readAt, s.MaxAuditLag); why != "" {
+		reasons = append(reasons, why)
+	}
+	if len(reasons) == 0 {
 		return nil
 	}
-	return &Held{RBACReadAt: cur.readAt.UTC(), WindowEnd: cur.in.Window.End, Reasons: []string{
-		"RBAC was last read at " + report.Stamp(cur.readAt) + ", and reads have failed since: the grants may have changed"}}
+	return &Held{RBACReadAt: cur.readAt.UTC(), WindowEnd: cur.in.Window.End, Reasons: reasons}
 }
 
 func (s *Server) wait(ctx context.Context, key string, fn func() (any, error)) (*inputs, error) {

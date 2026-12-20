@@ -44,7 +44,7 @@ func runGenerate(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plans := analyze.Generate(l.snap, l.usage, l.window, analyze.Options{Exceptions: l.exceptions}, subjects)
+	plans := analyze.Generate(l.snap, l.usage, l.window, analyze.Options{Exceptions: l.exceptions, Hold: l.hold}, subjects)
 	if *subject != "" && plans[0].Skipped != "" {
 		return fmt.Errorf("generate: %s: no plan: %s", plans[0].Subject, plans[0].Skipped)
 	}

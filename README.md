@@ -223,6 +223,8 @@ kuberbacguard report --cluster prod --db rbac.db --snapshot-file rbac.yaml
 kuberbacguard report --cluster prod --db rbac.db --include-system
 ```
 
+`report` and `generate` propose nothing when the audit log ends more than `--max-audit-lag` (default 15m) before RBAC was read: a grant added or first used since then is not in the log, so it would read `Unused`. The report says so first, and every permission that would read `Unused` reads `Unobservable`. Run `collect` to catch up, or raise the limit to accept the lag; in EKS mode, raise it with `--settle`. `serve` applies the same limit at each read. A snapshot from `--snapshot-file` has no time it was read at, so no lag is checked, and the report's confidence lines name the log's end instead.
+
 &nbsp;
 
 ----

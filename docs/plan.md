@@ -73,6 +73,7 @@ A grant is `Unobservable` when its verb or resource can be exercised without lea
 | a `resourceNames` rule when the collector ran without an RBAC snapshot, or learned the rule's pattern at or after the window's first event | Object names were not recorded for the whole window |
 | every permission of a grant whose subject, namespace or rule holds a NUL or bytes that are not UTF-8 | Usage keys hold text only (`audit.Text` escapes each such byte as `%XX`), so its requests cannot be matched to it |
 | every permission that would read `Unused`, when RBAC was last read with success more than `serve --max-rbac-age` (15m) before the request | The grant may have changed since, so nothing is proposed. Grants that read `Used`, `Excepted` or `Unobservable` for their own reasons keep their verdicts |
+| every permission that would read `Unused`, when the audit log ends more than `--max-audit-lag` (15m) before RBAC was read, in `report`, `generate` and `serve` | A grant added or first used after the log's end is not in it, so nothing is proposed. Not checked for `--snapshot-file`, which has no time it was read at |
 
 ## Object names
 

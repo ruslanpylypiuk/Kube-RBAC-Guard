@@ -3,13 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
@@ -221,5 +226,195 @@ func TestReportHonoursSubjectExceptions(t *testing.T) {
 	}
 	if want := "| ServiceAccount:demo/excess | every binding | all findings of the subject | Excepted indefinitely by bob | bob | 2026-12-14 |"; !strings.Contains(out.String(), want) {
 		t.Errorf("markdown lacks %q", want)
+	}
+}
+
+// fakeKubeconfig names an API that is never called: loadSnapshot is replaced.
+const fakeKubeconfig = `apiVersion: v1
+kind: Config
+clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}]
+contexts: [{name: c, context: {cluster: c, user: u}}]
+current-context: c
+users: [{name: u, user: {token: x}}]
+`
+
+// The fixture's window ends at Dec 8 00:00 UTC.
+var fixtureEnd = time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+
+// lagSnapshot is the fixture's RBAC with the review's case: the rule list
+// configmaps that Role demo/excess gained after the window's end.
+func lagSnapshot(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(fixtureSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := "  - {apiGroups: [\"\"], resources: [pods/exec], verbs: [get, create]}\n"
+	if !strings.Contains(string(raw), exec) {
+		t.Fatal("the fixture's demo/excess changed")
+	}
+	return writeFile(t, "snapshot.yaml", strings.Replace(string(raw), exec, exec+"  - {apiGroups: [\"\"], resources: [configmaps], verbs: [list]}\n", 1))
+}
+
+// lagRun runs report or generate on the fixture at the clock at, reading
+// RBAC from snapshot as from the API unless args name --snapshot-file.
+func lagRun(t *testing.T, snapshot, cmd string, at time.Time, args ...string) (string, error) {
+	t.Helper()
+	now = func() time.Time { return at }
+	loadSnapshot = func(context.Context, kubernetes.Interface) (rbac.Snapshot, error) {
+		return kube.ReadSnapshotFile(snapshot)
+	}
+	t.Cleanup(func() { now, loadSnapshot = time.Now, kube.LoadSnapshot })
+	args = append([]string{"--db", fixtureDB(t), "--cluster", "fixture", "--kubeconfig", writeFile(t, "kubeconfig", fakeKubeconfig)}, args...)
+	run := runReport
+	if cmd == "generate" {
+		run = runGenerate
+	}
+	var out bytes.Buffer
+	err := run(context.Background(), args, &out)
+	return out.String(), err
+}
+
+func lagReport(t *testing.T, snapshot string, at time.Time, args ...string) report.Report {
+	t.Helper()
+	out, err := lagRun(t, snapshot, "report", at, append([]string{"--format", "json"}, args...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r report.Report
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// verdicts are the verdicts of every permission of r, and the reason of
+// list configmaps of demo/excess.
+func verdicts(r report.Report) (map[rbac.Verdict]int, string) {
+	count, configmaps := map[rbac.Verdict]int{}, ""
+	for _, s := range r.Subjects {
+		for _, b := range s.Bindings {
+			for _, rule := range b.Rules {
+				for _, p := range rule.Permissions {
+					count[p.Verdict]++
+					if s.Subject.Name == "excess" && p.Resource == "configmaps" {
+						configmaps = p.Verdict.String() + " " + p.Reason
+					}
+				}
+			}
+		}
+	}
+	return count, configmaps
+}
+
+const lagWhy = "The audit log ends at Dec 8 00:00 UTC, 24h before RBAC was read: grants and requests since then are not in it. Run collect, or pass --max-audit-lag 25h to accept that"
+
+// A log that ends a day before RBAC was read proposes nothing: the report
+// says why first, no permission reads Unused, the rule demo/excess gained
+// since is no High removal, and generate drops nothing.
+func TestLaggingLogHoldsReportAndGenerate(t *testing.T) {
+	snapshot := lagSnapshot(t)
+	at := fixtureEnd.Add(24 * time.Hour)
+	r := lagReport(t, snapshot, at)
+	if len(r.Warnings) == 0 || r.Warnings[0] != lagWhy {
+		t.Errorf("warnings %q, want first %q", r.Warnings, lagWhy)
+	}
+	count, configmaps := verdicts(r)
+	if count[rbac.Unused] > 0 || count[rbac.Redundant] > 0 || r.Summary.Unused+r.Summary.Redundant > 0 {
+		t.Errorf("verdicts %v, summary %+v: want none Unused or Redundant", count, r.Summary)
+	}
+	if configmaps != "Unobservable "+lagWhy {
+		t.Errorf("list configmaps of demo/excess: %q", configmaps)
+	}
+	if len(r.RemovableBindings)+len(r.Risks.Remove)+len(r.Risks.Narrow) > 0 {
+		t.Errorf("removable %v, remove %v, narrow %v: want nothing", r.RemovableBindings, r.Risks.Remove, r.Risks.Narrow)
+	}
+	md, err := lagRun(t, snapshot, "report", at)
+	if err != nil || !strings.Contains(md, lagWhy) {
+		t.Errorf("markdown lacks the reason: %v\n%s", err, md)
+	}
+
+	out, err := lagRun(t, snapshot, "generate", at, "--subject", "ServiceAccount:demo/excess")
+	if want := "generate: ServiceAccount:demo/excess: no plan: " + lagWhy; err == nil || err.Error() != want || out != "" {
+		t.Errorf("generate --subject: %v, output %q; want %q", err, out, want)
+	}
+	out, err = lagRun(t, snapshot, "generate", at, "--all", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ps report.Plans
+	if err := json.Unmarshal([]byte(out), &ps); err != nil {
+		t.Fatal(err)
+	}
+	if len(ps.Plans) == 0 {
+		t.Error("generate --all: no plan says why")
+	}
+	for _, p := range ps.Plans {
+		if p.Skipped != lagWhy || len(p.Dropped)+len(p.Narrowed) > 0 {
+			t.Errorf("generate --all: %s skipped %q, dropped %v, narrowed %v", p.Subject, p.Skipped, p.Dropped, p.Narrowed)
+		}
+	}
+
+	// the limit raised past the lag: the rule gained since reads Unused and is dropped, as on the merge base
+	if _, configmaps := verdicts(lagReport(t, snapshot, at, "--max-audit-lag", "25h")); configmaps != "Unused " {
+		t.Errorf("--max-audit-lag 25h: list configmaps of demo/excess %q", configmaps)
+	}
+	out, err = lagRun(t, snapshot, "generate", at, "--subject", "ServiceAccount:demo/excess", "--max-audit-lag", "25h")
+	if err != nil || !strings.Contains(out, "configmaps") {
+		t.Errorf("--max-audit-lag 25h: generate drops no configmaps: %v\n%s", err, out)
+	}
+}
+
+// lagSum is the sum of the JSON and the Markdown report at the clock at.
+func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
+	t.Helper()
+	var all []byte
+	for _, format := range []string{"json", "markdown"} {
+		out, err := lagRun(t, snapshot, "report", at, append([]string{"--format", format}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, out...)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(all))[:24]
+}
+
+// Within the limit, with the limit raised past the lag, and with a window
+// that ends after the read, the report has the merge base's bytes.
+func TestLogWithinTheLimitHasTheMergeBaseReport(t *testing.T) {
+	snapshot := lagSnapshot(t)
+	// sums of the merge base's report of the same inputs and clock
+	const fiveMinutes, aDay, before = "fbeb117a09b199e9800e5e07", "bb9d4e5d741b07b9211d2925", "1fa65a3c4bc6d8ba74c6557d"
+	if got := lagSum(t, snapshot, fixtureEnd.Add(5*time.Minute)); got != fiveMinutes {
+		t.Errorf("5m after the end: %s, want the merge base's %s", got, fiveMinutes)
+	}
+	if got := lagSum(t, snapshot, fixtureEnd.Add(24*time.Hour), "--max-audit-lag", "25h"); got != aDay {
+		t.Errorf("24h after the end, --max-audit-lag 25h: %s, want the merge base's %s", got, aDay)
+	}
+	if got := lagSum(t, snapshot, fixtureEnd.Add(-time.Hour)); got != before {
+		t.Errorf("an hour before the end: %s, want the merge base's %s", got, before)
+	}
+}
+
+// RBAC from a file has no time it was read at: no hold, and one confidence
+// line, after the window's, that names the log's end.
+func TestSnapshotFileSaysItsLagIsUnknown(t *testing.T) {
+	snapshot := lagSnapshot(t)
+	r := lagReport(t, snapshot, fixtureEnd.Add(24*time.Hour), "--snapshot-file", snapshot)
+	if count, _ := verdicts(r); len(r.Warnings) > 0 || count[rbac.Unused] == 0 {
+		t.Errorf("warnings %q, verdicts %v: want no hold", r.Warnings, count)
+	}
+	want := "RBAC was read from a file, so a grant changed after the log's end (Dec 8 00:00 UTC) reads Unused."
+	var lines []string
+	for _, c := range r.Confidence {
+		if strings.Contains(c, "from a file") {
+			lines = append(lines, c)
+		}
+	}
+	if len(lines) != 1 || lines[0] != want || len(r.Confidence) < 2 || r.Confidence[1] != want {
+		t.Errorf("confidence %q, want %q second", r.Confidence, want)
+	}
+	if _, err := lagRun(t, snapshot, "report", fixtureEnd, "--max-audit-lag", "0s"); err == nil || !strings.Contains(err.Error(), "--max-audit-lag must be positive") {
+		t.Errorf("--max-audit-lag 0s: %v", err)
 	}
 }
