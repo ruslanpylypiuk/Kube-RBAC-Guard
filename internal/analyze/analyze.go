@@ -142,13 +142,14 @@ func expand(rule rbacv1.PolicyRule) []tuple {
 
 // blindSpots explains why t, a tuple of g's rule or one request it allows,
 // can be exercised through g without the log showing it. whole holds the
-// reasons that apply to every tuple of g.
-func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence) []spot {
+// reasons that apply to every tuple of g, and wrote the writes of g's
+// subject in g's scope.
+func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence, wrote []concrete) []spot {
 	var out []spot
 	if t.url != "" {
 		out = []spot{{"non-resource URL " + t.url + " " + delegatedURL, []concrete{t.shape()}}}
 	} else {
-		out = tupleSpots(t)
+		out = append(tupleSpots(t), carriedSpots(t, wrote)...)
 	}
 	for _, w := range whole {
 		out = append(out, spot{w, []concrete{t.shape()}})
@@ -388,16 +389,13 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w))}
-		blind := func(t tuple) []spot { return blindSpots(g, t, st.whole, srcPlatforms, silent) }
-		for ti := range st.tuples {
-			st.tuples[ti].spots = blind(st.tuples[ti])
-		}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
 		if g.Subject.Kind == rbac.KindGroup {
 			candidates = byGroup[g.Subject.Name]
 		}
 		upkeep := map[rbac.AccessKey]uint8{}
+		var wrote []concrete
 		for _, ui := range candidates {
 			u := usage[ui]
 			if !g.InScope(u.AccessKey) {
@@ -405,6 +403,10 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			}
 			st.noteWatch(u)
 			st.noteUpkeep(u, upkeep)
+			// a write may carry a check of carriedResources; events carry none
+			if u.NonResourceURL == "" && u.Resource != "events" && slices.Contains(writeVerbs, u.Verb) {
+				wrote = append(wrote, concrete{verb: u.Verb, apiGroup: u.APIGroup, resource: u.CombinedResource()})
+			}
 			if !rbac.RuleAllows(u.Request(), &g.Rule) {
 				continue
 			}
@@ -432,6 +434,10 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			for c := range use.seen {
 				delete(st.implied, c)
 			}
+		}
+		blind := func(t tuple) []spot { return blindSpots(g, t, st.whole, srcPlatforms, silent, wrote) }
+		for ti := range st.tuples {
+			st.tuples[ti].spots = blind(st.tuples[ti])
 		}
 		// a subject's exceptions are stored under its key with no binding or role
 		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
@@ -739,6 +745,9 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 						note = strings.TrimPrefix(note+"; ", "; ") + list[0].verb + " is kept: " + impliedText(impliedKind(k), list)
 					}
 				}
+				if owner := ownerRefNote(states[gis[0]].grant.Rule, rules); owner != "" {
+					note = strings.TrimPrefix(note+"; ", "; ") + owner
+				}
 				sug = &rbac.Suggestion{Action: rbac.NarrowRule, Targets: targets, Rules: rules, Note: note}
 			}
 		}
@@ -767,6 +776,39 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 		}
 	}
 	return suggestions, notes
+}
+
+// ownerRefNote warns where narrowing keeps update or patch of a resource but
+// drops its delete: OwnerReferencesPermissionEnforcement checks delete on an
+// object inside an update that changes its ownerReferences. Updates are too
+// common to keep every delete for, so it is a note, not a verdict.
+func ownerRefNote(was rbacv1.PolicyRule, rules []rbacv1.PolicyRule) string {
+	var names []string
+	for _, r := range rules {
+		if !slices.Contains(r.Verbs, "update") && !slices.Contains(r.Verbs, "patch") {
+			continue
+		}
+		for _, g := range r.APIGroups {
+			for _, res := range r.Resources {
+				del := rbac.Request{Verb: "delete", APIGroup: g, Resource: res, ResourceRequest: true}
+				if res == rbacv1.ResourceAll || strings.Contains(res, "/") || !rbac.RuleAllows(del, &was) ||
+					slices.ContainsFunc(rules, func(kept rbacv1.PolicyRule) bool { return rbac.RuleAllows(del, &kept) }) {
+					continue
+				}
+				name := res
+				if g != "" {
+					name += "." + g
+				}
+				names = append(names, name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	slices.Sort(names)
+	return "clusters that enable OwnerReferencesPermissionEnforcement (OpenShift) check delete on " + strings.Join(slices.Compact(names), ", ") +
+		" when an update changes an object's ownerReferences; keep delete if this subject adopts or orphans them"
 }
 
 // coverText names the grants that allowed every request a Redundant grant did.

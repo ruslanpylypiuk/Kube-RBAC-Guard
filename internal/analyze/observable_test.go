@@ -179,3 +179,111 @@ func TestWindowShorterThanIdleIsUnobservable(t *testing.T) {
 		})
 	}
 }
+
+// A permission checked inside another request of the subject, its carrier,
+// is never logged as a request of its own. Once the subject made the carrier
+// request in the grant's scope the check may have run, so it reads
+// Unobservable; with no carrier request the check did not run, and Unused
+// stands.
+func TestCarriedChecksFollowTheirCarrier(t *testing.T) {
+	const certs = "certificates.k8s.io"
+	x, node := sa("a", "x"), rbac.Subject{Kind: rbac.KindUser, Name: "system:node:n1"}
+	write := use(x, "create", "", "pods", "a")
+	csr := func(verb, group string) rbac.Usage {
+		return use(node, verb, certs, "certificatesigningrequests", "", group)
+	}
+	nodes, bootstrappers := rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "system:nodes"}, rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "system:bootstrappers"}
+	for _, tc := range []struct {
+		name     string
+		subject  rbacv1.Subject
+		ns       string // bound by a RoleBinding in ns, else by a ClusterRoleBinding
+		rule     rbacv1.PolicyRule
+		usage    []rbac.Usage
+		want     rbac.Verdict
+		reason   string
+		narrowed string
+	}{
+		{"finalizers, the subject wrote", saSubject("a", "x"), "", rule("update", "apps", "deployments/finalizers"),
+			[]rbac.Usage{write}, rbac.Unobservable, "update is checked by admission (OwnerReferencesPermissionEnforcement)", ""},
+		{"finalizers, no write", saSubject("a", "x"), "", rule("update", "apps", "deployments/finalizers"),
+			[]rbac.Usage{use(x, "get", "apps", "deployments", "a")}, rbac.Unused, "", ""},
+		{"finalizers of a custom resource", saSubject("a", "x"), "", rule("*", "monitoring.coreos.com", "prometheuses/finalizers"),
+			[]rbac.Usage{write}, rbac.Unobservable, "blockOwnerDeletion", ""},
+		{"finalizers of any resource in any group", saSubject("a", "x"), "", rule("update", "*", "*/finalizers"),
+			[]rbac.Usage{write}, rbac.Unobservable, "blockOwnerDeletion", ""},
+		{"get and patch of finalizers are requests", saSubject("a", "x"), "", rule("get,patch", "", "pods/finalizers"),
+			[]rbac.Usage{write}, rbac.Unused, "", ""},
+		{"any resource is not its finalizers", saSubject("a", "x"), "", rule("update", "apps", "*"),
+			[]rbac.Usage{write}, rbac.Unused, "", ""},
+		{"any resource narrows to what was seen", saSubject("a", "x"), "", rule("update", "apps", "*"),
+			[]rbac.Usage{use(x, "update", "apps", "deployments", "a")}, rbac.Used, "", "update deployments"},
+		{"events carry no check", saSubject("a", "x"), "", rule("update", "apps", "deployments/finalizers"),
+			[]rbac.Usage{use(x, "create", "", "events", "a"), use(x, "patch", "events.k8s.io", "events", "a")}, rbac.Unused, "", ""},
+		{"a write outside the binding", saSubject("a", "x"), "a", rule("update", "apps", "deployments/finalizers"),
+			[]rbac.Usage{use(x, "create", "", "pods", "b")}, rbac.Unused, "", ""},
+		{"a write inside the binding", saSubject("a", "x"), "a", rule("update", "apps", "deployments/finalizers"),
+			[]rbac.Usage{write}, rbac.Unobservable, "blockOwnerDeletion", ""},
+		{"restricted endpoints, endpoints written", saSubject("a", "x"), "", rule("create", "", "endpoints/restricted"),
+			[]rbac.Usage{use(x, "update", "", "endpoints", "a")}, rbac.Unobservable, "OpenShift's RestrictedEndpointsAdmission", ""},
+		{"restricted endpoints, only services written", saSubject("a", "x"), "", rule("create", "", "endpoints/restricted"),
+			[]rbac.Usage{use(x, "update", "", "services", "a")}, rbac.Unused, "", ""},
+		{"node client CSR", nodes, "", rule("create", certs, "certificatesigningrequests/nodeclient"),
+			[]rbac.Usage{csr("create", "system:nodes")}, rbac.Unobservable, "SubjectAccessReview", ""},
+		{"self node client CSR", nodes, "", rule("create", certs, "certificatesigningrequests/selfnodeclient"),
+			[]rbac.Usage{csr("create", "system:nodes")}, rbac.Unobservable, "SubjectAccessReview", ""},
+		{"self node server CSR", nodes, "", rule("create", certs, "certificatesigningrequests/selfnodeserver"),
+			[]rbac.Usage{csr("create", "system:nodes")}, rbac.Unobservable, "SubjectAccessReview", ""},
+		{"no CSR created", bootstrappers, "", rule("create", certs, "certificatesigningrequests/selfnodeserver"),
+			[]rbac.Usage{csr("get", "system:bootstrappers")}, rbac.Unused, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{clusterRole("r", tc.rule)}}
+			if tc.ns != "" {
+				s.RoleBindings = []rbacv1.RoleBinding{roleBinding(tc.ns, "b", "r", tc.subject)}
+			} else {
+				s.ClusterRoleBindings = []rbacv1.ClusterRoleBinding{crb("b", "r", tc.subject)}
+			}
+			res := Analyze(s, tc.usage, window(), Options{IncludeSystem: true})
+			f := findings(res, "b")[0]
+			if f.Verdict != tc.want || !strings.Contains(f.Reason, tc.reason) {
+				t.Errorf("verdict %s (%q), want %s (%q)", f.Verdict, f.Reason, tc.want, tc.reason)
+			}
+			if removed := len(res.Removals) > 0; removed != (tc.want == rbac.Unused) {
+				t.Errorf("removals %+v with verdict %s", res.Removals, f.Verdict)
+			}
+			if tc.narrowed != "" {
+				var got string
+				if f.Suggestion != nil {
+					for _, r := range f.Suggestion.Rules {
+						got += strings.Join(r.Verbs, ",") + " " + strings.Join(r.Resources, ",")
+					}
+				}
+				if got != tc.narrowed {
+					t.Errorf("narrowed to %q, want %q", got, tc.narrowed)
+				}
+			}
+		})
+	}
+}
+
+// OwnerReferencesPermissionEnforcement also checks delete on an object when
+// an update changes its ownerReferences, but delete is a request verb and
+// updates are everywhere: delete stays Unused, and narrowing it away says
+// what to keep it for.
+func TestDeleteIsNotCarriedByUpdate(t *testing.T) {
+	s := rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{clusterRole("r", rule("delete,get,update", "", "services"))},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("b", "r", saSubject("a", "x"))}}
+	usage := []rbac.Usage{use(sa("a", "x"), "get", "", "services", "a"), use(sa("a", "x"), "update", "", "services", "a")}
+	f := findings(Analyze(s, usage, window(), Options{}), "b")[0]
+	for _, p := range f.Permissions {
+		if p.Verb == "delete" && p.Verdict != rbac.Unused {
+			t.Errorf("delete reads %s (%q), want Unused", p.Verdict, p.Reason)
+		}
+	}
+	if f.Suggestion == nil || f.Suggestion.Action != rbac.NarrowRule {
+		t.Fatalf("suggestion %+v, want the rule narrowed", f.Suggestion)
+	}
+	if note := f.Suggestion.Note; !strings.Contains(note, "ownerReferences") || !strings.Contains(note, "delete on services") {
+		t.Errorf("note %q does not say that delete on services is checked when ownerReferences change", note)
+	}
+}
