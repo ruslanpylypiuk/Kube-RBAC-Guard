@@ -13,9 +13,9 @@ jobs:
       COVER_FLOOR: "77.0"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: test
       - run: go vet ./...
       - run: go test -race -coverprofile=cover.out ./...
       - name: coverage floor
@@ -35,13 +35,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: lint
+          cache-path: ~/.cache/golangci-lint
       - uses: azure/setup-helm@v4
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
+          # setup-go above caches ~/.cache/golangci-lint, saving on main only.
+          skip-cache: true
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: make lint-tidy lint-shell lint-actions lint-chart
@@ -49,9 +52,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: vulncheck
       - run: make vulncheck
   fuzz-targets:
     runs-on: ubuntu-latest
@@ -70,9 +73,9 @@ jobs:
         target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: fuzz-${{ matrix.target }}
       - run: ./hack/fuzz.sh "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
@@ -92,9 +95,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: e2e
       - uses: helm/kind-action@v1
         with:
           install_only: true
