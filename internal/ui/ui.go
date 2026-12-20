@@ -18,6 +18,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,9 +46,15 @@ type View struct {
 	Report report.Report `json:"report"`
 	// Unusable says why the stored events, which credited no request, give
 	// no report.
-	Unusable    string          `json:"unusable,omitempty"`
-	Workloads   []kube.Workload `json:"workloads"`
-	GeneratedAt time.Time       `json:"generatedAt"`
+	Unusable  string          `json:"unusable,omitempty"`
+	Workloads []kube.Workload `json:"workloads"`
+	// WorkloadsRead is false when the workloads were not listed: RBAC came
+	// from a file, or listing them failed. An identity without a workload
+	// then may still run pods.
+	WorkloadsRead bool `json:"workloadsRead"`
+	// Coverage is how much of the whole window the audit log covered.
+	Coverage    Coverage  `json:"coverage"`
+	GeneratedAt time.Time `json:"generatedAt"`
 	// IdlePresets are the thresholds ?idle= accepts, shortest first.
 	IdlePresets []Length `json:"idlePresets"`
 	// ExceptionDurations are the durations an exception may be set for,
@@ -66,6 +73,20 @@ type View struct {
 	OtherClusters []string `json:"otherClusters,omitempty"`
 }
 
+// Coverage splits the window's span, in seconds: the time the audit log
+// covered, the time the collector did not read, and the time in which
+// nothing was written.
+type Coverage struct {
+	Covered int64 `json:"covered"`
+	Unread  int64 `json:"unread"`
+	Quiet   int64 `json:"quiet"`
+}
+
+func coverage(w rbac.Window) Coverage {
+	covered, unread, quiet := w.Coverage()
+	return Coverage{Covered: int64(covered / time.Second), Unread: int64(unread / time.Second), Quiet: int64(quiet / time.Second)}
+}
+
 // RuleUse is what one rule, through one binding, allowed a subject.
 type RuleUse struct {
 	Subject   rbac.Subject    `json:"subject"`
@@ -74,15 +95,43 @@ type RuleUse struct {
 	Observed  []rbac.Observed `json:"observed"`
 }
 
-func ruleUses(res analyze.Result) []RuleUse {
+type useKey struct {
+	subject   rbac.Subject
+	binding   rbac.ObjectRef
+	ruleIndex int
+}
+
+// ruleUses lists what each rule allowed, for the rules keep accepts.
+func ruleUses(res analyze.Result, keep func(rbac.Grant) bool) []RuleUse {
 	var out []RuleUse
 	for _, f := range res.Findings {
-		if len(f.Observed) > 0 {
+		if len(f.Observed) > 0 && keep(f.Grant) {
 			out = append(out, RuleUse{Subject: f.Grant.Subject, Binding: f.Grant.Binding, RuleIndex: f.Grant.RuleIndex, Observed: f.Observed})
 		}
 	}
 	return out
 }
+
+// shown accepts the rules whose requests the page names: a wildcard's, a
+// dangerous rule's to narrow, and one used before an idle threshold, whose
+// "last used" line the page shows only when nothing was used since. The
+// page reads no other rule's requests, and they were most of the view.
+func shown(res analyze.Result, earlier []RuleUse) func(rbac.Grant) bool {
+	named := map[useKey]bool{}
+	for _, r := range res.Risks.Narrow {
+		named[useKey{r.Subject, r.Binding, r.RuleIndex}] = true
+	}
+	for _, u := range earlier {
+		named[useKey{u.Subject, u.Binding, u.RuleIndex}] = true
+	}
+	return func(g rbac.Grant) bool {
+		r := g.Rule
+		return named[useKey{g.Subject, g.Binding, g.RuleIndex}] || slices.Contains(r.Verbs, "*") || slices.Contains(r.Resources, "*") ||
+			slices.Contains(r.APIGroups, "*") || slices.Contains(r.NonResourceURLs, "*")
+	}
+}
+
+func all(rbac.Grant) bool { return true }
 
 // Length is a named length the API accepts.
 type Length struct {
@@ -115,6 +164,8 @@ type Inputs struct {
 	Exceptions []rbac.Exception
 	Snapshot   rbac.Snapshot
 	Workloads  []kube.Workload
+	// WorkloadsRead is set when the workloads were listed.
+	WorkloadsRead bool
 	// OtherClusters are set only while the cluster has no events.
 	OtherClusters []string
 	// At is when they were read: views are dated by it and exceptions lapse by it.
@@ -162,8 +213,11 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	if l.Workloads != nil {
 		if w, err := l.Workloads(ctx); err != nil {
 			l.Logf("view without workloads: %v", err)
-		} else if w != nil {
-			in.Workloads = w
+		} else {
+			in.WorkloadsRead = true
+			if w != nil {
+				in.Workloads = w
+			}
 		}
 	}
 	in.Usage, in.Window, in.Exceptions = usage, window, exceptions
@@ -189,7 +243,8 @@ func (l *Loader) tell(others []string) {
 // it was used within idle before the window's end. It only reads in, so
 // views for several presets can be derived from the same inputs at once.
 func (in Inputs) View(idle time.Duration) View {
-	v := View{Workloads: in.Workloads, GeneratedAt: in.At, IdlePresets: idleList, ExceptionDurations: durationList}
+	v := View{Workloads: in.Workloads, WorkloadsRead: in.WorkloadsRead, Coverage: coverage(in.Window), GeneratedAt: in.At,
+		IdlePresets: idleList, ExceptionDurations: durationList}
 	if in.Window.EventsCounted == 0 {
 		v.Report = report.Build(analyze.Result{Window: in.Window}, in.At)
 		v.Unusable = report.NothingCounted(in.Window)
@@ -200,10 +255,10 @@ func (in Inputs) View(idle time.Duration) View {
 	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle})
 	v.Report = report.Build(res, in.At)
 	v.DataLoss = report.DataLoss(window)
-	v.Used = ruleUses(res)
 	if len(older) > 0 {
-		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true}))
+		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true}), all)
 	}
+	v.Used = ruleUses(res, shown(res, v.Earlier))
 	return v
 }
 

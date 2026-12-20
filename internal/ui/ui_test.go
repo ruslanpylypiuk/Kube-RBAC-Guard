@@ -167,7 +167,8 @@ func TestViewGzip(t *testing.T) {
 	if err := json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 5 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
+	if len(raw) != 7 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
+		string(raw["workloadsRead"]) != "false" || string(raw["coverage"]) != `{"covered":3600,"unread":0,"quiet":0}` ||
 		string(raw["idlePresets"]) != `[{"name":"3d","seconds":259200},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
 		string(raw["exceptionDurations"]) != `[{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000},{"name":"never","seconds":0}]` {
 		t.Errorf("view fields %s", get(h, "/api/v1/view").Body)
