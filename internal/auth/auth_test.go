@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,6 +133,8 @@ func TestModesNameTheUser(t *testing.T) {
 	r.RemoteAddr = "127.0.0.1:1"
 	r.Header.Set("X-Forwarded-Email", " bob@example.com\x07 ")
 	check("proxy, trimmed and without control characters", p.Handler(who), r, "bob@example.com")
+	r.Header.Set("X-Forwarded-Email", strings.Repeat("é", maxUserLen+44))
+	check("proxy, cut to the stored length in whole characters", p.Handler(who), r, strings.Repeat("é", maxUserLen))
 
 	f := newOIDC(t, nil)
 	h := f.o.Handler(who)
