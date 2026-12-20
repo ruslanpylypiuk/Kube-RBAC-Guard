@@ -71,6 +71,7 @@ A grant is `Unobservable` when its verb or resource can be exercised without lea
 | resources `nodes/metrics`, `nodes/stats`, `nodes/log`, `nodes/spec`, `nodes/checkpoint`, `nodes/pods`, `nodes/configz`, `nodes/healthz` | The kubelet checks them with a SubjectAccessReview that has no body at Metadata level. `nodes/proxy` is partly observable (through the API server) and is treated as Unobservable when not seen |
 | `list` on a resource the same subject watched, when no such `list` was seen | Clients list before they watch, at startup and when a watch expires, so a window without a restart shows the watch alone. Seen on k3s: Traefik watched Secrets 886 times and never listed them. The `list` may be in another rule than the `watch`. Narrowing a wildcard keeps `list` for each watched resource, and a grant that holds such a `list` is not Redundant |
 | a `resourceNames` rule when the collector ran without an RBAC snapshot, or learned the rule's pattern at or after the window's first event | Object names were not recorded for the whole window |
+| every permission of a grant whose subject, namespace or rule holds a NUL or bytes that are not UTF-8 | Usage keys hold text only (`audit.Text` escapes each such byte as `%XX`), so its requests cannot be matched to it |
 
 ## Object names
 
