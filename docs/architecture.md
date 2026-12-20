@@ -107,8 +107,8 @@ type Store interface {
 | EKS (phase 3, built) | `source.Cloud`, a two-pass reader for logs that arrive late, over `source.CloudWatch` (`FilterLogEvents`) | head and late positions `{t, ids}`, the saved lateness and the silence detector, versioned |
 | AKS (later) | storage-account blobs of `kube-audit`, read by offset | blob names and byte offsets |
 | GKE (later) | Cloud Logging `entries.list` and a `LogEntry` to Event mapper | receive time and insert ID |
-| Multi-cluster (phase 5) | `store.Postgres`, same schema | unchanged |
-| Central service (phase 5) | `store.Remote`: `Flush` over HTTP to a server that wraps `store.Postgres` | unchanged |
+| Multi-cluster (phase 6, planned) | `store.Postgres`: the same columns, with a hashed usage key | unchanged |
+| Central service (later, cut from phase 6) | `store.Remote`: `Flush` over HTTP to a server that wraps `store.Postgres` | unchanged |
 | Another dangerous permission | an entry in `risk/catalogue.go`, and its row in the table of `docs/plan.md` | n/a |
 
 ## Topology: two shapes considered
