@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
+  # golangci-lint's govet runs every go vet analyzer, so test has no vet step.
   test:
     runs-on: ubuntu-latest
     env:
@@ -16,7 +17,6 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           cache: test
-      - run: go vet ./...
       - run: go test -race -coverprofile=cover.out ./...
       - name: coverage floor
         run: |
