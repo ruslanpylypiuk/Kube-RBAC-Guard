@@ -79,20 +79,6 @@ function applyCamera(mapEl, L) {
   bg.backgroundPosition = `${f1(x - pitch / 2)}px ${f1(y - pitch / 2)}px`;
 }
 
-/* The map's room under the header changes with the notices over it, which wrap anew when a pinned panel narrows them or
-   one is collapsed. The page draws the map again on a resize: a change of their height while nothing is pinned is one.
-   While a panel is pinned only the offset of what sits under them follows, so the panel keeps its focus and scroll. */
-let drawn = null;
-const notices = document.getElementById('notices');
-if (notices && typeof ResizeObserver === 'function') {
-  new ResizeObserver(() => {
-    const top = notices.offsetHeight;
-    if (!drawn) return;
-    document.body.style.setProperty('--notices-h', top + 'px');
-    if (top !== drawn.top && !document.body.classList.contains('pinned')) dispatchEvent(new Event('resize'));
-  }).observe(notices);
-}
-
 /* Draws the map anew. Keyboard focus on a map item stays on the item with its id, so a redraw does not drop it. */
 export function drawMap(mapEl, L) {
   const svg = mapEl.ownerSVGElement;
@@ -108,7 +94,6 @@ export function drawMap(mapEl, L) {
   mapEl.classList.remove('snap');
   svg.classList.remove('snap');
   for (const el of mapEl.querySelectorAll('.node')) L.pos.get(el.dataset.id).el = el;
-  drawn = L;
   const again = sel && mapEl.querySelector(sel);
   if (again) again.focus({ preventScroll: true });
 }

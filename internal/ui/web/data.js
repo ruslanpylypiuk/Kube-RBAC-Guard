@@ -22,7 +22,11 @@ export async function loadView(idle, etag = '') {
   if (res.status === 304) return { view: null, etag, ...meta };
   const json = (res.headers.get('Content-Type') || '').includes('json');
   if (res.status === 401 || (res.redirected && !json)) return reloadForSignIn();
-  if (!res.ok || !json) throw Object.assign(new Error(`The server answered ${res.status} ${res.statusText}`.trim() + '.'), { status: res.status });
+  if (!res.ok || !json) {
+    let reason = '';
+    if (json) try { reason = (await res.json()).error || ''; } catch { /* not JSON after all */ }
+    throw Object.assign(new Error(reason || `The server answered ${res.status} ${res.statusText}`.trim() + '.'), { status: res.status });
+  }
   const text = await res.text();
   return { view: JSON.parse(text), sig: text.replace(/"generatedAt":"[^"]*"/g, ''), etag: res.headers.get('ETag') || '', ...meta };
 }

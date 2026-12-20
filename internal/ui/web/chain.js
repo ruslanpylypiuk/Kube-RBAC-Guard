@@ -191,14 +191,14 @@ const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
 /* A hovered chain stays while the pointer travels from its node to the chain's pills: the page hovers by the pointer
    entering and leaving nodes, so the map's background between them, and the chain itself, count as its node. Another
    node on the way is hovered as before. hovered maps the chain to its node's element and the box it reaches over, in the
-   SVG's pixels, while the chain is not pinned. */
+   SVG's pixels, and the page's hold, called with true as the pointer comes into that box and false as it leaves, while
+   the chain is not pinned. */
 const hovered = new WeakMap(), listening = new WeakSet();
 function keepHover(chainEl) {
   if (listening.has(chainEl)) return;
   listening.add(chainEl);
   const svg = chainEl.ownerSVGElement;
   let kept = false;
-  const pass = (el, type) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
   svg.addEventListener('pointermove', e => {
     const h = hovered.get(chainEl);
     if (!h || !h.el.isConnected || !chainEl.firstChild || e.buttons) { kept = false; return; }
@@ -206,12 +206,12 @@ function keepHover(chainEl) {
     const onNode = h.el.contains(e.target), other = !onNode && !!e.target.closest('.node');
     const inside = x >= h.box.x1 && x <= h.box.x2 && y >= h.box.y1 && y <= h.box.y2;
     if (onNode || other) kept = false;
-    else if (inside && !kept) { kept = true; pass(h.el, 'pointerover'); }
-    else if (!inside && kept) { kept = false; pass(h.el, 'pointerout'); }
+    else if (inside && !kept) { kept = true; h.hold(true); }
+    else if (!inside && kept) { kept = false; h.hold(false); }
   });
   svg.addEventListener('pointerleave', () => {
     const h = hovered.get(chainEl);
-    if (kept && h && h.el.isConnected) pass(h.el, 'pointerout');
+    if (kept && h && h.el.isConnected) h.hold(false);
     kept = false;
   });
 }
@@ -223,7 +223,7 @@ function keepHover(chainEl) {
    gives, for those of dangerous ones. offerExcept makes a pinned chain's never-used verbs lead to the panel, where they
    can be excepted. Returns the side it took. */
 export function drawChain({ mapEl, chainEl }, node, L, pinned,
-  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), catalogue = {}, offerExcept = false } = {}) {
+  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), catalogue = {}, offerExcept = false, hold = () => {} } = {}) {
   chainEl.classList.toggle('quiet', quiet);
   chainEl.classList.toggle('pinned', pinned);
   const p = L.pos.get(node.id);
@@ -317,7 +317,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
 
   keepHover(chainEl);
   hovered.set(chainEl, pinned ? null : {
-    el: p.el, box: { x1: Math.min(x0, sp.x - sp.r), x2: Math.max(x0 + c.w, sp.x + sp.r), y1: Math.min(y0, saY - 28, sp.y - sp.r), y2: Math.max(y0 + c.h, saY + 14, sp.y + sp.r) },
+    el: p.el, hold, box: { x1: Math.min(x0, sp.x - sp.r), x2: Math.max(x0 + c.w, sp.x + sp.r), y1: Math.min(y0, saY - 28, sp.y - sp.r), y2: Math.max(y0 + c.h, saY + 14, sp.y + sp.r) },
   });
   if (!c.roles.length) {
     const tx = x0 + (rtl ? 0 : c.sa.colW + LINK);

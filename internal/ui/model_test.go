@@ -259,7 +259,7 @@ items:
 	app := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app"}
 	usage := []rbac.Usage{use(app, "get", "pods", "demo"), use(app, "create", "events", "demo")}
 	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 3, EventsCounted: 3}
-	return View{Report: report.Build(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0,
+	return View{Report: report.Build(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0, Coverage: coverage(w),
 		Workloads: []kube.Workload{
 			{Namespace: "demo", Kind: "Deployment", Name: "app", ServiceAccount: "app", Pods: []string{"app-1"}},
 			{Namespace: "ci", Kind: "Deployment", Name: "runner", ServiceAccount: "runner", Pods: []string{"runner-1"}},

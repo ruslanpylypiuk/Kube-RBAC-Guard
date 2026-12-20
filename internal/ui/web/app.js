@@ -272,8 +272,16 @@ $('#lossMore').addEventListener('click', () => {
   drawLoss();
   redraw();
 });
-// a pin narrows the strips, and narrower they may wrap to more lines: what sits under them moves down with them
-new ResizeObserver(() => document.body.style.setProperty('--notices-h', $('#notices').offsetHeight + 'px')).observe($('#notices'));
+/* The notices wrap anew when a pin narrows them or one is collapsed, and what sits under them moves with them. Unpinned,
+   the map gets more or less room and is drawn again; pinned, only the offset follows, so the panel keeps focus and scroll. */
+let noticesH = -1;
+new ResizeObserver(() => {
+  const h = $('#notices').offsetHeight;
+  if (h === noticesH) return;
+  noticesH = h;
+  document.body.style.setProperty('--notices-h', h + 'px');
+  if (M && !document.body.classList.contains('pinned')) redraw();
+}).observe($('#notices'));
 
 /* focused is the node whose chain is shown, if any. */
 function drawLegend(focused) {
@@ -290,6 +298,7 @@ function drawLegend(focused) {
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg><span>share of granted permissions ${M.unusedLabel}<span class="aside">, roles Kubernetes manages aside</span></span></span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>${M.workloadsRead ? 'identity without a running pod' : 'identity (workloads were not read)'}</span>`
       + (L && L.visible.some(n => n.atRisk) ? `<span>${markHtml('danger')}dangerous access</span>` : '')
+      + (L && L.visible.some(n => !n.stats.total) ? `<span><svg viewBox="-9 -9 18 18" aria-hidden="true"><circle r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 3.2" opacity=".6"/></svg>no RBAC grants</span>` : '')
       + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${esc(logText())}${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
 }
 
@@ -337,7 +346,7 @@ function drawFocusChain(quiet) {
   chainAt = null;
   if (!p) { chainEl.innerHTML = ''; return; }
   chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
-    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly });
+    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly, hold: holdHover });
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
 }
@@ -404,6 +413,12 @@ mapEl.addEventListener('pointerout', e => {
   clearTimeout(hoverIn);
   hoverOut = setTimeout(() => { st.hover = null; applyFocus(); }, 120);
 });
+/* The pointer on its way from a hovered node to its chain keeps the chain; leaving the chain's reach lets it go. */
+function holdHover(inside) {
+  if (st.pin || dragging()) return;
+  clearTimeout(hoverOut); clearTimeout(hoverIn);
+  if (!inside) hoverOut = setTimeout(() => { st.hover = null; applyFocus(); }, 120);
+}
 // on the document, not the map: Chrome makes an SVG element with a focus listener a tab stop of its own
 document.addEventListener('focusin', e => {
   if (!mapEl.contains(e.target)) return;
@@ -566,7 +581,10 @@ chainEl.addEventListener('pointerover', e => {
   if (!role) return;
   const ids = [...(M.shares.get(role.dataset.role) || [])].filter(id => id !== (st.pin || st.hover));
   for (const id of ids) { const p = L.pos.get(id); if (p && p.el) p.el.classList.add('shared'); }
-  role.nextElementSibling.textContent = ids.length ? `also granted to ${ids.length} other${ids.length === 1 ? '' : 's'}` : 'granted only here';
+  // workloads that run as one ServiceAccount hold it once
+  const self = M.byId.get(st.pin || st.hover), others = new Set(ids.map(id => M.byId.get(id).skey));
+  if (self) others.delete(self.skey);
+  role.nextElementSibling.textContent = others.size ? `also granted to ${others.size} other${others.size === 1 ? '' : 's'}` : 'granted only here';
 });
 chainEl.addEventListener('pointerout', e => {
   const role = e.target.closest('.pill.role');
@@ -728,15 +746,16 @@ dlg.addEventListener('submit', async e => {
   const duration = form.elements.duration.value, reason = form.elements.reason.value.trim();
   // a verb of the chain may stand for several permissions: one exception each
   const bodies = (all ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies).map(body => ({ ...body, duration, reason }));
-  const label = primary.textContent, created = [];
+  const label = primary.textContent;
+  let created;
   busy(form, true);
   form.setAttribute('aria-busy', 'true');
   primary.textContent = 'Saving…';
   try {
-    created.push(...await saveExceptions(bodies));
+    created = await saveExceptions(bodies);
   } catch (err) {
-    const msg = err.message || String(err), saved = err.created || [];
-    error.textContent = saved.length ? `${msg} ${saved.length} of ${bodies.length} were saved; saving again replaces them.` : msg;
+    // the server's own reason says how many of a list it saved, if any
+    error.textContent = err.message || String(err);
     error.hidden = false;
     busy(form, false);
     form.removeAttribute('aria-busy');
@@ -801,27 +820,10 @@ toasts.addEventListener('click', async e => {
 });
 toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); hideToast(); } });
 
-/* Several exceptions in one request, all checked before any is kept. A server from before lists were taken cannot decode
-   one: then one request each, and an error says how many were saved. */
-async function saveExceptions(bodies) {
-  if (bodies.length > 1) {
-    try { return await changeException('POST', { body: bodies }); } catch (err) { if (!(err.status === 400 && /cannot unmarshal array/.test(err.message))) throw err; }
-  }
-  const created = [];
-  for (const body of bodies) {
-    try { created.push(await changeException('POST', { body })); } catch (err) { throw Object.assign(err, { created }); }
-  }
-  return created;
-}
-async function removeAll(ids) {
-  // already removed elsewhere is as good as undone
-  const gone = err => { if (err.status !== 404) throw err; };
-  if (ids.length > 1) {
-    // a server from before lists were taken has no such route
-    try { return await changeException('DELETE', { ids }); } catch (err) { if (err.status !== 405) return gone(err); }
-  }
-  for (const id of ids) await changeException('DELETE', { id }).catch(gone);
-}
+/* Several exceptions in one request: the server checks all of them before it keeps any. */
+const saveExceptions = bodies => changeException('POST', { body: bodies.length === 1 ? bodies[0] : bodies }).then(r => [].concat(r));
+// already removed elsewhere is as good as undone
+const removeAll = ids => changeException('DELETE', ids.length === 1 ? { id: ids[0] } : { ids }).catch(err => { if (err.status !== 404) throw err; });
 /* Removes exception e; the toast's Undo puts it back as it was: its scope, reason and end date. */
 async function removeOne(e, origin) {
   await changeException('DELETE', { id: e.id });
