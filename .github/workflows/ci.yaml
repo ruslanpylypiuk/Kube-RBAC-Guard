@@ -3,6 +3,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Reruns everything on an idle main, so vulncheck and zizmor report
+  # advisories published since the last push. Only pushes to main save
+  # caches or publish the coverage badge.
+  schedule:
+    - cron: "23 5 * * 1" # Mondays 05:23 UTC
 permissions: {}
 jobs:
   # golangci-lint's govet runs every go vet analyzer, so test has no vet step.
