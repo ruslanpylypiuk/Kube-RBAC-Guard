@@ -226,8 +226,8 @@ func (pl *planner) used(id rbac.Subject) int {
 }
 
 // blind keeps, in the scope of each grant the identity leaves, what the
-// log cannot show of it, what exceptions keep, and the lists its watches
-// imply.
+// log cannot show of it, what exceptions keep, and the requests its seen
+// requests imply.
 func (pl *planner) blind() {
 	for _, gi := range pl.left {
 		st := pl.ps.states[gi]
@@ -244,8 +244,8 @@ func (pl *planner) blind() {
 					pl.add(ns, part, names, rbac.Unobservable, sp.why)
 				}
 			}
-			for _, c := range st.relisted(t) {
-				pl.add(ns, c, names, rbac.Unobservable, relistText([]concrete{c}))
+			for c, k := range st.implies(t) {
+				pl.add(ns, c, names, rbac.Unobservable, impliedText(k, []concrete{c}))
 			}
 		}
 	}
