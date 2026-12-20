@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources and generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
+Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)) and a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
 
 The worst failure is a false `Unused`: it tells someone to delete a permission that is in use. Every design choice below prefers `Unobservable` over a guess.
 
@@ -198,7 +198,7 @@ Built as planned, with these differences:
 - The webhook reads at most 4 batches at once (others wait 5s, then get `429`, which the API server retries), caps a body at 2 MiB, and decodes one event at a time, so memory is bounded by cap times concurrency, not by events per batch. Refusals are recorded in the window and listed under Confidence. Measured peaks are in [deploy.md](deploy.md#memory).
 - File mode keeps the store on one ReadWriteOnce volume, so it supports a single API server. Several API servers use webhook mode.
 
-Out of scope for phase 2: high availability for webhook mode (needs `store.Postgres`, phase 5), and authentication of webhook callers beyond TLS and a NetworkPolicy example.
+Out of scope for phase 2: high availability for webhook mode (needs `store.Postgres`, [phase 6](#phase-6-postgres-store-and-multi-cluster-view)), and authentication of webhook callers beyond TLS and a NetworkPolicy example.
 
 ## Phase 2b: web UI
 
@@ -614,7 +614,7 @@ Still open: IAM resource form (the run used an admin profile), in-cluster run wi
 - AKS and GKE (deferred, see later phases), and push paths (subscription filter, Pub/Sub, Event Hubs).
 - Analysis of access granted on the cloud side (EKS access policies).
 - Turning on audit logging or creating the IAM role. The deploy docs give the commands.
-- Several clusters in one collector or one database, until phase 5.
+- Several clusters in one collector or one database, until [phase 6](#phase-6-postgres-store-and-multi-cluster-view).
 
 ### Review record (3)
 
@@ -880,7 +880,464 @@ It was committed failing against a stub. Mutants that keep a wildcard whole, sco
 
 ### Out of scope for phase 5
 
-The Postgres store and the multi-cluster view. Checking that a namespace still exists before creating a Role in it. A button in the web UI was out of scope too; it came after the phase (done: "Generate roles", see Later phases).
+The Postgres store and the multi-cluster view, which are [phase 6](#phase-6-postgres-store-and-multi-cluster-view). Checking that a namespace still exists before creating a Role in it. A button in the web UI was out of scope too; it came after the phase (done: "Generate roles", see Later phases).
+
+## Phase 6: Postgres store and multi-cluster view
+
+Goal: several collectors write one database, and one page shows every cluster in it. A second store, Postgres, sits behind the interface the SQLite store already implements. The audit pipeline, the analysis and the report do not change. One cluster on SQLite stays the default and gets no new step.
+
+Status: planned, not built. This is its own phase and not the rest of phase 5, because phase 5 is a finished design about generated roles and shares nothing with a store but its number.
+
+### What Postgres is for
+
+| Need | SQLite today | With Postgres | Kept |
+|---|---|---|---|
+| Webhook mode that survives a pod or node loss | One replica on one ReadWriteOnce volume. While the pod moves, the API server retries for about two minutes and then drops batches, which leaves a gap | Two or more replicas behind the Service, each committing to the same database | Yes. Phase 2 left it for this store |
+| One page for a fleet | One database file per cluster, on a volume in that cluster | Every cluster's collector writes one database, and one `serve` reads it | Yes |
+| A collector with no volume | The PVC pins the pod to a zone and needs a storage class | The pod is stateless | Yes, it comes free |
+| The UI outside the collector's pod | A second container that shares the volume, the group and the `-shm` file | Its own Deployment | Yes, the central page needs it |
+| File mode on several control-plane nodes | Not possible | Possible, but cut | No |
+| A collector that cannot reach or may not hold a database login (`store.Remote`) | n/a | n/a | No, later |
+
+Cut, and why:
+
+- **File mode on several control-plane nodes.** Webhook mode already takes every API server's events in one place, and this phase makes it highly available. A DaemonSet of file collectors would need a source ID per node, since all of them tail the same path, and a rule for a collector that falls behind: the cluster's window would move on with the others, and a client pinned to the lagging server would read as idle with no gap recorded. That is a false `Unused`. It stays one API server per file collector.
+- **`store.Remote`.** Postgres over TLS is the store reachable over the network. An HTTP agent adds an API, a token scheme and a server role for one case, a cluster that must not hold a database login. Nothing here blocks it: it would implement the same interface.
+- **Several kube contexts in `serve`.** See [where a central view gets RBAC](#where-a-central-view-gets-rbac).
+
+If you run one cluster, or several and one page per cluster is enough, you need none of this. SQLite stays the store to recommend for one cluster.
+
+### Measured before deciding
+
+Run on 20 Dec 2026 on the laptop, Go 1.27.5, trunk at `7a8bc5f`. Docker was not running and was not started, so the Postgres was a local 18.7 binary in a scratch directory, on loopback, with `fsync` on. It was stopped and deleted afterwards. The driver was `lib/pq` v1.12.3. The prototype is throwaway and is not in the tree. Each row is one run.
+
+What the SQLite schema and statements do on Postgres:
+
+| Probe | Result |
+|---|---|
+| The schema as written | Fails on `position BLOB`. With `BYTEA` it loads. No column name is a reserved word (`pg_get_keywords()`) |
+| A usage key with a 3,008-byte non-resource URL | `index row size 3040 exceeds btree version 4 maximum 2704 for index "usage_pkey"`. SQLite stores it. A failed flush stops the collector for good, and the restart reads the same event again |
+| A NUL byte in a name | `null character not permitted`. SQLite stores it |
+| `ORDER BY` on the key | An ICU `en-US` collation gives `_x a A b B System system:node`. Byte order, which SQLite uses, gives `A B System _x a b system:node` |
+
+Four collectors of one cluster, 150 flushes each of 50 keys, flushing as fast as they can. "Shared" draws every collector's keys from the same 100. "Own" gives each collector its own 100.
+
+| Variant | Counts | Window |
+|---|---|---|
+| The SQLite code as it is, read committed, no lock | Shared: 1,934 of 90,062 requests lost, in 18 of 100 keys | Own: 17,788 of 90,062 events and 118 of 600 gaps lost |
+| Counts merged in SQL (`count = usage.count + excluded.count`), no lock | Exact | Own: 14,366 events and 96 gaps lost |
+| Advisory lock taken inside the statement that reads the window | Exact | 67,105 of 90,062 events and 447 of 600 gaps lost. The statement's snapshot is older than its lock |
+| Advisory lock as a statement of its own | Exact | Exact |
+| Serializable, retried | Exact | Exact, after 1,528 retries for 600 flushes, p99 387 ms |
+| Row lock on the cluster's `windows` row | Exact | Exact. Eight collectors racing the first flush of an empty database, 5 runs: exact |
+| Trunk SQLite, four handles on one file | Exact | Exact |
+
+One flush into 20,000 stored rows, one collector, median of 30 flushes at 400 keys and of 10 at 5,000. The delay is a local proxy. The round trip in each row is the measured time of `SELECT 1` through it.
+
+| Store | Round trip | 400 keys | 5,000 keys |
+|---|---|---|---|
+| Trunk SQLite | none | 11.6 ms | 124.7 ms |
+| Postgres, two statements a key | 0.03 ms | 57.2 ms | 698 ms |
+| | 1.3 ms | 2.1 s (3 flushes) | not run |
+| | 11.3 ms | 18.2 s (2 flushes) | not run |
+| Postgres, seven statements a flush | 0.03 ms | 5.2 ms | 53.7 ms |
+| | 1.3 ms | 23.2 ms | 72.1 ms |
+| | 11.3 ms | 156 ms | 231 ms |
+| | 52 ms | 686 ms | not run |
+
+Round trips bound every Postgres row. Four collectors of one cluster queue on the lock: 76 ms a flush at 1.3 ms, 508 ms at 11.3 ms. `lib/pq` sends parse and bind apart, so a statement with parameters costs two round trips. With `binary_parameters=yes` the 156 ms flush took 99 ms.
+
+Binary size, `linux/amd64`, `CGO_ENABLED=0`, `-trimpath -ldflags="-s -w"`:
+
+| Variant | Binary | Added |
+|---|---|---|
+| Trunk | 36.57 MiB | |
+| `github.com/lib/pq` v1.12.3 | 36.93 MiB | 0.36 MiB (1.0%), no module besides itself |
+| `github.com/jackc/pgx/v5` v5.13.0 through `database/sql` | 39.90 MiB | 3.32 MiB (9.1%), three modules besides itself |
+| `pgx` native, pool and batches | 39.93 MiB | 3.36 MiB (9.2%) |
+
+### Data shapes added
+
+```
+--db            a path: SQLite, as today, default kuberbacguard.db
+                postgres://user@host:5432/name?...  or postgresql://: Postgres
+                a URL that holds a password is refused at start
+password        --db-password-file <file>, read again at every new connection, or PGPASSWORD
+TLS             no sslmode in the URL means verify-full. A weaker mode must be written out
+
+store.Writer    Flush, Cursor, Cursors, MoveCursor, Window, PutSnapshot, Close        collect
+store.Reader    Usage, Clusters, Exceptions, Snapshot, Close                          report, generate, serve
+store.ExceptionWriter   Put, Delete, Close                                            serve
+store.Open(target) Writer            creates and migrates the schema
+store.OpenReadOnly(target) Reader    never creates or migrates; the connection refuses writes
+store.OpenExceptionWriter(target)    never creates or migrates
+MergeUsage(stored, delta Usage) Usage     pure, beside MergeWindow: the only merge code
+
+StoredSnapshot  {cluster, takenAt, checkedAt, rbac Snapshot, workloads []Workload, workloadsRead}
+                takenAt     when this body was first stored
+                checkedAt   when a collector last read the API and found this body still true
+                both are the database's clock, and readers ask the database for the age
+ClusterInfo     {name, start, end, sources[], rbacCheckedAt, rbacAge}     one cheap query, no analysis
+
+table snapshots cluster PK, taken_at, checked_at, sha256, rbac (gzipped JSON), workloads (gzipped JSON), workloads_read
+table meta      min_version     a binary that knows less refuses to open the store. Postgres only
+usage, Postgres key_hash BYTEA = SHA-256 of the length-prefixed key fields, computed in Go
+                PRIMARY KEY (cluster, key_hash); every key column kept, with COLLATE "C"
+cursors         position BYTEA where SQLite has BLOB
+
+collect         --publish-snapshot      also list workloads, and store both at every --snapshot-refresh
+report, generate  --rbac live|stored    stored: refuse a snapshot older than --max-rbac-age
+serve           --all-clusters          every cluster in the store, RBAC from stored snapshots
+                --max-rbac-age 15m      three collector refreshes
+                --clusters-in-memory 3  whole inputs and views held for this many clusters
+copy            --from <db> --to <db> --cluster <name>
+
+GET /api/v1/clusters        {clusters: [ClusterInfo + stale + summary?], all: bool}
+                            summary {identities, removable, critical, high, excepted} of the default view,
+                            absent until it was computed
+?cluster=<name>             on /api/v1/view, /api/v1/plan and /api/v1/exceptions. With --all-clusters it is
+                            required. Without, it may be left out and must name the served cluster
+View            += rbac {source: live|stored, at, stale?: reason}
+analyze.Options += RBACStale string     the reason, set by the caller, so Analyze still needs no clock
+```
+
+### Store boundary
+
+`collect`, `report`, `generate` and `serve` name `*store.SQLite` today, and `internal/ui` reads a missing table from an error string. They move to three interfaces, one per capability, which is the split the SQLite store already has: the collector's handle, the read-only handle and the exception writer. On Postgres each capability is also a database role, so the UI's login cannot change a count. SQLite could only promise that with a Go type.
+
+The merge is the part that must not differ. `MergeUsage` is cut out of the SQLite `flush` and joins `MergeWindow`. Both are pure. One `flush` in shared code runs the same steps for both stores:
+
+1. Begin, and lock the cluster.
+2. Read the stored rows of the delta's keys.
+3. `MergeUsage` each, and write them.
+4. Read the window, `MergeWindow`, and write it.
+5. Write the cursor, and commit.
+
+A store supplies statements, never merge logic. SQLite keeps one read and one write per key, which costs 11.6 ms in process. Postgres reads all keys in one statement and writes all rows in one, by `key_hash`. One conformance suite (`internal/store/storetest`) runs every behaviour test against both, and a differential test applies random flush sequences to both and compares `Usage`, the window and the cursors.
+
+Limits the probes found, and the rule for each:
+
+| Limit | Rule |
+|---|---|
+| The key is too long for a Postgres index | `key_hash` is the primary key on Postgres. Rejected: a cap on the URL in the normalizer, which would change keys for SQLite users too |
+| Postgres text refuses NUL | An event with a NUL in its user, a group or its object fields counts as malformed, in `internal/audit`, so both stores hold the same keys. No RBAC subject or object carries one |
+| Order depends on the database's collation | Key columns are `COLLATE "C"`, so `Usage` returns rows in the order SQLite does |
+
+### Concurrent flushes
+
+Chosen: every Flush first takes a row lock on its cluster's `windows` row, `SELECT ... FROM windows WHERE cluster = $1 FOR UPDATE`. A cluster's first flush finds no row, inserts an empty one with `ON CONFLICT DO NOTHING`, and selects again. Flushes of one cluster then run one at a time, and flushes of different clusters never wait for each other. The lock and the window read are one round trip. Postgres rereads a row it waited for, which an advisory lock in the same statement does not do.
+
+Rejected:
+
+| Option | Why not |
+|---|---|
+| No lock | Loses counts and window updates, measured above |
+| Merge in SQL, no lock | Counts are exact, the window is not. It is also a second implementation of the group union and intersection |
+| Advisory lock | Exact as its own statement, with one more round trip. Fused with a read it loses updates silently, which is a trap for the next edit |
+| Serializable with retries | Exact, but 2.5 retries a flush under contention |
+| A row per source, merged when read | The share-nothing answer. Webhook replicas share one source, so they would still share rows unless every pod were a source, and pod names change at each restart. Rows and `sources[]` would grow without bound. One count per key and cluster is the invariant, so the writers are serialized |
+
+Every merge is a sum, a minimum, a maximum, a union or an intersection, so any serial order gives the same rows. The lock orders nothing. It only stops two flushes from reading the same row before either writes.
+
+The cursor is written in the same transaction as before. A commit whose answer is lost stops the collector, as any flush error does. The restart reads the cursor from the store and so learns whether the commit landed. A webhook batch in that state was not acknowledged and is sent again. If the commit had landed it counts twice, which is today's rule for a crash after a commit.
+
+Errors: serialization failure, deadlock and lock timeout (`40001`, `40P01`, `55P03`) report `Temporary`, so the collector's rule of three busy tries applies. `lock_timeout` is 10s, the same wait as SQLite's `busy_timeout`. A lost connection is permanent for the process.
+
+### What several writers of one cluster share
+
+Webhook replicas are the writers of one cluster in this phase. Each has its own memory, and three things in it assumed one writer.
+
+| State | Today | With two writers | Rule |
+|---|---|---|---|
+| Window start, end, counters, sources, gaps, seen | min, max, sum, union | Right in any order. A gap one replica records stands for the cluster, which errs toward doubt | Unchanged |
+| `namedResources` | The newest flush's list wins | Replica A learns a `resourceNames` pattern up to one refresh (5m) before B. B still keys requests without names. If A's `since` stands, a named grant used only through B in that stretch reads `Unused` | A pattern's `since` is the latest of the `since` every flush reported for it and the `end` of every flush that came without it. A pattern new to the window starts no earlier than the stored `end`. A pattern is never dropped. One collector gets today's result |
+| The quiet-gap clock (`lastEvent`) | Process memory, started from the stored `end` | An API server keeps one connection, so a replica can get nothing for 10 minutes while the other is busy, and would record a silence that did not happen | Before it records a quiet gap, the collector reads the cluster's window again and measures the silence from the later `end` |
+| Stage pairs and the redelivery set | Process memory, saved as the cursor's `pending` | A request whose two stages reach different replicas, or a batch sent again to the other replica, counts twice | Accepted and documented. It raises a count and cannot make an `Unused` |
+
+Both rules live in `MergeWindow` and the collector, so they also hold for two collectors on one SQLite file. A property test merges random deltas in every order and expects one window.
+
+A pull source keeps one collector. Two collectors on one EKS log count every record twice and skip none, so the chart keeps one replica and `Recreate` for `eks` and `file`.
+
+`Collector.Run` reads the whole usage table at start to learn the window, and drops the rows. It reads the window alone through the new `Window`, and `Usage` leaves the collector's interface.
+
+### Selecting the backend
+
+| Option | Verdict |
+|---|---|
+| `--db` takes a path or a `postgres://` URL | Chosen. One flag, the default is unchanged, and nothing new to forget for SQLite |
+| `--store postgres` with a flag per part | Rejected. Six flags, and a password flag someone will ask for |
+| `DATABASE_URL` only | Rejected. It invites the password into the URL |
+
+The password never rides on a command line. A URL with one is refused, with a message that names `--db-password-file` and `PGPASSWORD`. The file is read at every new connection, so a rotated Secret needs no restart. Other `PG*` variables, such as `PGSSLROOTCERT`, work as the driver reads them. The tool sets `sslmode=verify-full` when the URL names none. `lib/pq` defaults to `require`, which encrypts without checking the certificate, and its changelog says the default may weaken to `prefer`.
+
+Driver: `lib/pq`. It costs a tenth of `pgx` in the binary and brings no module of its own. Both stores then go through `database/sql`, which is what lets them share `flush`. `pgx` would save one round trip a statement and add pipelining. A flush is seven statements every 10 seconds, so that is not worth 3 MiB. The choice is cheap to reverse: the driver is named in one file, with its error type and its array helper.
+
+Each collector holds one connection, and `serve` at most four. A fleet near `max_connections` puts PgBouncer in transaction mode in front, which works because the lock lives in a transaction and the store keeps no session state.
+
+Migrations:
+
+- One schema text for both stores, rendered per dialect: `BYTEA`, the collation and the usage key differ. The list of added columns is shared. The suite compares the columns both stores end up with.
+- Postgres migrates in one transaction under an advisory lock taken as its own statement, because many collectors start at once.
+- Migrations only add tables and columns with defaults, and every writer names its columns. A collector one version behind keeps working on a newer schema, which a fleet upgraded cluster by cluster needs.
+- `meta.min_version` fences the rest. No migration raises it in this phase. The check ships now, because a fence added later cannot stop binaries released before it.
+- The collector migrates, as today. `serve` and `report` never do, and read a store an older collector wrote with the missing columns at their defaults.
+
+### Where a central view gets RBAC
+
+The analysis needs each cluster's roles and bindings, and the map needs its workloads.
+
+| Option | For | Against |
+|---|---|---|
+| A. `serve` holds a kube context per cluster | RBAC stays fresh | The central pod needs a login to every API server and a route into every cluster, private endpoints included. A tool for least privilege would hold the widest read login in the fleet |
+| B. Each cluster's collector stores its RBAC and workloads | The collector reads RBAC every 5 minutes already, with a list-only role. Data only leaves the cluster, on the connection the counts use. The central pod needs no Kubernetes permission at all | RBAC is now stored, so its age must be handled |
+| C. One `serve` per cluster and a page of links | No store change, no Postgres | The browser must reach and sign in to every cluster's UI, and there are no fleet numbers |
+| D. Agents push over HTTP | | Deferred with `store.Remote` |
+
+Chosen: **B**. C stays valid and needs no code: if every cluster already serves its own page, bookmarks are enough.
+
+`collect --publish-snapshot` lists workloads as `serve` does today and stores them with the RBAC snapshot at every refresh. It rewrites the body only when its hash changes and otherwise moves `checkedAt`. Replicas of one cluster read the same API, so the later `checkedAt` wins. The chart grants `list` on pods, ReplicaSets and Jobs when it is on.
+
+The false-`Unused` rule for stored RBAC. A grant can change after the snapshot was taken. Then a narrowed rule drops a permission added since, a binding that gained a subject reads as removable, and a grant reads `Redundant` beside a grant that is gone. Fresh usage does not help, because it shows what was used and not what is granted now. The rule:
+
+- Every view rests on RBAC with an age. For stored RBAC the database computes `now() - checked_at`, so clock skew between a cluster and the central host does not count.
+- Past `--max-rbac-age` (15m, three refreshes) the caller sets `Options.RBACStale` to a reason such as "RBAC was last read 2h 10m ago: the collector of this cluster has stopped reporting". `analyze` treats it as it treats a log unread for more than half the window: `Unused` and `Redundant` read `Unobservable` with that reason, and there is no narrowed rule, no removal, no "Remove first" or "Narrow first" row and no plan. A test asserts that a stale view proposes nothing.
+- The page still draws the map, dated, with the reason in the amber strip. `report --rbac stored` and `generate --rbac stored` refuse a stale snapshot and exit.
+- The same rule covers live reads. `serve` already keeps its last good view while API reads fail, with a warning and no bound. After 15 minutes of failed reads that view stops reading `Unused` too.
+
+`report` and `generate` read RBAC fresh by default, as today. The state-ownership row becomes: the cluster owns RBAC, a collector may store a copy with the time the database saw it, and a reader of the copy checks its age before it trusts it.
+
+The observability table gains a row:
+
+| Match | Why |
+|---|---|
+| every permission, when the RBAC the view rests on was read more than `--max-rbac-age` ago | The grant may have changed since, so nothing is proposed |
+
+### What the operator sees
+
+- **One cluster.** The page is the same as today, with no switcher.
+- **`serve --all-clusters`, a switcher.** The cluster's name in the header opens the list of clusters, each with a dot for a stale one. The choice is in the hash (`cluster=prod-eu`) beside the idle threshold and the camera.
+- **`serve --all-clusters`, a fleet overview.** The landing screen, in the map's own language and not a table. The operator rejected tables in phase 2b. One ring per cluster, its arc the share of never-used permissions that can go, a small triangle when a Critical or High one is among them, dimmed when stale. Hover shows the card: observed since, last event, sources, RBAC age, removal candidates, dangerous, excepted. A click opens that cluster's map.
+
+Freshness comes from `ClusterInfo` at once. The counts need an analysis per cluster, so they are computed in the background, one cluster at a time, and kept as a summary of a few hundred bytes. Whole inputs and views are held for `--clusters-in-memory` clusters, the least recently opened dropped first, so memory follows that number and not the fleet.
+
+Both are built, the switcher first because it makes the central page usable, then the overview, which starts with a prototype round on real data.
+
+### Exceptions
+
+An exception already names its cluster, and stays per cluster. On the central page it belongs to the cluster in view, and the dialog's target line names that cluster. A write for one cluster makes only that cluster's cached views stale. `--read-only` covers every cluster. Every signed-in user may except in every cluster. That is today's rule, in which the allow lists decide who gets in.
+
+On Postgres the UI's role gets `SELECT` on every table and `INSERT` and `DELETE` on `exceptions` alone. `copy` keeps exception ids, which were made random for that.
+
+`serve` runs as one replica. Two would each cache views, and one would show the other's exception write up to a refresh late.
+
+### Chart and deployment
+
+```yaml
+database:
+  url: ""                                # postgres://krg@db.example:5432/krg. Empty: SQLite on the PVC, as today
+  passwordSecret: {name: "", key: password}   # mounted as a file. The chart never holds the password
+  caSecret: {name: "", key: ca.crt}           # mounted, PGSSLROOTCERT
+publishSnapshot: false                   # store RBAC and workloads for a central page
+webhook: {replicas: 1}                   # above 1 needs database.url
+central: {enabled: false}                # a UI-only install: serve --all-clusters
+```
+
+| Install | Renders |
+|---|---|
+| Default values | Byte for byte what trunk renders. `make chart-check` compares against a stored rendering |
+| `database.url` set | No PVC. The UI, if enabled, is its own one-replica Deployment. `eks` and `file` keep one replica and `Recreate` |
+| `webhook.replicas` 2 or more | A rolling update, a PodDisruptionBudget and a spread over nodes. Refused without `database.url` |
+| `central.enabled` | Only the UI Deployment, its Service and NetworkPolicy. No collector, no ClusterRole, no ServiceAccount token |
+
+`docs/deploy.md` gains Postgres (the database, the two roles and their grants, the URL, the password, TLS, PgBouncer), webhook HA, the central page, and moving a cluster from SQLite.
+
+Capacity, inferred from the measured flush times: a cluster's flushes run one at a time, so at 11 ms a round trip a cluster commits about 6 flushes a second. Up to `maxConcurrentBatches` (4) batches share a commit, which is about 25 batches a second. An API server sends at most 10 a second by default. Keep the database within about 2 ms of a webhook collector.
+
+Trust: every collector login can write every cluster's rows, and so could turn another cluster's used grant into `Unused`. One database is one trust domain.
+
+What stays as it is for one cluster on SQLite:
+
+- No new flag is required, and every default is today's.
+- The PVC, the second container and live RBAC stay.
+- The binary grows 0.36 MiB.
+- `go test ./...` needs no Postgres. The Postgres half of the suite runs when `KRG_TEST_POSTGRES` is set, as it is in CI.
+- The SQLite flush keeps its statements. Its benchmark guards the time.
+
+### PRs
+
+Landing order: 6.1, 6.6, 6.2, 6.3, 6.4, 6.5, 6.7, 6.8, 6.9, 6.10.
+
+```mermaid
+flowchart LR
+  trunk --> p61[6.1] --> p62[6.2] --> p63[6.3]
+  trunk --> p66[6.6]
+  p63 --> p64[6.4] & p65[6.5] & p610[6.10]
+  p65 & p66 --> p67[6.7]
+  p67 --> p68[6.8]
+  p64 & p67 --> p69[6.9]
+```
+
+6.1 and 6.6 branch from trunk and touch no common file. 6.2 and 6.3 wait for 6.1, because all three edit `internal/store` and the collector. 6.4, 6.5 and 6.10 branch from 6.3 and are independent of each other. 6.7 waits for 6.5 and 6.6. 6.9 waits for 6.4 and 6.7.
+
+| PR | Change | Depends on | Files it may touch |
+|---|---|---|---|
+| 6.1 | One store boundary, no behaviour change | none | `internal/store/`, `internal/collect/`, `internal/ui/{ui,exceptions}.go`, `cmd/kuberbacguard/` |
+| 6.2 | A window merge that is right for several writers | 6.1 | `internal/store/merge.go`, `internal/collect/` |
+| 6.3 | The Postgres store behind `--db` | 6.1, 6.2 | `go.mod`, `go.sum`, `internal/store/`, `internal/audit/`, `cmd/kuberbacguard/`, `.github/workflows/ci.yaml`, `Makefile` |
+| 6.4 | Chart: Postgres and webhook HA | 6.3 | `charts/`, `hack/chart-check.sh`, `hack/e2e-incluster.sh`, `hack/k3s/`, `docs/deploy.md` |
+| 6.5 | Stored RBAC and workloads | 6.3 | `internal/store/`, `internal/collect/`, `internal/kube/`, `cmd/kuberbacguard/{collect,report,generate}.go` |
+| 6.6 | RBAC has an age, and stale RBAC proposes nothing | none | `internal/analyze/`, `internal/report/`, `internal/ui/ui.go`, `internal/ui/web/`, `cmd/kuberbacguard/serve.go`, `docs/plan.md` (the observability table) |
+| 6.7 | `serve --all-clusters` and the switcher | 6.5, 6.6 | `internal/ui/`, `cmd/kuberbacguard/serve.go`, `internal/store/clusters.go`, `hack/e2e-ui.sh` |
+| 6.8 | Fleet overview | 6.7 | `internal/ui/` |
+| 6.9 | Chart: `publishSnapshot` and the central install | 6.4, 6.7 | `charts/`, `hack/chart-check.sh`, `hack/e2e-central.sh`, `docs/deploy.md`, `docs/architecture.md`, `README.md` |
+| 6.10 | `copy` between stores | 6.3 | `cmd/kuberbacguard/{main,copy}.go`, `internal/store/`, `docs/deploy.md` |
+
+A PR is done when its unit, live and perf boxes are all checked. Each perf box names a baseline to measure on trunk first with the probe the PR adds. The numbers given here are this plan's own runs, or the last ones the docs record.
+
+#### 6.1 One store boundary, no behaviour change
+
+- [ ] Depends on: nothing. Branches from trunk.
+- [ ] Files: `internal/store/` (`store.go`, `merge.go`, `sqlite.go`, `exceptions.go`, `clusters.go`, `storetest/`), `internal/collect/collect.go`, `internal/ui/{ui,exceptions}.go`, `cmd/kuberbacguard/{collect,report,serve}.go`.
+- [ ] The change: the three interfaces and their `Open` functions, `MergeUsage` cut out of `flush`, `Window`, a typed "no schema yet" error in place of the string match, and the behaviour tests of `sqlite_test.go` moved into a suite that takes any store. The collector reads the window, not the usage table, at start.
+- [ ] You see: nothing new. No command names `*store.SQLite`.
+- [ ] Unit: the suite passes against SQLite with every moved test, and `go test ./...` is green with no test deleted. `MergeUsage` table test: counts add, first and last seen widen, groups union, common groups intersect.
+- [ ] Live: `make e2e` on kind passes the phase 1 predicate, 11 of 11, and `make e2e-k3s-ui` passes unchanged.
+- [ ] Perf: Flush p50 into 20,000 stored rows, by `go test -bench Flush -count 5 ./internal/store/storetest`, which this PR adds. Trunk measured here: 11.6 ms at 400 keys, 124.7 ms at 5,000. Fails above 15 ms or 160 ms. Binary: trunk 36.57 MiB, fails above 36.67 MiB.
+
+#### 6.2 A window merge that is right for several writers
+
+- [ ] Depends on: 6.1.
+- [ ] Files: `internal/store/merge.go` and its tests, `internal/collect/collect.go` and `window_test.go`.
+- [ ] The change: the `namedResources` rule and the quiet-gap reread from [what several writers share](#what-several-writers-of-one-cluster-share).
+- [ ] You see: two collectors on one database give the report one collector gives on the same events.
+- [ ] Unit: a property test merges random window deltas in every order and gets one window. A pattern one writer has and the other lacks is never dated before the other's last flush, and a test that fails on trunk shows a named grant used only through the second writer reading `Unobservable`, not `Unused`. One writer gets today's `namedResources`. A collector that saw nothing for 10 minutes while the store's `end` moved records no quiet gap, and records one when the store was silent too.
+- [ ] Live: split `internal/audit/testdata/kind-events.jsonl` into two files by audit ID, so both stages of a request stay in one file. Two `collect --mode file --no-snapshot --quiet-gap 0` processes read one file each into one SQLite database at the same time. Pass: `report --format json` equals the report of one collector on the whole log, `sources` apart.
+- [ ] Perf: the 6.1 benchmark, same failing numbers. `Window` reads in a 10,000-event run with no silence: 1, at start. Fails at 2.
+
+#### 6.3 The Postgres store behind `--db`
+
+- [ ] Depends on: 6.1, 6.2.
+- [ ] Files: `go.mod`, `go.sum`, `internal/store/{postgres.go,schema.go,store.go,storetest/}`, `internal/audit/` (the NUL rule), `cmd/kuberbacguard/` (`--db` help, `--db-password-file`), `.github/workflows/ci.yaml` (a `postgres:18` service and `KRG_TEST_POSTGRES`), `Makefile`.
+- [ ] The change: `store.Open` and its two siblings accept a `postgres://` URL. The row lock, the two set-based statements, `key_hash`, the collation, the migration lock, `meta.min_version`, the error classes, the password and TLS rules.
+- [ ] You see: `collect --db postgres://krg@host/krg` collects, and `report --db` the same URL prints the report SQLite prints.
+- [ ] Unit: the whole suite against Postgres. The differential test: 200 random flush sequences into both stores give equal `Usage`, windows and cursors, in the same order. The contention test from the prototype, committed: four writers, shared and own keys, no lost count, event, gap or cursor, and eight writers racing the first flush. Keys with a 3 KB URL, non-ASCII names and mixed case read back the same from both. An event with a NUL counts as malformed. A URL with a password is refused, a missing `sslmode` becomes `verify-full`, and a store whose `min_version` is above the binary's is refused. Two migrations at once leave one schema.
+- [ ] Live: the two-collector scenario of 6.2 into a real Postgres. Pass: the JSON report equals the SQLite one. Kill one collector with `-9` mid-run and restart it: counts equal an uninterrupted run. Rotate the password file and end the connection with `pg_terminate_backend`: the next flush commits.
+- [ ] Perf: statements per Flush, counted by a `database/sql` driver wrapper in the suite: 7 at 50 keys and at 5,000. Fails at 8, or when the count grows with the keys. Flush p50 on a loopback Postgres: fails above 15 ms at 400 keys or 150 ms at 5,000 (prototype 5.2 and 53.7 ms, and 57 and 698 ms with two statements a key). SQLite: the 6.1 numbers. Binary: trunk 36.57 MiB, fails above 37.17 MiB.
+
+#### 6.4 Chart: Postgres and webhook HA
+
+- [ ] Depends on: 6.3.
+- [ ] Files: `charts/kuberbacguard/`, `hack/chart-check.sh`, `hack/e2e-incluster.sh`, `hack/k3s/` (a one-pod Postgres for the test), `docs/deploy.md`, `Makefile`.
+- [ ] The change: `database.*`, `webhook.replicas`, no PVC with a URL, the UI as its own Deployment with a URL.
+- [ ] You see: `helm install --set mode=webhook --set webhook.replicas=2 --set database.url=...` runs two collectors, and losing one loses no event.
+- [ ] Unit: `make chart-check`. Default values render byte for byte what trunk renders. Replicas above 1 without a URL is refused. A URL renders no PVC and no password anywhere. `eks` and `file` stay one replica with `Recreate`.
+- [ ] Live, on k3s: webhook mode, two replicas, Postgres as one pod in the cluster. Run the `demo/excess` scenario and delete one replica while its watch is open. Pass: the phase 1 predicate, 11 of 11, from `report --db`, no gap in the window, and every batch answered `200` in the end. `make e2e-k3s-incluster` with default values passes unchanged in file and webhook mode.
+- [ ] Perf: `kuberbacguard_flush_duration_seconds` p99 and the count of `429` answers under the e2e load. Baseline: trunk webhook mode on SQLite on the same k3s, measured first. Fails above 250 ms, or on any `429` the baseline did not have. Collector peak memory (`memory.peak`): the docs record 36 to 39 MiB for realistic batches. Fails above 48 MiB.
+
+#### 6.5 Stored RBAC and workloads
+
+- [ ] Depends on: 6.3.
+- [ ] Files: `internal/store/` (`snapshots.go`, the schema, the suite), `internal/collect/collect.go`, `internal/kube/`, `cmd/kuberbacguard/{collect,report,generate}.go`.
+- [ ] The change: the `snapshots` table in both stores, `PutSnapshot` and `Snapshot`, `collect --publish-snapshot`, and `--rbac stored` with `--max-rbac-age` on `report` and `generate`.
+- [ ] You see: `report --rbac stored` prints the report with no route to the cluster.
+- [ ] Unit: a snapshot round-trips through both stores with creation times, labels and annotations intact. An unchanged snapshot moves `checkedAt` and does not rewrite the body. Of two writers the later `checkedAt` wins. The age comes from the database's clock: a test with a skewed process clock reads the same age. `report --rbac stored` refuses a snapshot older than the limit, and a cluster with none.
+- [ ] Live, on k3s: a collector with `--publish-snapshot`. Pass: `report --rbac stored --format json` is byte for byte `report --rbac live` taken in the same minute. Stop the cluster, wait past `--max-rbac-age 1m`: the stored report is refused with the age in the message.
+- [ ] Perf: collector peak memory with and without `--publish-snapshot` on the k3s e2e cluster, trunk measured first. Fails above 16 MiB more. Stored bytes of the snapshot, recorded here. Body writes over an hour with RBAC unchanged: 1. Fails at 2.
+
+#### 6.6 RBAC has an age, and stale RBAC proposes nothing
+
+- [ ] Depends on: nothing. Branches from trunk.
+- [ ] Files: `internal/analyze/{analyze,tables}.go`, `internal/report/`, `internal/ui/ui.go`, `internal/ui/web/`, `cmd/kuberbacguard/serve.go`, `docs/plan.md` (the observability table).
+- [ ] The change: `Options.RBACStale`, `View.rbac`, `serve --max-rbac-age`, and the reason in the page's amber strip.
+- [ ] You see: when the API has been unreachable for 15 minutes the map stays, dated, and nothing on it is a removal candidate.
+- [ ] Unit: with the reason set, no permission reads `Unused` or `Redundant`, and the result holds no removal, no narrowed rule, no "Remove first" or "Narrow first" row and no plan, over the 500 clusters of the phase 5 property test. `Used` and `Excepted` are unchanged, and without the reason every golden report is unchanged. The view carries the age, and `/api/v1/plan` answers `409` with the reason.
+- [ ] Live, on k3s: `serve --refresh 10s --max-rbac-age 1m` on the host. Stop the cluster with `k3d cluster stop`. Pass: after a minute `get secrets` of `demo/excess` reads `Unobservable` with the reason, the header says 0 removal candidates, and the strip gives the age. Start the cluster: within a refresh it reads `Unused` again.
+- [ ] Perf: first request for a preset, by a timing step this PR adds to `hack/e2e-ui.sh`, against the k3s database, trunk measured first (the plan records 5, 4, 4 and 5 ms). Fails above 10 ms.
+- [ ] Waits for the operator's review: it changes what the page says after 15 minutes of failed reads.
+
+#### 6.7 `serve --all-clusters` and the switcher
+
+- [ ] Depends on: 6.5, 6.6.
+- [ ] Files: `internal/ui/{ui,exceptions,plan}.go`, `internal/ui/web/`, `cmd/kuberbacguard/serve.go`, `internal/store/clusters.go`, `hack/e2e-ui.sh`.
+- [ ] The change: `--all-clusters`, `GET /api/v1/clusters`, `?cluster=`, inputs and views cached per cluster with `--clusters-in-memory`, stored snapshots as the RBAC of every cluster, and the switcher.
+- [ ] You see: one page, and the cluster's name in the header changes the map.
+- [ ] Unit: `?cluster=` is required with `--all-clusters` and checked without. An unknown cluster answers `404`. An exception written for one cluster is absent from another and makes only its own views stale. A fourth cluster opened with three in memory drops the least recent, and the next request for the dropped one rebuilds it. A cluster with no snapshot, or a stale one, gives a view with nothing `Unused`. `--all-clusters` with `--kubeconfig` or `--snapshot-file` is refused.
+- [ ] Live, one cluster at a time: collect on k3s as cluster `a` with `--publish-snapshot` into Postgres and delete the cluster. Do the same on kind as cluster `b`, with a second demo ServiceAccount, and delete it. With no cluster running, `serve --all-clusters --max-rbac-age 24h` on the host. Pass: `/api/v1/clusters` lists `a` and `b`, each view passes its demo predicate, an exception in `a` leaves `b` unchanged. In headless Chrome the switcher changes the map and the hash. Without `--all-clusters` the page has no switcher and its header screenshot equals trunk's.
+- [ ] Perf: one cluster, trunk measured first: first request for a preset (5 ms recorded), cold page bytes, UI peak memory (16 MiB recorded). Fails above 10 ms, above 5% more bytes, or above 20 MiB. Central: 20 copies of the k3s cluster under 20 names, `--clusters-in-memory 3`, every view opened once. Fails above 100 MiB, or when `/api/v1/clusters` takes over 50 ms.
+- [ ] Waits for the operator's review: new flag, new control in the header.
+
+#### 6.8 Fleet overview
+
+- [ ] Depends on: 6.7.
+- [ ] Files: `internal/ui/ui.go` (summaries), `internal/ui/web/`, their tests.
+- [ ] The change: the landing screen of `--all-clusters`, and the background summaries behind it. It starts with a throwaway prototype of two or three variants behind one switcher, on the two-cluster store of 6.7, for the operator to pick from.
+- [ ] You see: every cluster as one ring, which one needs attention, and which one has stopped reporting.
+- [ ] Unit: a summary equals the counts of that cluster's default view. Summaries are computed one at a time and survive the eviction of the inputs. A stale cluster has no counts and says why. The front-end model, run with node: ordering, the stale state, the card's numbers.
+- [ ] Live, in headless Chrome on the store of 6.7: two rings. The card's numbers equal each cluster's own header. With `--max-rbac-age 1m` both dim and show the age. A click opens the map, Escape returns, and a keyboard-only pass reaches every cluster.
+- [ ] Perf: time until every summary of 20 clusters is filled. Fails above 20 times one view build, measured first in 6.7. Page weight: fails above 10 KB gzipped more than 6.7.
+- [ ] Waits for the operator's review: a new screen.
+
+#### 6.9 Chart: `publishSnapshot` and the central install
+
+- [ ] Depends on: 6.4, 6.7.
+- [ ] Files: `charts/kuberbacguard/`, `hack/chart-check.sh`, `hack/e2e-central.sh`, `docs/deploy.md`, `docs/architecture.md`, `README.md`, `Makefile`.
+- [ ] The change: `publishSnapshot`, `central.enabled`, and the docs for both.
+- [ ] You see: a UI-only release that lists every cluster writing to the database.
+- [ ] Unit: `make chart-check`. `central.enabled` renders no collector, no ClusterRole and no token mount. `publishSnapshot` adds `list` on pods, ReplicaSets and Jobs and no other verb. Default values still render what trunk renders.
+- [ ] Live, `make e2e-central`, one cluster at a time, Postgres as one container on the host: k3s `a` with the chart and `publishSnapshot`, the scenario, cluster deleted. k3s `b` the same, plus a release with `central.enabled`. Pass through a port-forward: both clusters listed, `b` passes its predicate, `a` reads nothing `Unused` and gives its RBAC age, and `kubectl auth can-i --list` for the central pod's ServiceAccount shows no grant of the chart's.
+- [ ] Perf: the central pod's `memory.peak` with the two clusters. Baseline: the per-cluster UI's 16 MiB, measured again first. Fails above 40 MiB.
+
+#### 6.10 `copy` between stores
+
+- [ ] Depends on: 6.3.
+- [ ] Files: `cmd/kuberbacguard/{main,copy}.go`, `internal/store/` (one export read, one import write, the suite), `docs/deploy.md`.
+- [ ] The change: `kuberbacguard copy --from <db> --to <db> --cluster <name>`. One read transaction on the source takes the usage, the window, the cursors and the exceptions. One write transaction stores them. A target that already holds the cluster is refused, so a second run cannot double a count, and a failed run leaves nothing.
+- [ ] You see: a cluster moves to Postgres with its weeks of observation and its exceptions.
+- [ ] Unit: a copy either way gives equal `Usage`, window, cursors and exceptions. A target that holds the cluster is refused and unchanged. A write that fails halfway leaves the target empty.
+- [ ] Live, on k3s, file mode on SQLite: run the first half of the scenario, `copy` to Postgres, point the collector at Postgres, run the second half. Pass: the predicate holds on Postgres and every count equals an uninterrupted SQLite run, because the cursor travelled with its counts. A second `copy` is refused.
+- [ ] Perf: time and peak memory to copy a cluster of 20,000 rows from SQLite to a loopback Postgres. A new command has no trunk baseline, so the bound is absolute: fails above 2 s or 100 MiB.
+
+### Review gates
+
+6.6, 6.7 and 6.8 change what the operator sees and wait for review before merge. 6.4 and 6.9 add chart values whose defaults render what trunk renders. 6.3 widens what `--db` accepts and changes no existing run.
+
+### Open product questions
+
+No run settles these. Each has a recommendation, and the plan above assumes it.
+
+| Question | Recommendation |
+|---|---|
+| The overview's form: rings, a list, or the switcher alone | Rings, in the map's language. Decide in the prototype round of 6.8. If the fleet is three clusters, stop after 6.7 |
+| Should stale RBAC also silence today's one-cluster page after 15 minutes of failed API reads | Yes. It is the same hazard, and one rule is easier to trust than two. If not, 6.6 limits the rule to stored snapshots |
+| 15 minutes as the age limit, and a stale cluster still drawn | Yes to both. Three missed refreshes is a collector that is down, and a dated map still answers who can do what |
+| One exception for the same identity in every cluster | No. It would hide findings in clusters its author never opened. Revisit when someone excepts the same add-on a third time |
+| Who may see or except which cluster | One allow list for the page, as today. Run one central page per trust domain |
+| Collectors of different owners in one database | One database per trust domain, written in the docs. Row-level security by database role later, if a fleet needs it |
+| Is `copy` wanted | Yes, if a cluster with more than a week of observation moves. Otherwise cut 6.10. A fresh window on Postgres is a week of waiting, not a defect |
+| File mode on several control-plane nodes | Cut. Confirm that webhook HA covers every cluster with more than one API server |
+
+### Unproven
+
+- A real network. The delays came from a local proxy, and no managed Postgres, PgBouncer or version other than 18.7 was tried.
+- Webhook HA end to end. That an API server stays on one replica, that the quiet-gap reread removes the false silence, and what a batch sent again to the other replica does are reasoned from the code. No cluster was run.
+- The `namedResources` rule and the stale-RBAC rule are designed, not prototyped.
+- The size of a stored snapshot, and the collector's memory when it lists workloads on a large cluster.
+- `lib/pq` when a password rotates and when a connection dies during a commit.
+- The `serve` baselines were not measured again, because they need the k3s database. The perf boxes of 6.6 and 6.7 cite the last recorded values.
+- Each latency row is one run of 2 to 30 flushes, with a load average of 2.5 on 10 cores. The decisions rest on gaps of ten times or more.
+
+### Out of scope for phase 6
+
+- File mode on several control-plane nodes, and `store.Remote`.
+- A kube context per cluster in `serve`.
+- Exceptions across clusters, per-viewer or per-cluster access, and row-level security.
+- More than one `serve` replica.
+- Comparing clusters, such as the same role drifting between two.
+- Any change to the SQLite schema's primary key.
+
+### Review record (6)
+
+None yet. Phases 1 to 4 were interrogated by two or three models before the build. This section has not been.
 
 ## Later phases
 
@@ -888,7 +1345,7 @@ The Postgres store and the multi-cluster view. Checking that a namespace still e
 - Managed clusters, deferred from phase 3: push paths for large clusters, folding EKS role sessions into their role, crediting a Google Group on GKE from the group named in the `authorization.k8s.io/reason` label, and a UI export in place of the dropped HTML report.
 - **AKS** (designed in the phase 3 draft, deferred). Read the diagnostic setting `kube-audit` from a storage account, container `insights-logs-kube-audit`, one append blob per hour at `resourceId=<CLUSTER RESOURCE ID>/y=/m=/d=/h=/m=00/PT1H.json`, with List Blobs and ranged Get Blob; `properties.log` holds the Event JSON, so the decoder and the file source's byte-offset cursor apply. Not the `AKSAudit` table: it has no impersonated user, so an impersonated subject's grant would read `Unused`. Not `kube-audit-admin`: it drops `get` and `list` (refuse to start when only that container exists). Not Log Analytics, where Microsoft warns of "substantial cost" for `kube-audit`. Delivery "usually 3 to 10 minutes", "not completely lossless". The policy is not published, so a capture's probe finds the observability rows. Usernames are Entra UPNs, or object IDs for other tenants; groups are Entra object IDs. Credentials: Entra Workload ID (`azure.workload.identity/client-id`, pod label `azure.workload.identity/use: "true"`), role `Storage Blob Data Reader` on the container. `azidentity` with REST adds 1.26 MiB (`azblob` 4.44). Review fixes to carry: keep a blob open until 24 hours after its `Last-Modified`, not by the hour in its path, which is the generation time (Opus 7); uppercase the resource ID in the prefix, list by day, and keep a watermark so `--since 168h` and outages over 24 hours are read or recorded as gaps (Gemini 2); a shrunken blob reread from the start may double-count, which is safe (Opus 12).
 - **GKE** (designed in the phase 3 draft, deferred). Cloud Logging `entries.list` over REST, `resource.type="k8s_cluster"`: creates, updates and deletes in `cloudaudit.googleapis.com%2Factivity` (400 days), reads and status updates in `%2Fdata_access` (30 days), which is off by default and needs `ADMIN_READ`, `DATA_READ` and `DATA_WRITE` on. The record is a `LogEntry` with an `AuditLog`, so a pure mapper rebuilds the Event: verb from the last segment of `methodName`; object from `resourceName` parsed by `RequestInfoFactory` fed a synthetic `GET`, since a create's `resourceName` includes the object name (Gemini 6); user from `principalEmail`; groups derived from the username for both the user and the impersonated user (Gemini 5); impersonation from `authoritySelector`; stage from `operation.first`/`last`; decision from the label or `authorizationInfo[].granted`; bodies left out by the `fields` mask. Entries carry no groups, so Group-bound grants read `Unobservable`. Read in one pass over `receiveTimestamp` windows instead of two passes over `timestamp` (Gemini 4, Opus 9), `pageSize` 1000 (Gemini 6), within 60 requests a minute. `gke:*` coverage classes need a `RecordSeen` callback (Gemini 5), added only once a capture proves `permissionType` (Opus 13, Gemini 7). Credentials: Workload Identity Federation, `roles/logging.privateLogViewer`. REST with `x/oauth2/google` adds 0.19 MiB. Sources: [GKE audit logging](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging), [the GKE policy](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/audit-policy), [entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list), [AKS resource logs and the blob path](https://learn.microsoft.com/en-us/azure/azure-monitor/platform/resource-logs), [the AKSAudit table](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aksaudit), Falco's [k8saudit-gke](https://github.com/falcosecurity/plugins/blob/main/plugins/k8saudit-gke/pkg/k8sauditgke/convert.go) and [k8saudit-aks](https://github.com/falcosecurity/plugins/blob/main/shared/go/azure/eventhub/processor.go).
-- Phase 5 follow-up: a "Generate roles" button in the web UI (done: `GET /api/v1/plan` gives the plan of `generate --subject` at the page's idle threshold, shown in a dialog to copy or download). Still to do: the multi-cluster store in Postgres.
+- Phase 5 follow-up: a "Generate roles" button in the web UI (done: `GET /api/v1/plan` gives the plan of `generate --subject` at the page's idle threshold, shown in a dialog to copy or download). The Postgres store and the multi-cluster view are [phase 6](#phase-6-postgres-store-and-multi-cluster-view).
 - Web UI, deferred from the review of the built UI: last-use time per permission in the view (needs a schema change to keep it per permission); interning the repeated strings of the view JSON; fewer allocations in the analyze hot loop, and listing the Kubernetes resources in parallel.
 
 ## Out of scope for phase 1
