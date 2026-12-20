@@ -34,6 +34,12 @@ type Options struct {
 	// Idle is how long a permission must go unused to read Unused. A
 	// window shorter than it cannot show that, so nothing reads Unused.
 	Idle time.Duration
+	// Hold says why nothing may be proposed now, such as RBAC read too long
+	// ago. A permission that would read Unused reads Unobservable with
+	// these reasons, after Used, its own reasons and an exception: so no
+	// grant is Unused or Redundant, and nothing is removed, narrowed or
+	// planned. The caller has the clock and sets it.
+	Hold []string
 }
 
 type Result struct {
@@ -64,6 +70,8 @@ type Result struct {
 	// Dangling are the bindings to roles that do not exist. They grant
 	// nothing yet, so no finding shows them.
 	Dangling []rbac.DanglingBinding
+	// Held is Options.Hold: why nothing is proposed.
+	Held []string
 }
 
 type Removal struct {
@@ -114,6 +122,8 @@ type grantState struct {
 	excepted []*rbac.Exception
 	// dangers holds, per tuple, the catalogue entries it reaches.
 	dangers []danger
+	// hold is why a tuple that would read Unused does not, or "".
+	hold string
 	// permissions are the tuples as reported.
 	permissions []rbac.Permission
 	matched     []int // usage indices
@@ -350,6 +360,8 @@ type pass struct {
 	bootstrap  map[rbac.ObjectRef]bool
 	// unread is why the whole window cannot vouch for anything, if it cannot.
 	unread []string
+	// hold is Options.Hold.
+	hold []string
 }
 
 func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *pass {
@@ -406,7 +418,8 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
-		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w), textReason(g))}
+		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w), textReason(g)),
+			hold: strings.Join(opts.Hold, "; ")}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
 		if g.Subject.Kind == rbac.KindGroup {
@@ -460,21 +473,31 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		// a subject's exceptions are stored under its key with no binding or role
 		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
 		st.verdict, st.reason = classify(st)
-		st.dangers = dangers(st, func(t tuple) []string { return append(whys(blind(t)), st.impliedReasons(t)...) })
+		st.dangers = dangers(st, func(t tuple) []string {
+			why := append(whys(blind(t)), st.impliedReasons(t)...)
+			if len(why) == 0 && st.hold != "" {
+				why = []string{st.hold}
+			}
+			return why
+		})
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
-	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap, unread: unread}
+	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap, unread: unread, hold: opts.Hold}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
 	ps := newPass(s, usage, w, opts)
 	states, groupsOf, bootstrap := ps.states, ps.groupsOf, ps.bootstrap
-	coveredBy := markRedundant(states, ps.applying, usage)
+	held := len(opts.Hold) > 0
+	coveredBy := map[int][]rbac.GrantRef{}
+	if !held {
+		coveredBy = markRedundant(states, ps.applying, usage)
+	}
 	locations := locate(states, ps.aggregated)
-	suggestions, notes := suggest(states, locations, bootstrap, coveredBy)
+	suggestions, notes := suggest(states, locations, bootstrap, coveredBy, !held)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s)}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Held: opts.Hold}
 	unreadNote := unreadNotes(w, usage)
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
@@ -560,19 +583,23 @@ func lasts(a, b *rbac.Exception) bool {
 }
 
 // classify gives a grant the verdict of its most significant permission:
-// any used makes it Used, then any unobservable Unobservable, then any
-// excepted Excepted, which keeps the rule like a partly used one.
+// any used makes it Used, then any unobservable Unobservable, held ones
+// included, then any excepted Excepted, which keeps the rule like a partly
+// used one.
 func classify(st *grantState) (rbac.Verdict, string) {
 	var reasons []string
-	used, excepted := false, false
+	used, excepted, unused := false, false, false
 	for ti := range st.tuples {
-		if st.uses[ti].count > 0 {
+		r := st.reasons(ti)
+		switch {
+		case st.uses[ti].count > 0:
 			used = true
-		}
-		if st.excepted[ti] != nil {
+		case st.excepted[ti] != nil:
 			excepted = true
+		case len(r) == 0:
+			unused = true
 		}
-		for _, r := range st.reasons(ti) {
+		for _, r := range r {
 			if !slices.Contains(reasons, r) {
 				reasons = append(reasons, r)
 			}
@@ -583,6 +610,8 @@ func classify(st *grantState) (rbac.Verdict, string) {
 		return rbac.Used, ""
 	case len(reasons) > 0:
 		return rbac.Unobservable, strings.Join(reasons, "; ")
+	case unused && st.hold != "":
+		return rbac.Unobservable, st.hold
 	case excepted:
 		return rbac.Excepted, ""
 	}
@@ -716,10 +745,10 @@ func locate(states []*grantState, aggregated map[string]bool) []location {
 	return out
 }
 
-// suggest computes role edits per rule location. An edit is derived from the
-// usage of every grant at the location, so it cannot break another binding of
-// the same role.
-func suggest(states []*grantState, locations []location, bootstrap map[rbac.ObjectRef]bool, coveredBy map[int][]rbac.GrantRef) (map[int]*rbac.Suggestion, map[int]ruleNote) {
+// suggest computes role edits per rule location, unless propose is false. An
+// edit is derived from the usage of every grant at the location, so it cannot
+// break another binding of the same role.
+func suggest(states []*grantState, locations []location, bootstrap map[rbac.ObjectRef]bool, coveredBy map[int][]rbac.GrantRef, propose bool) (map[int]*rbac.Suggestion, map[int]ruleNote) {
 	suggestions := map[int]*rbac.Suggestion{}
 	notes := map[int]ruleNote{}
 	for _, l := range locations {
@@ -753,7 +782,7 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 		}
 
 		var sug *rbac.Suggestion
-		if len(targets) > 0 && !managed {
+		if len(targets) > 0 && !managed && propose {
 			if allUnused {
 				sug = &rbac.Suggestion{Action: rbac.RemoveRule, Targets: targets, Note: note}
 			} else if rules, implied, changed := narrow(states, gis); changed {
@@ -991,6 +1020,8 @@ func permissions(st *grantState) []rbac.Permission {
 			p.Verdict, p.Reason = rbac.Unobservable, strings.Join(st.reasons(ti), "; ")
 		case st.excepted[ti] != nil:
 			p.Verdict, p.Exception = rbac.Excepted, st.excepted[ti].ID
+		case st.hold != "":
+			p.Verdict, p.Reason = rbac.Unobservable, st.hold
 		default:
 			p.Verdict = rbac.Unused
 		}

@@ -38,6 +38,13 @@ export function coveredOf(view) {
   return new Date(w.end) - new Date(w.start);
 }
 
+/* The head of the warnings of a view that proposes nothing, the first of which say why: how long ago RBAC was read.
+   The server names only times, so that a held view keeps its bytes while it ages. */
+export function heldHead(held, now = Date.now()) {
+  const ms = now - new Date(held.rbacReadAt);
+  return `Nothing is proposed. RBAC was read ${ms < 60000 ? 'under a minute' : lengthOf(ms)} ago.`;
+}
+
 /* A length in words, for a threshold: { label: '1 week', last: 'the last week' }. */
 export function lengthText(ms) {
   const days = ms / 864e5;
@@ -383,5 +390,7 @@ export function buildModel(view, idle) {
     preset, idle: applied ? idle : '', coveredMs, observed, within, unusedLabel: 'unused' + within,
     // false when the server did not list the workloads: an identity without one may still run in a pod
     workloadsRead: view.workloadsRead !== false,
+    // set when nothing is proposed: the report's first warnings say why
+    held: view.held || null,
   };
 }

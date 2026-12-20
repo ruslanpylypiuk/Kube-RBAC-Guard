@@ -75,6 +75,19 @@ type View struct {
 	// OtherClusters are the clusters with events in the database while the
 	// served one has none: a likely wrong --cluster.
 	OtherClusters []string `json:"otherClusters,omitempty"`
+	// Held is set only on a view that proposes nothing, and says why.
+	Held *Held `json:"held,omitempty"`
+}
+
+// Held says why a view proposes nothing. Its reasons name times, not ages,
+// so its bytes change only with the inputs; the page tells the ages from
+// the two times.
+type Held struct {
+	// RBACReadAt is when RBAC was last read with success.
+	RBACReadAt time.Time `json:"rbacReadAt"`
+	// WindowEnd is the end of the audit log the view reads.
+	WindowEnd time.Time `json:"windowEnd"`
+	Reasons   []string  `json:"reasons"`
 }
 
 // Coverage splits the window's span, in seconds: the time the audit log
@@ -264,13 +277,22 @@ func (l *Loader) tell(others []string) {
 // View derives the view. With idle > 0 a permission counts as used only if
 // it was used within idle before the window's end. It only reads in, so
 // views for several presets can be derived from the same inputs at once.
-func (in Inputs) View(idle time.Duration) (v View) {
+func (in Inputs) View(idle time.Duration) View { return in.view(idle, nil) }
+
+// view derives the view, which proposes nothing when held is set.
+func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 	v = View{Workloads: in.Workloads, WorkloadsRead: in.WorkloadsRead, Coverage: coverage(in.Window), GeneratedAt: in.At,
 		IdlePresets: idleList, ExceptionDurations: durationList}
 	defer func() {
-		if in.Warning != "" {
-			v.Report.Warnings = append([]string{in.Warning}, v.Report.Warnings...)
+		if in.Warning == "" {
+			return
 		}
+		// after why nothing is proposed, which the report puts first
+		at := 0
+		if v.Held != nil {
+			at = len(v.Held.Reasons)
+		}
+		v.Report.Warnings = slices.Insert(v.Report.Warnings, at, in.Warning)
 	}()
 	if in.Window.EventsCounted == 0 {
 		v.Report = report.Build(analyze.Result{Window: in.Window}, in.At)
@@ -278,8 +300,12 @@ func (in Inputs) View(idle time.Duration) (v View) {
 		v.OtherClusters = in.OtherClusters
 		return v
 	}
+	var hold []string
+	if held != nil {
+		hold, v.Held = held.Reasons, held
+	}
 	usage, older, window := recent(in.Usage, in.Window, idle)
-	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle})
+	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold})
 	v.Report = report.Build(res, in.At)
 	v.DataLoss = report.DataLoss(window)
 	if len(older) > 0 {
@@ -366,8 +392,12 @@ type Server struct {
 	// ReadOnly refuses writes with 405 and tells the page to offer none.
 	ReadOnly bool
 	Refresh  time.Duration
-	Now      func() time.Time
-	Logf     func(format string, args ...any)
+	// MaxRBACAge is how long after the last good read a view may propose
+	// anything. Past it a request waits for a read, and when that fails the
+	// view is held. Zero for RBAC that has no age, read from a file.
+	MaxRBACAge time.Duration
+	Now        func() time.Time
+	Logf       func(format string, args ...any)
 
 	flight singleflight.Group
 	mu     sync.Mutex
@@ -392,6 +422,9 @@ type body struct {
 // inputs are the current Inputs and the views derived from them so far.
 type inputs struct {
 	in Inputs
+	// readAt is when a read last succeeded. A read that finds nothing
+	// changed keeps in, its date and its views, and moves readAt.
+	readAt time.Time
 	// err is the last read's error while no read has succeeded; in is then empty.
 	err     error
 	expires time.Time
@@ -401,8 +434,13 @@ type inputs struct {
 	sum [sha256.Size]byte
 	// failing is when reads began to fail while in is kept.
 	failing time.Time
-	views   map[string]body
+	// views are keyed by preset, and a held view by preset and heldKey.
+	views map[string]body
 }
+
+// heldKey marks a held view in inputs.views. Its reasons name readAt, so
+// it is never kept for inputs read at another time.
+const heldKey = " held"
 
 func (s *Server) Handler() http.Handler {
 	files, err := staticFiles()
@@ -641,21 +679,26 @@ func (s *Server) view(ctx context.Context, preset string) (body, error) {
 	if err != nil {
 		return body{}, err
 	}
+	held := s.held(cur, s.Now())
+	key := preset
+	if held != nil {
+		key += heldKey
+	}
 	s.mu.Lock()
-	b := cur.views[preset]
+	b := cur.views[key]
 	s.mu.Unlock()
 	if b.gz != nil {
 		return b, nil
 	}
-	// One derivation per preset of these inputs: the key holds their address,
+	// One derivation per view of these inputs: the key holds their address,
 	// which no other inputs can take while the computation holds them.
-	ch := s.flight.DoChan(fmt.Sprintf("view %s %p", preset, cur), func() (any, error) {
-		b, err := encode(cur.in.View(idlePresets[preset]))
+	ch := s.flight.DoChan(fmt.Sprintf("view %s %p", key, cur), func() (any, error) {
+		b, err := encode(cur.in.view(idlePresets[preset], held))
 		if err != nil {
 			return body{}, err
 		}
 		s.mu.Lock()
-		cur.views[preset] = b
+		cur.views[key] = b
 		s.mu.Unlock()
 		return b, nil
 	})
@@ -672,28 +715,48 @@ func (s *Server) view(ctx context.Context, preset string) (body, error) {
 
 // inputs returns the inputs to derive a view from. Once a read has
 // succeeded they come at once, even when their refresh is due, which then
-// runs in the background; after an exception write only the exceptions are
-// reread first. Until a read succeeds a request waits for one, and a failed
-// one is answered until its retry.
+// runs in the background, unless the last good read is MaxRBACAge old:
+// then the request waits for the read, as the first one does. After an
+// exception write only the exceptions are reread first. Until a read
+// succeeds a request waits for one, and a failed one is answered until its
+// retry.
 func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 	s.mu.Lock()
 	cur, gen, now := s.cur, s.gen, s.Now()
 	s.mu.Unlock()
 	due := cur == nil || !now.Before(cur.expires)
 	switch {
+	case cur != nil && cur.err == nil && due && s.held(cur, now) != nil:
+		next, err := s.wait(ctx, "read", s.read)
+		if err != nil {
+			return nil, err
+		}
+		cur = next
 	case cur != nil && cur.err == nil:
 		if due {
 			s.refresh()
 		}
-		if cur.gen >= gen {
-			return cur, nil
-		}
-		// A request after a write never joins a reread that began before it.
-		return s.wait(ctx, fmt.Sprintf("exceptions@%d", gen), func() (any, error) { return s.rereadExceptions(gen) })
 	case !due:
 		return nil, cur.err
+	default:
+		return s.wait(ctx, "read", s.read)
 	}
-	return s.wait(ctx, "read", s.read)
+	if cur.gen >= gen {
+		return cur, nil
+	}
+	// A request after a write never joins a reread that began before it.
+	return s.wait(ctx, fmt.Sprintf("exceptions@%d", gen), func() (any, error) { return s.rereadExceptions(gen) })
+}
+
+// held says why a view of cur proposes nothing at now, or is nil: RBAC was
+// last read with success MaxRBACAge or longer before now. A read that was
+// due has run first, so reads have failed since.
+func (s *Server) held(cur *inputs, now time.Time) *Held {
+	if s.MaxRBACAge <= 0 || now.Before(cur.readAt.Add(s.MaxRBACAge)) {
+		return nil
+	}
+	return &Held{RBACReadAt: cur.readAt.UTC(), WindowEnd: cur.in.Window.End, Reasons: []string{
+		"RBAC was last read at " + report.Stamp(cur.readAt) + ", and reads have failed since: the grants may have changed"}}
 }
 
 func (s *Server) wait(ctx context.Context, key string, fn func() (any, error)) (*inputs, error) {
@@ -775,9 +838,14 @@ func (s *Server) read() (any, error) {
 	if in.Window.EventsCounted == 0 && now.Add(retry).Before(expires) {
 		expires = now.Add(retry)
 	}
-	next := &inputs{in: in, expires: expires, gen: gen, sum: sum, views: map[string]body{}}
+	next := &inputs{in: in, readAt: now, expires: expires, gen: gen, sum: sum, views: map[string]body{}}
 	if good && cur.sum == sum && sum != ([sha256.Size]byte{}) {
-		next.in, next.gen, next.views = cur.in, max(cur.gen, gen), cur.views
+		next.in, next.gen = cur.in, max(cur.gen, gen)
+		for key, b := range cur.views {
+			if !strings.HasSuffix(key, heldKey) {
+				next.views[key] = b
+			}
+		}
 	}
 	s.cur = next
 	return next, nil

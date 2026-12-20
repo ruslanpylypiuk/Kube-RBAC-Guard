@@ -4,7 +4,7 @@ import { loadView, changeException, loadPlan } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, coveredOf, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
-  lengthText,
+  lengthText, heldHead,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
@@ -250,8 +250,10 @@ $('#noticeAction').addEventListener('click', () => { if (noticeIdle) switchIdle(
 
 /* One line, the first of them, until opened. */
 function drawLoss() {
-  // not every line is missing activity: object names not recorded is missing detail
-  const lines = (M.report.warnings || []).map(line => ['Warning.', line])
+  // not every line is missing activity: object names not recorded is missing detail. A held view's first warnings say
+  // why nothing is proposed, under how long ago RBAC was read
+  const held = M.held ? M.held.reasons.length : 0;
+  const lines = (M.report.warnings || []).map((line, i) => [i >= held ? 'Warning.' : i ? '' : heldHead(M.held), line])
     .concat(M.dataLoss.map((line, i) => [i ? '' : 'The audit data is incomplete.', line]));
   $('#loss').hidden = !lines.length;
   if (!lines.length) return;
@@ -1292,7 +1294,8 @@ async function load(force = false, settled = false) {
   // up to date again: a new view is drawn anew, an unchanged one only makes room
   const stale = !$('#stale').hidden;
   $('#stale').hidden = true;
-  if (!next.view) { if (stale && M && L) redraw(); return; }
+  // a held view ages while its bytes stay the same
+  if (!next.view) { if (stale && M && L) redraw(); else if (M && M.held) drawLoss(); return; }
   if (!isEmpty(next.view) && !next.view.unusable) covered = coveredOf(next.view);
   // no threshold in the link and nothing drawn yet: a log shorter than a week opens on the whole window
   if (!M && !settled && st.idleAuto && idle !== autoIdle()) {
@@ -1306,6 +1309,7 @@ async function load(force = false, settled = false) {
     // made again from the same data: only its time is new
     raw.generatedAt = next.view.generatedAt;
     if (stale && M && L) redraw(); else if (M && L) drawLegend(focused());
+    if (M && M.held) drawLoss();
     return;
   }
   raw = next.view;

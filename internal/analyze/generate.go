@@ -122,6 +122,8 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 	requested := slices.ContainsFunc(ps.usage, func(u rbac.Usage) bool { return u.Subject == id })
 	name := rbac.PlanName(id)
 	switch {
+	case len(ps.hold) > 0:
+		return skip(strings.Join(ps.hold, "; "))
 	case id.Kind != rbac.KindUser && id.Kind != rbac.KindServiceAccount:
 		return skip("only a User or a ServiceAccount makes requests of its own")
 	case excluded(id, groups):

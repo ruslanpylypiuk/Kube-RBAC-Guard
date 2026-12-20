@@ -365,3 +365,23 @@ func TestConfidenceStatesCoverage(t *testing.T) {
 		t.Errorf("a window with no gap states its coverage: %q", full)
 	}
 }
+
+// A held report says why first, and lists nothing to remove.
+func TestHeldReportSaysWhyFirst(t *testing.T) {
+	why := "RBAC was last read at Dec 8 11:40 UTC, and reads have failed since: the grants may have changed"
+	r := fixtureReportWith(t, analyze.Options{Hold: []string{why}})
+	if len(r.Warnings) == 0 || r.Warnings[0] != why {
+		t.Fatalf("warnings %q, want %q first", r.Warnings, why)
+	}
+	if r.Summary.Unused+r.Summary.Redundant > 0 || len(r.RemovableBindings)+len(r.Risks.Remove)+len(r.Risks.Narrow) > 0 {
+		t.Errorf("a held report proposes: summary %+v, %d removable bindings, %d remove and %d narrow rows",
+			r.Summary, len(r.RemovableBindings), len(r.Risks.Remove), len(r.Risks.Narrow))
+	}
+	var md bytes.Buffer
+	if err := WriteMarkdown(&md, r); err != nil {
+		t.Fatal(err)
+	}
+	if first := strings.Index(md.String(), "> **Warning:**"); first < 0 || !strings.HasPrefix(md.String()[first:], "> **Warning:** "+why) {
+		t.Errorf("the Markdown report does not warn of the hold first:\n%s", md.String())
+	}
+}
