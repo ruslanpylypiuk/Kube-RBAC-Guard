@@ -279,6 +279,22 @@ kubectl --context "$CTX" delete namespace demo
 
 Also record: the user names EKS writes for IAM principals (role sessions, access entries), the `eks:*` identities seen, the request count and the run's cost.
 
+## One cluster per name
+
+A database holds one window per `--cluster` name (`cluster` in the chart), and the window belongs to one cluster. The collector stores that cluster's identity with it: the UID of ClusterRole `cluster-admin`, read from the RBAC it lists anyway, so it costs no permission and no request. A collector of another cluster under the same name stops at its first flush, before it writes a row:
+
+```
+flush: cluster "default" in /data/kuberbacguard.db belongs to another cluster (UID 3f2a...); this one is 9c41...: pass --cluster a name of its own
+```
+
+Without the check the second cluster's requests merged into the first cluster's window, and the first cluster's weeks of observation stood in for grants the second had held for minutes, which could read `Unused`.
+
+- Give every cluster its own name when two collect into one database file.
+- A cluster rebuilt under its old name is a new cluster and is refused. Give it a new name; the old window stays as history.
+- If the cluster is the same and only `cluster-admin` was deleted and recreated, pass `--cluster-uid` with the stored UID from the message (in the chart, `extraArgs: [--cluster-uid=3f2a...]`) to keep the window.
+- A collector that reads no RBAC (`--no-snapshot`) knows no identity unless `--cluster-uid` gives one. It collects as before and claims nothing.
+- A database an older version wrote has no identity. The first flush of this version claims it.
+
 ## Web UI
 
 `kuberbacguard serve` shows which permissions each subject used, as a page and as `GET /api/v1/view`, and the [roles to generate](#generated-roles) for one. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It reads the collector's database read-only, and its one write is an [exception](#exceptions) into the same database; it never writes the cluster. It has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
