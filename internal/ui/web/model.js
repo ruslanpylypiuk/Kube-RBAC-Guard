@@ -143,7 +143,11 @@ export function reasonsText(why, max = 2) {
    once the uses the log cannot show are ruled out. */
 export function actionOf(row, wildcard) {
   const ref = o => `${o.kind} ${o.namespace ? o.namespace + '/' : ''}${o.name}`;
-  if (row.action === 'RemoveSubject') return { text: `Take it out of ${ref(row.binding)}`, note: 'Delete the binding if it has no other subject.' };
+  if (row.action === 'RemoveSubject') {
+    // nothing the binding grants was used by any of its subjects: it goes whole
+    const whole = row.whole || (row.node && row.node.removals.some(r => r.whole && bindingKey(r.binding.binding) === bindingKey(row.binding)));
+    return whole ? { text: `Delete ${ref(row.binding)}`, note: '' } : { text: `Take it out of ${ref(row.binding)}`, note: 'Delete the binding if it has no other subject.' };
+  }
   const check = row.why ? ', after checking for uses the log misses' : '', missed = row.why ? ` The log cannot show: ${reasonsText(row.why, 1)}.` : '';
   if (row.action === 'EditRole') {
     const where = row.targets.map(t => `${ref(t.role)}, rule ${t.ruleIndex}`).join('; ');
@@ -303,12 +307,14 @@ export function buildModel(view, idle) {
       removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding });
     }
   }
-  // subject -> its dangerous rows, in the lists of the Dangerous button
+  // subject -> its dangerous rows, in the lists of the Dangerous button; whole: the row's binding can be deleted, as
+  // the identity's removals say, the ones Kubernetes maintains aside
   const risks = report.risks || {}, dangers = new Map();
   for (const part of ['remove', 'narrow', 'review', 'kept']) for (const row of risks[part] || []) {
-    const k = subjectKey(row.subject);
+    const k = subjectKey(row.subject), bk = bindingKey(row.binding);
+    const b = bindingsOf(subjectBy.get(k)).find(x => bindingKey(x.binding) === bk), r = removable.get(k) && removable.get(k).get(bk);
     if (!dangers.has(k)) dangers.set(k, { remove: [], narrow: [], review: [], kept: [] });
-    dangers.get(k)[part].push({ ...row, names: namesOf(ruleOfRow(row, subjectBy.get(k))) });
+    dangers.get(k)[part].push({ ...row, names: namesOf(ruleOfRow(row, subjectBy.get(k))), whole: !!(r && r.whole && b && !managedBinding(b)) });
   }
   const nodes = [], byId = new Map(), running = new Set();
   const add = (node, ...ids) => {

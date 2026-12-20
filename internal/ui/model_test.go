@@ -424,22 +424,29 @@ func TestModelDangerLists(t *testing.T) {
 	var got map[string]struct {
 		N, Hidden              int
 		Remove, Narrow, Review []string
+		Panel                  []string
 	}
 	runModel(t, risksView(t), `const m = M.buildModel(view, '');
 const lists = hide => {
-  const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + Object.values(M.actionOf(r, wild)).join('. ');
+  const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + Object.values(M.actionOf(r, wild)).filter(Boolean).join('. ');
   return { n: d.n, hidden: d.hidden, remove: d.remove.map(name(false)), narrow: d.narrow.map(name(true)), review: d.review.map(r => r.node.id + ': ' + r.why) };
 };
-out({ on: lists(true), off: lists(false) });`, &got)
+// the pinned panel's card reads the node's own rows, which name no node
+out({ on: lists(true), off: lists(false), panel: { panel: [M.actionOf(m.byId.get('group/system:authenticated').dangers.remove[0], false).text] } });`, &got)
 	const (
-		everyone = "group/system:authenticated: list secrets. Take it out of ClusterRoleBinding all. Delete the binding if it has no other subject."
-		helm     = "kube-system/helm: list secrets. Take it out of ClusterRoleBinding all. Delete the binding if it has no other subject."
+		// no subject of the binding used it, so it goes whole
+		everyone = "group/system:authenticated: list secrets. Delete ClusterRoleBinding all"
+		helm     = "kube-system/helm: list secrets. Delete ClusterRoleBinding all"
 		ciRead   = "demo/ci: get, list secrets. Remove from Role demo/mixed, rule 0. No other identity needs it there."
 		ciCreate = "demo/ci: create, patch pods. Remove from Role demo/mixed, rule 1. No other identity needs it there."
 		ciAdmin  = "demo/ci: * *.*. Replace the wildcard in ClusterRole admin-ish, rule 0, after checking for uses the log misses. List only what the identity uses. No other identity needs it there. The log cannot show: " +
 			"verb * includes bind, checked when a binding is written, never logged as a request verb; +16 more."
 		review = "group/system:authenticated: held by every signed-in identity and every ServiceAccount"
 	)
+	if want := []string{"Delete ClusterRoleBinding all"}; !slices.Equal(got["panel"].Panel, want) {
+		t.Errorf("panel card %q, want %q", got["panel"].Panel, want)
+	}
+	delete(got, "panel")
 	for name, want := range map[string]struct {
 		n, hidden int
 		remove    []string
