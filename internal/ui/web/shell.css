@@ -1,0 +1,29 @@
+/* The page shell's controls that app.css does not style yet: the strips' buttons, the folded data-loss strip and the
+   Dangerous list's filter and tabs. */
+
+/* a strip's action: a link-like button after its text */
+#notice .link, #loss .link { flex: none; max-width: 42%; font-size: 12.5px; line-height: 1.45; }
+#notice .link { margin-right: 4px; }
+#loss .link { align-self: flex-start; }
+
+/* the data-loss strip folded to one line: the first cause, and how many more */
+#loss:not(.open) #lossText p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#lossText .more { color: var(--muted); }
+
+/* the Dangerous list as tall as the window, its head and foot in view while the rows scroll */
+#riskList { max-height: calc(100vh - 84px); }
+#riskList .risk-head { position: sticky; top: 0; z-index: 1; padding-bottom: 8px; background: var(--raised); border-bottom: 1px solid var(--line); }
+#riskSum { margin-left: 6px; color: var(--muted); font-weight: 400; }
+#riskQ {
+  display: block; width: calc(100% - 32px); height: 30px; margin: 8px 16px 0; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--well); caret-color: var(--accent);
+}
+#riskQ::placeholder { color: var(--muted); }
+#riskQ:focus { outline: none; border-color: var(--accent); }
+#riskTabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px 0; }
+#riskList #riskTabs button { flex: none; width: auto; gap: 6px; padding: 4px 10px; border-radius: 8px; color: var(--muted); }
+#riskList #riskTabs button[aria-selected="true"] { background: var(--line); color: var(--ink); }
+#riskTabs .n { font-variant-numeric: tabular-nums; }
+#riskParts section { margin-top: 0; border-top: 0; }
+#riskParts > p.short { padding-top: 10px; }
+#riskList .foot-row { position: sticky; bottom: 0; background: var(--raised); }

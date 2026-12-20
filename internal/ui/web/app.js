@@ -2,18 +2,22 @@
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, changeException } from './data.js';
 import {
-  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
+  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, coveredOf, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
+  lengthText,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
 import { drawPanel, handleCopy, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY } from './panel.js';
 
-const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed';
-/* The idle threshold with none in the link. Weekly jobs, such as backups and reports, are the longest common regular
-   cadence: 3 days flags them as unused, and a month delays every finding by a month. 'all' in the link is the whole window. */
-const DEFAULT_IDLE = '7d';
+const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed', LOSS_KEY = 'krg-loss-open';
+/* The idle threshold with none in the link, once the audit log covers it. Weekly jobs, such as backups and reports, are
+   the longest common regular cadence: 3 days flags them as unused, and a month delays every finding by a month. Until the
+   log covers a week the whole window is shown instead, since a week would call nothing unused. 'all' in the link is the
+   whole window. */
+// boot.js asks for the view with it before this module runs
+const DEFAULT_IDLE = '7d', DEFAULT_IDLE_MS = 7 * 24 * 3600e3;
 // shorter than this, the audit window misses permissions used daily or weekly
 const SHORT_WINDOW_MS = 7 * 24 * 3600e3;
 const POLL_MS = 60000, POLL_WAITING_MS = 10000;
@@ -22,27 +26,38 @@ const search = $('#q'), results = $('#results'), idleSel = $('#idle');
 
 /* UI state, mirrored in the URL hash so every screen can be linked and screenshotted. */
 // cam: the camera the user moved to, { k: zoom relative to fit, cx, cy: the map point at the window's centre }
-const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', cam: null };
+// idleAuto: no threshold in the link, so the page picks one from how long the log covers
+const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', idleAuto: true, cam: null };
 let raw = null;   // the view as the server sent it
 let rawIdle = ''; // the idle preset it was fetched with
 let rawTag = '';  // its entity tag, sent with each poll
 let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
 let readOnly = false; // the server refuses exceptions, so the page offers none
+let covered = NaN;    // how long the audit log covered, in ms, once a view has said
 let pollTimer = 0, statusAction = null;
 
 const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
+const store = (key, value) => { try { if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch { /* private mode: for this page only */ } };
 const storedTheme = () => stored(THEME_KEY);
+// kept: a media query list nothing refers to is collected, and its change listener with it
+const lightScheme = matchMedia('(prefers-color-scheme: light)');
+const systemTheme = () => lightScheme.matches ? 'light' : 'dark';
+// picked here before, or named by the link: until then the theme follows the system's and the link leaves it out
+const themePicked = () => !!storedTheme() || new URLSearchParams(location.hash.slice(1)).has('theme');
+const autoIdle = () => covered < DEFAULT_IDLE_MS ? '' : DEFAULT_IDLE;
 function readHash() {
   const o = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
-  st.theme = [o.theme, storedTheme(), 'dark'].find(t => t === 'dark' || t === 'light');
+  st.theme = [o.theme, storedTheme()].find(t => t === 'dark' || t === 'light') || systemTheme();
   st.hideSystem = o.system !== 'show';
   st.hover = o.hover || null;
   st.pin = o.pin || null;
   st.ns = o.ns || null;
   st.query = o.q || '';
   // checked against the server's presets once a view has them; before, a wrong one is answered 400 and dropped
-  st.idle = o.idle === 'all' ? '' : o.idle && (!M || M.idlePresets.some(p => p.name === o.idle)) ? o.idle : DEFAULT_IDLE;
+  const known = !!o.idle && o.idle !== 'all' && (!M || M.idlePresets.some(p => p.name === o.idle));
+  st.idleAuto = o.idle !== 'all' && !known;
+  st.idle = o.idle === 'all' ? '' : known ? o.idle : autoIdle();
   const k = +o.zoom, at = (o.at || '').split(',').map(Number);
   st.cam = k > 0 && at.length === 2 && at.every(Number.isFinite) ? { k, cx: at[0], cy: at[1] } : null;
   document.documentElement.dataset.theme = st.theme;
@@ -51,16 +66,23 @@ function writeHash() {
   const enc = v => encodeURIComponent(v).replace(/%2F/g, '/').replace(/%3A/g, ':');
   const parts = [];
   if (!st.hideSystem) parts.push('system=show');
-  if (st.idle !== DEFAULT_IDLE) parts.push('idle=' + (st.idle || 'all'));
+  if (!st.idleAuto) parts.push('idle=' + (st.idle || 'all'));
   if (st.ns && L && L.crowded) parts.push('ns=' + enc(st.ns));
   if (st.cam) parts.push(`zoom=${st.cam.k.toFixed(2)}`, `at=${Math.round(st.cam.cx)},${Math.round(st.cam.cy)}`);
   if (st.pin) parts.push('pin=' + enc(st.pin));
-  if (st.theme !== 'dark') parts.push('theme=' + st.theme);
-  history.replaceState(null, '', location.pathname + location.search + (parts.length ? '#' + parts.join('&') : ''));
+  if (themePicked() && st.theme !== systemTheme()) parts.push('theme=' + st.theme);
+  // hover calls this on every move, and browsers limit how often a page may replace its URL
+  const hash = parts.length ? '#' + parts.join('&') : '';
+  if (hash !== location.hash) history.replaceState(null, '', location.pathname + location.search + hash);
 }
+/* Until the user picks a theme, it follows the system's. */
+lightScheme.addEventListener('change', () => {
+  if (!themePicked()) st.theme = document.documentElement.dataset.theme = systemTheme();
+});
 
 /* ---------- status: nothing to draw yet, or the view could not be loaded ---------- */
 function showStatus(kind, title, text, action) {
+  loaded();
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
   $('#foot').hidden = true;
@@ -78,12 +100,22 @@ function showStatus(kind, title, text, action) {
   if (action) $('#statusAction').textContent = action.label;
 }
 $('#statusAction').addEventListener('click', () => statusAction && statusAction());
+/* The page opens on a loading status; a first view that takes a while says why. */
+const slow = setTimeout(() => {
+  $('#statusText').textContent = 'Still loading. The server reads the audit data and lists the cluster\'s RBAC and workloads, which takes longer on a large cluster.';
+}, 5000);
+function loaded() {
+  clearTimeout(slow);
+  $('#stage').removeAttribute('aria-busy');
+}
 
 /* ---------- from view to screen ---------- */
 function render() {
   const view = raw;
   const report = (view && view.report) || {};
-  $('#cluster').textContent = report.cluster || '';
+  const cluster = report.cluster || '';
+  $('#cluster').textContent = $('#cluster').title = cluster;
+  document.title = cluster ? `${cluster} · KubeRBACGuard` : 'KubeRBACGuard';
   if (view && view.unusable) {
     M = null;
     showStatus('failed', 'No request was credited', `${view.unusable} This page checks again every few seconds.`);
@@ -130,6 +162,7 @@ function redraw() {
       { label: 'Show system identities', run: () => showSystem() });
     return;
   }
+  loaded();
   $('#status').hidden = true;
   $('#foot').hidden = false;
   document.body.classList.remove('blank');
@@ -155,18 +188,22 @@ function showSystem() {
   redraw();
 }
 
-/* Offers every threshold. One as long as the window or longer covers the whole of it, and its option says so while the
-   list is open; closed, the picker shows the short name, so the header keeps its room. */
+/* "Unused means" never in the log, or idle for one of the thresholds. One as long as the time the log covered or longer
+   calls nothing unused, and its option says so while the list is open; closed, the picker shows the short name, so the
+   header keeps its room. */
 function drawIdle() {
-  const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
-  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) st.idle = DEFAULT_IDLE;
-  idleSel.innerHTML = '<option value="all">Whole window</option>' + M.idlePresets.map(p => `<option value="${esc(p.name)}" data-short="${esc(p.label)}"`
-    + ` data-long="${esc(p.label + (ms > 0 && p.ms >= ms ? ` (longer than the ${M.observed} observed)` : ''))}">${esc(p.label)}</option>`).join('');
+  const ms = M.coveredMs;
+  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) { st.idle = autoIdle(); st.idleAuto = true; }
+  idleSel.innerHTML = '<option value="all">never in the log</option>' + M.idlePresets.map(p => `<option value="${esc(p.name)}" data-short="idle ${esc(p.label)}"`
+    + ` data-long="${esc(`idle ${p.label}` + (ms > 0 && p.ms >= ms ? ` (longer than the ${M.observed} the log covers)` : ''))}">idle ${esc(p.label)}</option>`).join('');
   idleSel.value = st.idle || 'all';
   idleHints(false);
   $('#idleBox').classList.toggle('on', !!st.idle);
-  idleSel.title = M.preset && !M.idle ? `${M.preset.label} is longer than the ${M.observed} observed: the whole window counts` : '';
+  idleSel.title = blocked() ? `The log covers ${M.observed}, less than ${M.preset.label}: nothing counts as unused yet` : '';
 }
+/* A threshold longer than the time the log covered: the server calls nothing unused. One exactly as long leaves the
+   window as it was too, but counts it whole. */
+const blocked = () => !!(M && M.preset && !M.idle && !(M.coveredMs >= M.preset.ms));
 // long: the options as the list shows them while it opens; the picker keeps its closed width meanwhile
 function idleHints(long) {
   idleSel.style.width = long ? idleSel.offsetWidth + 'px' : '';
@@ -176,39 +213,72 @@ idleSel.addEventListener('pointerdown', () => idleHints(true));
 idleSel.addEventListener('keydown', e => { if ([' ', 'Enter', 'ArrowDown', 'ArrowUp', 'F4'].includes(e.key)) idleHints(true); });
 idleSel.addEventListener('blur', () => idleHints(false));
 
-/* Warnings that the inputs may not support the findings, then activity the collector missed, which may show as never
-   used: always in front, never dismissed.
-   Until the collector has seen a week, says that rarer use looks like no use: dismissed once per collection. */
+/* Warnings that the inputs may not support the findings, then activity the collector missed, which may show as unused:
+   always in front, never dismissed, but one line until opened, which is remembered per collection.
+   Until the log covers a week, says that rarer use looks like no use: dismissed once per collection. A threshold longer
+   than the log calls nothing unused: that one says how to see the window instead, and stays. */
 const noticeKey = () => `${M.report.cluster}@${observedWindow(M.report.window).start}`;
+let noticeIdle = null; // the threshold the notice's button switches to
 function drawNotice() {
-  // not every line is missing activity: object names not recorded is missing detail
-  const warnings = (M.report.warnings || []).map(line => `<p><b>Warning.</b> ${esc(line)}</p>`);
-  const loss = M.dataLoss.map((line, i) => `<p>${i ? '' : '<b>The audit data is incomplete.</b> '}${esc(line)}</p>`);
-  $('#lossText').innerHTML = warnings.concat(loss).join('');
-  $('#loss').hidden = !warnings.length && !loss.length;
-  const short = shortWindow();
-  // a threshold longer than the log: the server calls nothing unused, so say why and how to see the short window
-  $('#noticeText').innerHTML = !short ? '' : M.preset && !M.idle
-    ? `<b>Observed for ${esc(short)}, less than the ${esc(M.preset.label)} threshold.</b> Nothing can be called unused yet. Pick Whole window to see what went unused in the ${esc(short)}.`
-    : `<b>Observed for ${esc(short)}.</b> Permissions used less often, such as by daily jobs or weekly backups, show as never used. `
-      + 'Collect for at least 7 days before removing anything.';
-  $('#notice').hidden = !short || stored(NOTICE_KEY) === noticeKey();
+  drawLoss();
+  const short = shortWindow(), stuck = blocked();
+  let text = '';
+  noticeIdle = null;
+  if (stuck) {
+    text = `<b>The audit log covers ${esc(M.observed)}, less than the ${esc(M.preset.label)} threshold,</b> so nothing counts as unused yet.`;
+    noticeIdle = { idle: '', label: `Show what went unused in the ${M.observed}` };
+  } else if (short && !M.preset) {
+    text = `<b>Only ${esc(short)} of audit log so far,</b> so this shows everything it never saw used: weekly jobs may show as unused until it covers a week.`;
+    noticeIdle = { idle: DEFAULT_IDLE, label: `Use the ${lengthText(DEFAULT_IDLE_MS).label} threshold` };
+  } else if (short) {
+    text = `<b>Only ${esc(short)} of audit log so far,</b> so uses rarer than that, such as weekly jobs, show as unused until it covers a week.`;
+  }
+  $('#noticeText').innerHTML = text;
+  $('#noticeAction').hidden = !noticeIdle;
+  if (noticeIdle) $('#noticeAction').textContent = noticeIdle.label;
+  $('#noticeClose').hidden = stuck;
+  $('#notice').hidden = !text || (!stuck && stored(NOTICE_KEY) === noticeKey());
 }
-/* The length of a window too short to act on, else ''. */
-function shortWindow() {
-  const w = observedWindow(M.report.window), ms = new Date(w.end) - new Date(w.start);
-  return ms > 0 && ms < SHORT_WINDOW_MS ? span(w) : '';
-}
+/* How long the log covered, when that is too short to act on, else ''. */
+const shortWindow = () => M.coveredMs > 0 && M.coveredMs < SHORT_WINDOW_MS ? M.observed : '';
 $('#noticeClose').addEventListener('click', () => {
-  try { localStorage.setItem(NOTICE_KEY, noticeKey()); } catch { /* private mode: dismissed for this page */ }
+  store(NOTICE_KEY, noticeKey());
   $('#notice').hidden = true;
   if (M) redraw();
 });
+$('#noticeAction').addEventListener('click', () => { if (noticeIdle) switchIdle(noticeIdle.idle); });
+
+/* One line, the first of them, until opened. */
+function drawLoss() {
+  // not every line is missing activity: object names not recorded is missing detail
+  const lines = (M.report.warnings || []).map(line => ['Warning.', line])
+    .concat(M.dataLoss.map((line, i) => [i ? '' : 'The audit data is incomplete.', line]));
+  $('#loss').hidden = !lines.length;
+  if (!lines.length) return;
+  const open = stored(LOSS_KEY) === noticeKey(), [head, first] = lines[0];
+  // the cause, without the list of times or names after it
+  const cause = first.split(': ')[0].replace(/[^.]$/, '$&.');
+  const more = lines.length > 1 || cause.length < first.length;
+  $('#loss').classList.toggle('open', open || !more);
+  $('#lossText').innerHTML = open || !more ? lines.map(([b, line]) => `<p>${b ? `<b>${esc(b)}</b> ` : ''}${esc(line)}</p>`).join('')
+    : `<p><b>${esc(head)}</b> ${esc(cause)}${lines.length > 1 ? ` <span class="more">${plural(lines.length - 1, 'more note')}</span>` : ''}</p>`;
+  $('#lossMore').hidden = !more;
+  $('#lossMore').textContent = open ? 'Show less' : 'Details';
+  $('#lossMore').setAttribute('aria-expanded', String(open));
+}
+$('#lossMore').addEventListener('click', () => {
+  if (!M) return;
+  store(LOSS_KEY, stored(LOSS_KEY) === noticeKey() ? null : noticeKey());
+  drawLoss();
+  redraw();
+});
+// a pin narrows the strips, and narrower they may wrap to more lines: what sits under them moves down with them
+new ResizeObserver(() => document.body.style.setProperty('--notices-h', $('#notices').offsetHeight + 'px')).observe($('#notices'));
 
 /* focused is the node whose chain is shown, if any. */
 function drawLegend(focused) {
   const w = M.report.window || {};
-  const idle = M.idle ? ` · unused if idle for ${M.preset.label}` : M.preset ? ` · shorter than the ${M.preset.label} threshold` : '';
+  const idle = M.idle ? ` · unused means idle ${M.preset.label}` : blocked() ? ` · shorter than the ${M.preset.label} threshold` : '';
   const updated = raw.generatedAt ? ` · updated ${new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
@@ -216,11 +286,17 @@ function drawLegend(focused) {
       + (focused.stats.danger ? `<span><i class="chip unused danger">${markHtml('danger')}get</i>dangerous, look here first</span>` : '')
       + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: unused, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
-      + `<span><i class="chip unobs">get</i>not observable, keep</span>`
+      + `<span><i class="chip unobs">get</i>unobservable, keep</span>`
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg><span>share of granted permissions ${M.unusedLabel}<span class="aside">, roles Kubernetes manages aside</span></span></span>`
-      + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>identity without a running pod</span>`
+      + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>${M.workloadsRead ? 'identity without a running pod' : 'identity (workloads were not read)'}</span>`
       + (L && L.visible.some(n => n.atRisk) ? `<span>${markHtml('danger')}dangerous access</span>` : '')
-      + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${span(observedWindow(w))} of audit log${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
+      + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${esc(logText())}${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
+}
+
+/* "2h 29m of audit log", and the span it is spread over when that is longer. */
+function logText() {
+  const w = observedWindow(M.report.window || {}), all = span(w);
+  return `${M.observed} of audit log` + (new Date(w.end) - new Date(w.start) > M.coveredMs && all !== M.observed ? ` over ${all}` : '');
 }
 
 /* ---------- focus: hover peeks, click pins ---------- */
@@ -502,19 +578,41 @@ chainEl.addEventListener('pointerout', e => {
 panel.addEventListener('click', e => {
   if (e.target.closest('.close')) return pin(null, true);
   const more = e.target.closest('[data-grid-more]');
-  if (more) {
-    const rest = more.closest('.rule').querySelector('tbody.more');
-    rest.hidden = !rest.hidden;
-    more.setAttribute('aria-expanded', String(!rest.hidden));
-    more.textContent = rest.hidden ? showAll(more.dataset.gridMore) : 'Show fewer';
-    return;
-  }
+  if (more) return showGrid(more, more.getAttribute('aria-expanded') !== 'true');
   const except = e.target.closest('button[data-except]'), remove = e.target.closest('button[data-remove]');
   if (except) return openExcept(except);
   if (remove) return removeException(remove);
   const button = e.target.closest('button.copy');
   if (button && M && M.byId.has(st.pin)) handleCopy(button, M.byId.get(st.pin));
 });
+
+/* more is the button under a rule grid that shows the rows past the first few, or hides them again. */
+function showGrid(more, open) {
+  more.closest('.rule').querySelector('tbody.more').hidden = !open;
+  more.setAttribute('aria-expanded', String(open));
+  more.textContent = open ? 'Show fewer' : showAll(more.dataset.gridMore);
+}
+
+/* What drawing root anew would lose: its scroll, the grids shown in full, the open details and the focus. Returns what
+   puts them back, each where the same thing is drawn again. */
+function keepState(root) {
+  const FOCUSABLE = 'button, summary, input, [tabindex]';
+  const sig = el => el.tagName + JSON.stringify(el.dataset) + el.textContent.trim().slice(0, 80);
+  const active = document.activeElement, items = [...root.querySelectorAll(FOCUSABLE)];
+  const at = root.contains(active) ? items.indexOf(active) : -1, was = at >= 0 ? sig(active) : '';
+  const grids = [...root.querySelectorAll('[data-grid-more]')].map(b => b.getAttribute('aria-expanded') === 'true' && b.dataset.gridMore);
+  const open = [...root.querySelectorAll('details')].map(d => d.open && d.querySelector('summary').textContent);
+  const scroll = root.scrollTop;
+  return () => {
+    [...root.querySelectorAll('[data-grid-more]')].forEach((b, i) => { if (grids[i] && grids[i] === b.dataset.gridMore) showGrid(b, true); });
+    [...root.querySelectorAll('details')].forEach((d, i) => { if (open[i] && open[i] === d.querySelector('summary').textContent) d.open = true; });
+    root.scrollTop = scroll;
+    if (at < 0 || !document.body.contains(root)) return;
+    // the same control, the one nearest where it was when there are several alike
+    const same = [...root.querySelectorAll(FOCUSABLE)].map((el, i) => ({ el, d: Math.abs(i - at) })).filter(x => sig(x.el) === was);
+    if (same.length) same.sort((a, b) => a.d - b.d)[0].el.focus({ preventScroll: true });
+  };
+}
 
 /* ---------- exceptions: added from the pinned panel and chain, removed there and from the list in the header ---------- */
 const dlg = $('#except'), toasts = $('#toasts');
@@ -629,16 +727,16 @@ dlg.addEventListener('submit', async e => {
   const all = target.kind === 'subject' || (!!form.elements.scope && form.elements.scope.value === 'subject');
   const duration = form.elements.duration.value, reason = form.elements.reason.value.trim();
   // a verb of the chain may stand for several permissions: one exception each
-  const bodies = all ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies;
+  const bodies = (all ? [{ subject: target.bodies[0].subject, scope: { kind: 'subject' } }] : target.bodies).map(body => ({ ...body, duration, reason }));
   const label = primary.textContent, created = [];
   busy(form, true);
   form.setAttribute('aria-busy', 'true');
   primary.textContent = 'Saving…';
   try {
-    for (const body of bodies) created.push(await changeException('POST', { body: { ...body, duration, reason } }));
+    created.push(...await saveExceptions(bodies));
   } catch (err) {
-    const msg = err.message || String(err);
-    error.textContent = created.length ? `${msg} ${created.length} of ${bodies.length} were saved; saving again replaces them.` : msg;
+    const msg = err.message || String(err), saved = err.created || [];
+    error.textContent = saved.length ? `${msg} ${saved.length} of ${bodies.length} were saved; saving again replaces them.` : msg;
     error.hidden = false;
     busy(form, false);
     form.removeAttribute('aria-busy');
@@ -703,11 +801,26 @@ toasts.addEventListener('click', async e => {
 });
 toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); hideToast(); } });
 
+/* Several exceptions in one request, all checked before any is kept. A server from before lists were taken cannot decode
+   one: then one request each, and an error says how many were saved. */
+async function saveExceptions(bodies) {
+  if (bodies.length > 1) {
+    try { return await changeException('POST', { body: bodies }); } catch (err) { if (!(err.status === 400 && /cannot unmarshal array/.test(err.message))) throw err; }
+  }
+  const created = [];
+  for (const body of bodies) {
+    try { created.push(await changeException('POST', { body })); } catch (err) { throw Object.assign(err, { created }); }
+  }
+  return created;
+}
 async function removeAll(ids) {
   // already removed elsewhere is as good as undone
-  for (const id of ids) {
-    try { await changeException('DELETE', { id }); } catch (err) { if (err.status !== 404) throw err; }
+  const gone = err => { if (err.status !== 404) throw err; };
+  if (ids.length > 1) {
+    // a server from before lists were taken has no such route
+    try { return await changeException('DELETE', { ids }); } catch (err) { if (err.status !== 405) return gone(err); }
   }
+  for (const id of ids) await changeException('DELETE', { id }).catch(gone);
 }
 /* Removes exception e; the toast's Undo puts it back as it was: its scope, reason and end date. */
 async function removeOne(e, origin) {
@@ -736,23 +849,31 @@ async function removeException(button) {
 /* ---------- controls ---------- */
 $('#up').addEventListener('click', () => openNamespace(null));
 $('#sys').addEventListener('change', e => { if (M) { setHideSystem(e.target.checked); redraw(); } else st.hideSystem = e.target.checked; });
-idleSel.addEventListener('change', async () => {
+idleSel.addEventListener('change', () => {
   idleHints(false);
-  st.idle = idleSel.value === 'all' ? '' : idleSel.value;
+  switchIdle(idleSel.value === 'all' ? '' : idleSel.value);
+});
+/* idle is a preset's name, or '' for the whole window: the user's pick, kept in the link. */
+async function switchIdle(idle) {
+  const auto = st.idleAuto, was = st.idle;
+  st.idle = idle;
+  st.idleAuto = false;
+  idleSel.value = idle || 'all';
   writeHash();
   $('#idleBox').classList.add('busy');
-  const asked = idleSel.selectedOptions[0].dataset.short || 'whole window';
+  const asked = idleSel.selectedOptions[0].dataset.short || 'never in the log';
   try {
     await load();
   } catch (err) {
-    st.idle = rawIdle;
-    idleSel.value = rawIdle || 'all';
+    st.idle = was;
+    st.idleAuto = auto;
+    idleSel.value = was || 'all';
     writeHash();
-    markStale(err, `Could not switch to ${asked === 'whole window' ? 'the whole window' : asked}.`);
+    markStale(err, `Could not switch to unused means ${asked}.`);
   } finally {
     $('#idleBox').classList.remove('busy');
   }
-});
+}
 /* Below 600px the threshold, the switch and the theme wait behind a menu button. */
 const menuBtn = $('#menuBtn'), settings = $('#settings');
 function showMenu(open, focus = false) {
@@ -798,7 +919,7 @@ function applySearch() {
     : `<li role="option" id="r${i}" data-id="${esc(o.node.id)}" aria-selected="${i === selected}">${iconHtml(o.node.kind)}<span class="name" title="${esc(o.node.name)}">${esc(o.node.name)}</span>`
       + `<span class="meta">${esc(term ? where(o.node) + (o.via ? ' · ' + o.via : '') : o.via)}</span></li>`;
   results.innerHTML = (term ? '' : '<li class="head" role="presentation">Most to remove</li>') + (options.length ? options.map(row).join('')
-    : `<li class="none">Nothing named “${esc(term)}”. Try a workload, namespace, account, role or resource.</li>`);
+    : `<li class="none">Nothing named “${esc(term)}”. Try a workload, namespace, identity, role or resource.</li>`);
   if (open && options.length) search.setAttribute('aria-activedescendant', 'r' + selected);
   else search.removeAttribute('aria-activedescendant');
 }
@@ -828,19 +949,27 @@ results.addEventListener('pointerdown', e => {
 
 /* ---------- the header's lists: dangerous permissions, removal candidates and exceptions, each behind a button ---------- */
 const popovers = [];
-/* A list that opens under its button, one at a time, kept inside the window; the arrow keys move between its buttons. */
-function popover(btn, box) {
+/* A list that opens under its button, one at a time, kept inside the window; the arrow keys move between its buttons.
+   fill draws its content: when it opens, and when the data changes while it is open; a closed one waits to be opened. */
+function popover(btn, box, fill) {
   const p = {
     btn, box,
     show(open, focus = false) {
       if (open) for (const other of popovers) if (other !== p) other.show(false);
+      if (open && box.hidden) fill(true);
       box.hidden = !open;
       btn.setAttribute('aria-expanded', String(open));
       if (open) {
         const at = btn.parentElement.getBoundingClientRect().left;
         box.style.left = clamp(btn.getBoundingClientRect().right - box.offsetWidth, 16, innerWidth - box.offsetWidth - 16) - at + 'px';
       }
-      if (open && focus) { const first = box.querySelector('button:not(:disabled)'); if (first) first.focus(); }
+      if (open && focus) { const first = box.querySelector('[role="tab"][aria-selected="true"]') || box.querySelector('button:not(:disabled)'); if (first) first.focus(); }
+    },
+    update() {
+      if (box.hidden) return;
+      const back = keepState(box);
+      fill(false);
+      back();
     },
   };
   btn.addEventListener('click', e => p.show(box.hidden, e.detail === 0));
@@ -860,11 +989,34 @@ addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidd
    with the safe thing to do or why there is none; then those an exception keeps, with who excepted them and until when, so
    an exception never hides a danger. A pick flies to the identity and pins it. What is left out is always counted, so an
    empty list does not read as nothing dangerous. */
-const riskBtn = $('#riskBtn'), riskList = $('#riskList'), risks = popover(riskBtn, riskList);
+const riskBtn = $('#riskBtn'), riskList = $('#riskList'), riskQ = $('#riskQ'), risks = popover(riskBtn, riskList, fillDangers);
+let dangers = null;            // the lists as the switch leaves them
+let riskTab = '', riskTerm = ''; // the section shown, and the filter
+const RISK_PARTS = [['remove', 'Remove'], ['narrow', 'Narrow'], ['review', 'Review'], ['kept', 'Excepted']];
 function drawDangers() {
-  const d = dangerLists(M, st.hideSystem), { catalogue, managed } = M.report.risks, short = shortWindow();
+  const d = dangers = dangerLists(M, st.hideSystem);
+  const who = new Set([...d.remove, ...d.narrow, ...d.review].map(r => r.node.id)).size;
   $('#riskN').textContent = d.n;
-  riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} to remove, narrow or review`);
+  riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')} to remove, narrow or review`);
+  $('#riskSum').textContent = d.n ? `${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')}` : '';
+  risks.update();
+}
+/* What a row is found by: the identity, its namespace, the permissions, the danger and its level, the binding and role. */
+const riskWords = r => [r.node.name, r.node.ns, r.subject.name, r.level, permissionsText(r.permissions, Infinity), dangerText(r.ids[0], M.report.risks.catalogue, r.names),
+  r.binding.name, r.role.name].join('\n').toLowerCase();
+/* opening: the list just opened, so it shows the first section with rows. */
+function fillDangers(opening) {
+  const d = dangers, term = riskTerm.trim().toLowerCase();
+  const rows = Object.fromEntries(RISK_PARTS.map(([key]) => [key, term ? d[key].filter(r => riskWords(r).includes(term)) : d[key]]));
+  if (opening || !RISK_PARTS.some(([key]) => key === riskTab)) riskTab = (RISK_PARTS.find(([key]) => rows[key].length) || RISK_PARTS[0])[0];
+  $('#riskTabs').innerHTML = RISK_PARTS.map(([key, title]) => `<button type="button" role="tab" id="risk-${key}" data-tab="${key}" aria-controls="riskParts"`
+    + ` aria-selected="${key === riskTab}" tabindex="${key === riskTab ? 0 : -1}">${title} <b class="n">${rows[key].length}</b></button>`).join('');
+  $('#riskParts').setAttribute('aria-labelledby', 'risk-' + riskTab);
+  $('#riskParts').innerHTML = dangerPart(riskTab, rows[riskTab], term);
+}
+/* One section of the list: by identity, those with a Critical grant first. */
+function dangerPart(key, rows, term) {
+  const d = dangers, { catalogue, managed } = M.report.risks, short = shortWindow(), stuck = blocked();
   const row = (r, { text, note }) => {
     const from = `${r.role.kind} ${r.role.name}, rule ${r.ruleIndex}, via ${r.binding.kind} ${r.binding.name}.`;
     return `<li><button type="button" data-id="${esc(r.node.id)}" title="${esc([...r.ids.slice(1).map(id => catalogue[id]), note, from].filter(Boolean).join(' '))}">`
@@ -876,43 +1028,81 @@ function drawDangers() {
     const about = s.kind + (s.name === node.name ? '' : ` ${s.name}`) + (s.namespace ? ` in ${s.namespace}` : '') + (everyone ? ', everyone' : '');
     return `<h4>${iconHtml(node.kind)}<b>${esc(node.name)}</b><span title="${esc(about)}">${esc(about)}</span></h4>`;
   };
-  const part = (title, intro, rows, action) => rows.length ? `<section><h3>${title} <b class="n">${rows.length}</b><span>${esc(intro)}</span></h3>`
-    + byIdentity(rows).map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') + '</section>' : '';
+  // a threshold longer than the log puts every unused danger here for the same reason: said once, above the rows
+  const why = r => {
+    const rest = stuck ? r.why.split('; ').filter(x => !/idle threshold/.test(x)).join('; ') : r.why;
+    return sentence(rest ? reasonsText(rest) : `unused in the ${M.observed} the log covers`);
+  };
+  const intro = {
+    remove: short ? '' : M.unusedLabel, narrow: 'wildcards whose dangerous part is unused',
+    review: 'the audit log cannot tell, or everyone holds it', kept: 'still dangerous, kept by an exception',
+  }[key];
+  const action = { remove: r => actionOf(r, false), narrow: r => actionOf(r, true), review: r => ({ text: why(r), note: '' }), kept: r => ({ text: keptText(r, M.exceptions), note: '' }) }[key];
+  const worst = g => g.some(r => r.level === 'Critical') ? 0 : 1;
+  const groups = byIdentity(rows).map((g, i) => ({ g, i })).sort((a, b) => worst(a.g) - worst(b.g) || a.i - b.i).map(x => x.g);
   const left = managed ? `${managed} managed by Kubernetes` : '';
-  $('#riskParts').innerHTML = (short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
-    + (part('Remove', short ? '' : M.unusedLabel, d.remove, r => actionOf(r, false))
-      + part('Narrow', 'wildcards whose dangerous part is unused', d.narrow, r => actionOf(r, true))
-      + part('Review', 'the audit log cannot tell, or everyone holds it', d.review, r => ({ text: sentence(reasonsText(r.why)), note: '' }))
-      || '<section><p>None to remove, narrow or review.</p></section>')
-    + part('Excepted', 'still dangerous, kept by an exception', d.kept, r => ({ text: keptText(r, M.exceptions), note: '' }))
+  const empty = term ? `Nothing here matches “${esc(term)}”.` : key === 'kept' ? 'No exception keeps a dangerous permission.' : `None to ${key}.`;
+  return (stuck ? `<p class="short">The audit log covers ${esc(M.observed)}, less than the ${esc(M.preset.label)} threshold, so nothing dangerous counts as unused yet.</p>`
+    : short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
+    + `<section>${intro ? `<h3><span>${esc(sentence(intro))}</span></h3>` : ''}`
+    + (groups.length ? groups.map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') : `<p>${empty}</p>`)
+    + '</section>'
     + `<div class="foot-row"><span>${left ? `Not listed: ${left}. ` : ''}Deletes and custom resources are not checked.</span>`
     + (d.hidden ? `<button type="button" data-unhide>Show ${d.hidden} in system identities</button>` : '') + '</div>';
 }
+riskQ.addEventListener('input', () => { riskTerm = riskQ.value; fillDangers(false); });
+$('#riskTabs').addEventListener('click', e => {
+  const tab = e.target.closest('[data-tab]');
+  if (!tab) return;
+  riskTab = tab.dataset.tab;
+  fillDangers(false);
+  riskList.scrollTop = 0;
+  riskList.querySelector(`[data-tab="${riskTab}"]`).focus();
+});
+// the arrow keys move between the tabs, as in any tab list
+$('#riskTabs').addEventListener('keydown', e => {
+  const tabs = [...riskList.querySelectorAll('[data-tab]')], at = tabs.indexOf(document.activeElement);
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (at < 0 || !step) return;
+  e.preventDefault();
+  tabs[(at + step + tabs.length) % tabs.length].click();
+});
 riskList.addEventListener('click', e => {
+  if (e.target.closest('[data-tab]')) return;
   const item = e.target.closest('button[data-id]');
   if (item) { risks.show(false); pin(item.dataset.id, true); }
   else if (e.target.closest('[data-unhide]')) {
     showSystem();
     riskList.scrollTop = 0;
-    const first = riskList.querySelector('button');
+    const first = riskList.querySelector('#riskParts button');
     if (first) first.focus();
   }
 });
 
 /* The removal candidates, most to remove first, as the switch leaves them; a last row counts those it hides and shows
    them. A pick flies to it and pins it. */
-const candsBtn = $('#candsBtn'), candList = $('#candList'), cands = popover(candsBtn, candList);
+const candsBtn = $('#candsBtn'), candList = $('#candList'), cands = popover(candsBtn, candList, fillCandidates);
+let candidates = { ranked: [], hidden: 0 };
 function drawCandidates() {
   const all = rankCandidates(M.nodes), ranked = all.filter(shownBySwitch), hidden = all.length - ranked.length;
-  const label = plural(ranked.length, 'removal candidate');
-  $('#candsN').textContent = ranked.length;
+  candidates = { ranked, hidden };
+  const label = plural(ranked.length, 'removal candidate'), more = hidden ? `${hidden} in system identities, which the switch hides` : '';
+  // a threshold longer than the log calls nothing unused: no count, rather than a 0 that reads as nothing to remove
+  $('#candsN').textContent = blocked() ? '–' : ranked.length;
+  $('.cands-label').textContent = !ranked.length && hidden ? `removal candidates, ${hidden} hidden` : 'removal candidates';
   candsBtn.disabled = !all.length;
-  candsBtn.setAttribute('aria-label', label);
-  candsBtn.title = ranked.length ? `${label}: identities with permissions ${M.unusedLabel}` : `No removal candidates${M.within}`;
+  candsBtn.setAttribute('aria-label', blocked() ? 'Removal candidates: none yet' : label + (more ? `, and ${more}` : ''));
+  candsBtn.title = blocked() ? `Nothing counts as unused yet: the log covers ${M.observed}, less than the ${M.preset.label} threshold`
+    : ranked.length ? `${label}: identities with permissions ${M.unusedLabel}` + (more ? `; ${more}` : '')
+    : more ? `None outside system identities; ${more}` : `No removal candidates${M.within}`;
+  cands.update();
+  if (!all.length) cands.show(false);
+}
+function fillCandidates() {
+  const { ranked, hidden } = candidates;
   candList.querySelector('ol').innerHTML = ranked.map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
     + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('')
     + (hidden ? `<li class="unhide"><button type="button" data-unhide>${hidden} more in system identities</button></li>` : '');
-  if (!all.length) cands.show(false);
 }
 candList.addEventListener('click', e => {
   const item = e.target.closest('button[data-id]');
@@ -926,12 +1116,15 @@ candList.addEventListener('click', e => {
 
 /* Every exception in force, newest first: whose, what it covers, why, who set it, when, and until when. A pick flies to
    the identity and pins it; Remove takes the exception away. */
-const excBtn = $('#excBtn'), excList = $('#excList'), excs = popover(excBtn, excList);
+const excBtn = $('#excBtn'), excList = $('#excList'), excs = popover(excBtn, excList, fillExceptions);
 const nodeOfSubject = s => { const k = subjectKey(s); return M.nodes.find(n => n.skey === k) || null; };
 function drawExceptions() {
+  $('#excN').textContent = M.exceptions.size;
+  excBtn.setAttribute('aria-label', plural(M.exceptions.size, 'exception'));
+  excs.update();
+}
+function fillExceptions() {
   const list = [...M.exceptions.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  $('#excN').textContent = list.length;
-  excBtn.setAttribute('aria-label', plural(list.length, 'exception'));
   excList.querySelector('ol').innerHTML = list.length ? list.map(e => {
     const n = nodeOfSubject(e.subject), s = e.subject, identity = `${s.kind} ${s.namespace ? s.namespace + '/' : ''}${s.name}`;
     const what = e.scope.kind === 'subject' ? 'All findings, in every binding'
@@ -942,7 +1135,8 @@ function drawExceptions() {
       + `<b>${esc(n ? n.name : s.name)} <i>${esc(identity)}</i></b><small>${esc(what)}</small><small class="when">${esc(when.filter(Boolean).join(' · '))}</small></span></button>`
       + (M.readOnly ? '' : `<button class="mini" type="button" data-drop="${esc(e.id)}" aria-label="${esc(`Remove the exception for ${s.name}: ${what}`)}">Remove</button>`)
       + `<p class="error" role="alert" hidden></p></li>`;
-  }).join('') : `<li class="none">No exceptions in force. Except an unused permission from the panel of a pinned identity.</li>`;
+  }).join('') : `<li class="none">No exceptions in force. ${M.readOnly ? 'This server is read-only: it shows exceptions but takes no new ones.'
+    : 'Except an unused permission from the panel of a pinned identity.'}</li>`;
 }
 excList.addEventListener('click', async e => {
   const go = e.target.closest('button[data-id]'), drop = e.target.closest('button[data-drop]');
@@ -967,10 +1161,12 @@ addEventListener('keydown', e => {
   const active = document.activeElement;
   // the except dialog answers its own keys
   if (dlg.open) return;
+  // keys typed into a field are text, not shortcuts
+  const typing = !!active && active.matches('input:not([type="checkbox"]), select, textarea');
   const open = popovers.find(p => !p.box.hidden);
   if (e.key === 'Escape' && open) { open.show(false); open.btn.focus(); return; }
   if (e.key === 'Escape' && menuOpen()) { showMenu(false); menuBtn.focus(); return; }
-  if (e.key === '/' && active !== search) { e.preventDefault(); search.focus(); }
+  if (e.key === '/' && !typing) { e.preventDefault(); search.focus(); }
   else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); }
   else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
     e.preventDefault();
@@ -981,7 +1177,7 @@ addEventListener('keydown', e => {
     e.preventDefault();
     active.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   }
-  else if (active !== search && !e.metaKey && !e.ctrlKey && !e.altKey && ['+', '=', '-', '_', '0'].includes(e.key)) {
+  else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && ['+', '=', '-', '_', '0'].includes(e.key)) {
     e.preventDefault();
     if (e.key === '0') fitCamera(); else zoomBy(e.key === '+' || e.key === '=' ? STEP : 1 / STEP);
   }
@@ -996,10 +1192,11 @@ addEventListener('hashchange', () => {
 
 /* ---------- loading ---------- */
 /* The view on screen could not be brought up to date: a strip says so, with when it is from, until a load succeeds. */
+// fetch rejects with a TypeError when no answer came at all
+const whyFailed = err => err instanceof TypeError ? 'The server did not answer.' : String(err.message || err).replace(/[^.!?]$/, '$&.');
 function markStale(err, what = 'Not up to date.') {
   const at = raw && raw.generatedAt ? new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  // fetch rejects with a TypeError when no answer came at all
-  const why = err instanceof TypeError ? 'The server did not answer.' : String(err.message || err).replace(/[^.!?]$/, '$&.');
+  const why = whyFailed(err);
   $('#staleText').innerHTML = `<b>${esc(what)}</b> ${esc(why)} ${at ? `This view is from ${esc(at)}; ` : ''}the page keeps trying.`;
   const shown = !$('#stale').hidden;
   $('#stale').hidden = false;
@@ -1008,8 +1205,11 @@ function markStale(err, what = 'Not up to date.') {
 $('#staleRetry').addEventListener('click', () => { clearTimeout(pollTimer); refresh(); });
 
 let loads = 0;
-/* force redraws even an unchanged view, after a change made here. */
-async function load(force = false) {
+let rawSig = ''; // the view without the time it was made, to tell a new view from the same one made again
+const icons = loadIcons().catch(() => { /* without the sprite the map still works, its rings just stay empty */ });
+/* force redraws even an unchanged view, after a change made here. settled: the threshold was already picked for this
+   window, so it is not picked again. */
+async function load(force = false, settled = false) {
   const idle = st.idle, seq = ++loads;
   const next = await loadView(idle, !force && raw && idle === rawIdle ? rawTag : '');
   // a later load, for another threshold, has the newer answer
@@ -1020,13 +1220,35 @@ async function load(force = false) {
   const stale = !$('#stale').hidden;
   $('#stale').hidden = true;
   if (!next.view) { if (stale && M && L) redraw(); return; }
+  if (!isEmpty(next.view) && !next.view.unusable) covered = coveredOf(next.view);
+  // no threshold in the link and nothing drawn yet: a log shorter than a week opens on the whole window
+  if (!M && !settled && st.idleAuto && idle !== autoIdle()) {
+    st.idle = autoIdle();
+    return load(force, true);
+  }
+  await icons;
+  if (seq !== loads) return;
+  rawTag = next.etag;
+  if (!force && raw && idle === rawIdle && next.sig === rawSig) {
+    // made again from the same data: only its time is new
+    raw.generatedAt = next.view.generatedAt;
+    if (stale && M && L) redraw(); else if (M && L) drawLegend(focused());
+    return;
+  }
   raw = next.view;
   rawIdle = idle;
-  rawTag = next.etag;
-  const scroll = panel.scrollTop;
+  rawSig = next.sig;
+  // a pinned panel keeps what was open in it, where it was scrolled to and the focus; an open list does the same itself
+  const pinned = st.pin, inPanel = keepState(panel);
+  const inMap = mapEl.contains(document.activeElement) ? roveKey : '';
   render();
-  panel.scrollTop = scroll;
+  if (pinned && st.pin === pinned) inPanel();
+  if (inMap && document.activeElement === document.body) {
+    const el = [...mapEl.querySelectorAll('.node, .bubble')].find(x => roveKeyOf(x) === inMap);
+    if (el) el.focus({ preventScroll: true });
+  }
 }
+const focused = () => { const id = st.pin || st.hover, p = id && L && L.pos.get(id); return p ? p.n : null; };
 async function refresh() {
   try {
     // an open except dialog is not swept away by a newer view
@@ -1035,6 +1257,7 @@ async function refresh() {
     // a threshold from an old link that the server does not offer: the default, then the whole window
     if (err.status === 400 && st.idle && !raw) {
       st.idle = st.idle === DEFAULT_IDLE ? '' : DEFAULT_IDLE;
+      st.idleAuto = true;
       writeHash();
       return refresh();
     }
@@ -1043,7 +1266,7 @@ async function refresh() {
       showStatus('failed', 'Signed out', 'Your session has ended. Sign in again to see the cluster.', { label: 'Sign in', run: () => location.reload() });
       return;
     }
-    if (!raw) showStatus('failed', 'Could not load the cluster view', err.message || String(err), { label: 'Try again', run: refresh });
+    if (!raw) showStatus('failed', 'Could not load the cluster view', `${whyFailed(err)} The page tries again every few seconds.`, { label: 'Try again', run: () => { clearTimeout(pollTimer); refresh(); } });
     else markStale(err);
   }
   schedule();
@@ -1053,5 +1276,5 @@ function schedule() {
   pollTimer = setTimeout(refresh, M ? POLL_MS : POLL_WAITING_MS);
 }
 readHash();
-// without the sprite the map still works, its rings just stay empty
-loadIcons().catch(() => {}).then(refresh).then(() => setTimeout(() => document.documentElement.classList.remove('booting'), 60));
+// the icons load meanwhile; the first view waits for them
+refresh().then(() => setTimeout(() => document.documentElement.classList.remove('booting'), 60));
