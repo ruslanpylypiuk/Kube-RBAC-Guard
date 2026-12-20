@@ -5,11 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>KubeRBACGuard</title>
+<script src="boot.js"></script>
 <link rel="icon" type="image/svg+xml" href="icons/logo.svg">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="shell.css">
+<!-- everything the first view needs, fetched at once instead of one import after another -->
+<link rel="modulepreload" href="util.js">
+<link rel="modulepreload" href="data.js">
+<link rel="modulepreload" href="model.js">
+<link rel="modulepreload" href="layout.js">
+<link rel="modulepreload" href="map.js">
+<link rel="modulepreload" href="chain.js">
+<link rel="modulepreload" href="panel.js">
+<link rel="preload" href="icons/k8s.svg" as="fetch" crossorigin>
 <script type="module" src="app.js"></script>
 </head>
-<body>
+<body class="blank">
 <header class="bar">
   <div class="brand">
     <img src="icons/logo.svg" alt="">
@@ -18,8 +29,8 @@
   </div>
   <div class="search">
     <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
-    <input id="q" type="search" placeholder="Find a workload or identity" autocomplete="off" spellcheck="false"
-           aria-label="Find a workload or identity" aria-controls="results" aria-expanded="false" role="combobox">
+    <input id="q" type="search" placeholder="Find a workload, identity, role or resource" autocomplete="off" spellcheck="false"
+           aria-label="Find a workload, identity, role or resource" aria-controls="results" aria-expanded="false" role="combobox">
     <kbd>/</kbd>
     <ul id="results" role="listbox" hidden></ul>
   </div>
@@ -30,8 +41,13 @@
         <span class="count-label">Dangerous</span><b id="riskN">0</b>
       </button>
       <div id="riskList" class="popover wide" hidden>
-        <p class="popover-head">Dangerous permissions</p>
-        <div id="riskParts"></div>
+        <div class="risk-head">
+          <p class="popover-head">Dangerous permissions <span id="riskSum"></span></p>
+          <input id="riskQ" type="search" placeholder="Filter by identity, namespace, resource or level" aria-label="Filter the dangerous permissions"
+                 autocomplete="off" spellcheck="false">
+          <div id="riskTabs" role="tablist" aria-label="What to do with them"></div>
+        </div>
+        <div id="riskParts" role="tabpanel"></div>
       </div>
     </div>
     <div class="cands">
@@ -45,7 +61,7 @@
       </div>
     </div>
     <div class="excs">
-      <button id="excBtn" class="btn counted" type="button" title="Never-used permissions kept on purpose" aria-expanded="false" aria-controls="excList">
+      <button id="excBtn" class="btn counted" type="button" title="Unused permissions kept on purpose" aria-expanded="false" aria-controls="excList">
         <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><g class="mark excepted"><circle r="3.6"/><path d="M0,-2.2V0L1.6,1.1"/></g></svg>
         <span class="count-label">Exceptions</span><b id="excN">0</b>
       </button>
@@ -58,14 +74,14 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>
     </button>
     <div id="settings" class="settings">
-      <label class="idle" id="idleBox" title="A permission not used for this long before the end of the audit window counts as unused">
-        <span class="idle-label">Unused if idle for</span>
+      <label class="idle" id="idleBox" title="Which permissions count as unused: those the audit log never shows in use, or those it shows idle for this long before its end">
+        <span class="idle-label">Unused means</span>
         <span class="select">
-          <select id="idle" aria-label="Unused if idle for"><option value="">Whole window</option></select>
+          <select id="idle" aria-label="Unused means"><option value="all">never in the log</option></select>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
         </span>
       </label>
-      <label class="switch" title="Hides control-plane identities and every workload and account in kube-system, from the map, the removal candidates and search.">
+      <label class="switch" title="Hides control-plane identities and every workload and identity in kube-system, from the map, the lists and search.">
         <input id="sys" type="checkbox" checked>
         <span class="track" aria-hidden="true"></span>
         <span id="sysLabel">Hide system identities</span>
@@ -88,17 +104,19 @@
   <div id="loss" role="status" hidden>
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.3 13.3H1.7z"/><path d="M8 6.5v3.1M8 11.4v.1"/></svg>
     <div id="lossText"></div>
+    <button id="lossMore" class="link" type="button" aria-controls="lossText" aria-expanded="false" hidden>Details</button>
   </div>
   <div id="notice" role="status" hidden>
     <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.5"/></svg>
     <p id="noticeText"></p>
+    <button id="noticeAction" class="link" type="button" hidden></button>
     <button id="noticeClose" class="btn icon" type="button" aria-label="Dismiss this notice" title="Dismiss">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg>
     </button>
   </div>
 </div>
 
-<main id="stage">
+<main id="stage" aria-busy="true">
   <nav id="crumb" hidden>
     <button id="up" class="btn" type="button">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
@@ -109,13 +127,13 @@
     <g id="map"></g>
     <g id="chain"></g>
   </svg>
-  <section id="status" aria-live="polite" hidden>
+  <section id="status" class="waiting" aria-live="polite">
     <svg viewBox="-38 -38 76 76" aria-hidden="true">
       <circle class="track" r="32" stroke-width="5"/>
       <circle class="arc" r="32" stroke-width="5" pathLength="100" stroke-dasharray="24 100" stroke-linecap="round"/>
     </svg>
-    <h1 id="statusTitle"></h1>
-    <p id="statusText"></p>
+    <h1 id="statusTitle">Loading the cluster view…</h1>
+    <p id="statusText">Reading the audit data and the cluster's RBAC.</p>
     <button id="statusAction" class="btn" type="button" hidden></button>
   </section>
   <footer id="foot" hidden>

@@ -11,8 +11,9 @@ function reloadForSignIn() {
   return new Promise(() => {});
 }
 
-/* Resolves to { view, etag, auth, readOnly }. idle is one of the server's presets, or '' for the whole window. Given the
-   entity tag of the view the page holds, view is null while the server's view is still that one (304, nothing to parse). */
+/* Resolves to { view, sig, etag, auth, readOnly }. idle is one of the server's presets, or '' for the whole window. Given
+   the entity tag of the view the page holds, view is null while the server's view is still that one (304, nothing to
+   parse). sig is the view without the times it was made at: the same for the same data made again. */
 export async function loadView(idle, etag = '') {
   const headers = { Accept: 'application/json' };
   if (etag) headers['If-None-Match'] = etag;
@@ -22,7 +23,8 @@ export async function loadView(idle, etag = '') {
   const json = (res.headers.get('Content-Type') || '').includes('json');
   if (res.status === 401 || (res.redirected && !json)) return reloadForSignIn();
   if (!res.ok || !json) throw Object.assign(new Error(`The server answered ${res.status} ${res.statusText}`.trim() + '.'), { status: res.status });
-  return { view: await res.json(), etag: res.headers.get('ETag') || '', ...meta };
+  const text = await res.text();
+  return { view: JSON.parse(text), sig: text.replace(/"generatedAt":"[^"]*"/g, ''), etag: res.headers.get('ETag') || '', ...meta };
 }
 
 /* Adds an exception (POST with its body) or removes one (DELETE with its id). Resolves to the server's answer;
