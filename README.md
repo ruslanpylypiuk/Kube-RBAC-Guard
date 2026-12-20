@@ -421,7 +421,8 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 2b.** Web UI: `serve` with sign-in, an interactive map of who uses what, and exceptions
 - [ ] **Phase 3.** EKS log source from CloudWatch Logs (done). Still to do: a run in an EKS cluster with its own IAM role. AKS and GKE later
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
-- [ ] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button (done). Still to do: Postgres store, multi-cluster view
+- [x] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button
+- [ ] **Phase 6.** Postgres store for webhook HA and several clusters in one database, and a multi-cluster view ([planned](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view))
 
 &nbsp;
 
