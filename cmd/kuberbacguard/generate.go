@@ -57,15 +57,12 @@ func runGenerate(ctx context.Context, args []string, stdout io.Writer) error {
 		file = *out
 	}
 	ps := report.BuildPlans(l.window, plans, file)
-	w, done, err := output(*out, stdout)
-	if err != nil {
-		return err
-	}
-	defer done()
-	if *format == "json" {
-		return report.WritePlansJSON(w, ps)
-	}
-	return report.WritePlansYAML(w, ps)
+	return writeOutput(*out, stdout, func(w io.Writer) error {
+		if *format == "json" {
+			return report.WritePlansJSON(w, ps)
+		}
+		return report.WritePlansYAML(w, ps)
+	})
 }
 
 // takingAway keeps the plans that take a permission away, and those with
