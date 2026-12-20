@@ -16,6 +16,38 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
+// The snapshot and the workloads are read at once.
+func TestFetchReadsSnapshotAndWorkloadsAtOnce(t *testing.T) {
+	l := loader(t, collected(t))
+	snapshot, workloads := l.Snapshot, l.Workloads
+	snapStarted, workStarted := make(chan struct{}), make(chan struct{})
+	together := func(mine, other chan struct{}) bool {
+		close(mine)
+		select {
+		case <-other:
+			return true
+		case <-time.After(time.Second):
+			return false
+		}
+	}
+	var snapSaw, workSaw bool
+	l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) {
+		snapSaw = together(snapStarted, workStarted)
+		return snapshot(ctx)
+	}
+	l.Workloads = func(ctx context.Context) ([]kube.Workload, error) {
+		workSaw = together(workStarted, snapStarted)
+		return workloads(ctx)
+	}
+	in, err := l.Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapSaw || !workSaw || len(in.Workloads) != 1 {
+		t.Errorf("snapshot saw the workloads read %v, workloads saw the snapshot read %v, %d workloads", snapSaw, workSaw, len(in.Workloads))
+	}
+}
+
 // The view says whether the workloads were listed, so the page does not
 // call an identity podless when they were not.
 func TestViewSaysWhetherWorkloadsWereRead(t *testing.T) {

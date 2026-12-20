@@ -227,7 +227,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		e.ID, e.Cluster, e.CreatedBy, e.CreatedAt = rand.Text(), s.Exceptions.Cluster, user, now
 		list[i] = e
 	}
-	if code, msg := s.granted(list); code != 0 {
+	if code, msg := s.granted(r.Context(), list); code != 0 {
 		jsonError(w, code, msg)
 		return
 	}
@@ -305,18 +305,15 @@ func lasting() string {
 // granted refuses, with a status and why, a target that no grant in the
 // cluster has now: an exception for access nobody has yet would hide it
 // once someone grants it.
-func (s *Server) granted(list []rbac.Exception) (int, string) {
-	s.mu.Lock()
-	gen := s.gen
-	s.mu.Unlock()
-	cur, err := s.current(gen)
+func (s *Server) granted(ctx context.Context, list []rbac.Exception) (int, string) {
+	cur, err := s.inputs(ctx)
 	if err == nil && cur.in.Window.EventsSeen == 0 {
 		// read while the collector had recorded nothing: it may have since
-		s.expire(cur)
-		cur, err = s.current(gen)
+		cur, err = s.wait(ctx, "read", s.read)
 	}
 	if err != nil {
-		return http.StatusServiceUnavailable, "cannot read the cluster's RBAC to check the exception: " + err.Error()
+		what, why := describe(err)
+		return http.StatusServiceUnavailable, "cannot read " + what + " to check the exception: " + why
 	}
 	if cur.in.Window.EventsCounted == 0 {
 		return http.StatusServiceUnavailable, "the collector has counted no request yet, so there is nothing to except"

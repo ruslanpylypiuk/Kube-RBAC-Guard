@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -16,15 +17,18 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sync/singleflight"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
@@ -170,6 +174,9 @@ type Inputs struct {
 	OtherClusters []string
 	// At is when they were read: views are dated by it and exceptions lapse by it.
 	At time.Time
+	// Warning is set while a later read failed and these inputs are kept
+	// instead: the views put it before the other warnings.
+	Warning string
 }
 
 // Loader reads the Inputs from the store, the RBAC snapshot and the workloads.
@@ -196,7 +203,7 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 		return in, nil
 	}
 	if err != nil {
-		return Inputs{}, err
+		return Inputs{}, &readError{what: "the collector's database " + l.DB, err: err}
 	}
 	if window.EventsCounted == 0 {
 		in.Window = window
@@ -207,17 +214,32 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 		}
 		return in, nil
 	}
-	if in.Snapshot, err = l.Snapshot(ctx); err != nil {
-		return Inputs{}, fmt.Errorf("read RBAC snapshot: %w", err)
-	}
+	// The snapshot and the workloads are read at once; without the snapshot
+	// there is no view, so its failure stops the workloads.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var workloads []kube.Workload
+	var werr error
+	var wg sync.WaitGroup
 	if l.Workloads != nil {
-		if w, err := l.Workloads(ctx); err != nil {
-			l.Logf("view without workloads: %v", err)
-		} else {
-			in.WorkloadsRead = true
-			if w != nil {
-				in.Workloads = w
-			}
+		wg.Go(func() { workloads, werr = l.Workloads(ctx) })
+	}
+	in.Snapshot, err = l.Snapshot(ctx)
+	if err != nil {
+		cancel()
+	}
+	wg.Wait()
+	if err != nil {
+		return Inputs{}, &readError{what: "the cluster's RBAC", err: err}
+	}
+	switch {
+	case l.Workloads == nil:
+	case werr != nil:
+		l.Logf("view without workloads: %v", werr)
+	default:
+		in.WorkloadsRead = true
+		if workloads != nil {
+			in.Workloads = workloads
 		}
 	}
 	in.Usage, in.Window, in.Exceptions = usage, window, exceptions
@@ -242,9 +264,14 @@ func (l *Loader) tell(others []string) {
 // View derives the view. With idle > 0 a permission counts as used only if
 // it was used within idle before the window's end. It only reads in, so
 // views for several presets can be derived from the same inputs at once.
-func (in Inputs) View(idle time.Duration) View {
-	v := View{Workloads: in.Workloads, WorkloadsRead: in.WorkloadsRead, Coverage: coverage(in.Window), GeneratedAt: in.At,
+func (in Inputs) View(idle time.Duration) (v View) {
+	v = View{Workloads: in.Workloads, WorkloadsRead: in.WorkloadsRead, Coverage: coverage(in.Window), GeneratedAt: in.At,
 		IdlePresets: idleList, ExceptionDurations: durationList}
+	defer func() {
+		if in.Warning != "" {
+			v.Report.Warnings = append([]string{in.Warning}, v.Report.Warnings...)
+		}
+	}()
 	if in.Window.EventsCounted == 0 {
 		v.Report = report.Build(analyze.Result{Window: in.Window}, in.At)
 		v.Unusable = report.NothingCounted(in.Window)
@@ -326,8 +353,10 @@ var (
 // Server answers with views cached as gzipped JSON, one per idle preset
 // ("" for the whole window), all derived from one read of the inputs per
 // refresh. The read and each view are built by one computation that
-// concurrent requests share. An exception write rereads only the exceptions
-// and drops the views derived before it.
+// concurrent requests share. Once a read has succeeded no request waits for
+// another: a refresh runs in the background while the views it replaces are
+// served. An exception write rereads only the exceptions and drops the
+// views derived before it.
 type Server struct {
 	Auth auth.Mode
 	// Fetch reads the inputs every view is derived from.
@@ -346,6 +375,9 @@ type Server struct {
 	// gen counts exception writes. Inputs whose exceptions were read before
 	// the latest write are stale.
 	gen uint64
+	// refreshing is set while a read runs in the background; bg tracks it.
+	refreshing bool
+	bg         sync.WaitGroup
 }
 
 // body is a response kept gzipped, with the entity tag of each encoding.
@@ -364,6 +396,11 @@ type inputs struct {
 	err     error
 	expires time.Time
 	gen     uint64
+	// sum identifies what the views derive from, so a read of unchanged
+	// data keeps them, their date and their entity tags.
+	sum [sha256.Size]byte
+	// failing is when reads began to fail while in is kept.
+	failing time.Time
 	views   map[string]body
 }
 
@@ -506,7 +543,7 @@ func (s *Server) serveView(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := s.view(r.Context(), preset)
 	if err != nil {
-		jsonError(w, http.StatusServiceUnavailable, err.Error())
+		readFailure(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -517,6 +554,67 @@ func jsonError(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// readFailure answers 503 with why the inputs could not be read, in words,
+// and the raw error as detail.
+func readFailure(w http.ResponseWriter, err error) {
+	what, why := describe(err)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Could not read " + what + ": " + why + ".", "detail": err.Error()})
+}
+
+// readError is a failed read of one of the inputs.
+type readError struct {
+	what string
+	err  error
+}
+
+func (e *readError) Error() string { return "read " + e.what + ": " + e.err.Error() }
+func (e *readError) Unwrap() error { return e.err }
+
+// describe says what could not be read and why, in a few words: a
+// Kubernetes API error chain is long, and its last words rarely say what
+// to do.
+func describe(err error) (what, why string) {
+	what = "the view's inputs"
+	if re, ok := errors.AsType[*readError](err); ok {
+		what = re.what
+	}
+	var unknown x509.UnknownAuthorityError
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	switch netErr, isNet := errors.AsType[net.Error](err); {
+	case errors.Is(err, context.DeadlineExceeded) || isNet && netErr.Timeout():
+		why = "the Kubernetes API did not answer in time"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		why = "the Kubernetes API refused the connection"
+	case errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid):
+		why = "the Kubernetes API's certificate is not trusted"
+	case apierrors.IsUnauthorized(err):
+		why = "the Kubernetes API did not accept the credentials"
+	case apierrors.IsForbidden(err):
+		why = "the Kubernetes API refused access (" + apiMessage(err) + ")"
+	default:
+		var status apierrors.APIStatus
+		if dns, ok := errors.AsType[*net.DNSError](err); ok {
+			why = "the Kubernetes API's host " + dns.Name + " was not found"
+		} else if errors.As(err, &status) {
+			why = "the Kubernetes API answered " + status.Status().Message
+		} else {
+			why = strings.TrimPrefix(err.Error(), "read "+what+": ")
+		}
+	}
+	return what, why
+}
+
+func apiMessage(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return status.Status().Message
+	}
+	return err.Error()
 }
 
 func acceptsGzip(header string) bool {
@@ -535,25 +633,31 @@ func acceptsGzip(header string) bool {
 }
 
 // view returns the cached body for an idle preset, deriving it when it is
-// missing or stale. A request that gives up stops waiting but does not
-// cancel the shared computation.
+// missing. A request that gives up stops waiting but does not cancel the
+// shared computation.
 func (s *Server) view(ctx context.Context, preset string) (body, error) {
+	cur, err := s.inputs(ctx)
+	if err != nil {
+		return body{}, err
+	}
 	s.mu.Lock()
-	cur, gen := s.cur, s.gen
-	fresh := cur != nil && cur.gen == gen && s.Now().Before(cur.expires)
-	var b body
-	if fresh {
-		b = cur.views[preset]
-	}
+	b := cur.views[preset]
 	s.mu.Unlock()
-	if fresh && cur.err != nil {
-		return body{}, cur.err
-	}
 	if b.gz != nil {
 		return b, nil
 	}
-	// A request after a write never joins a computation that began before it.
-	ch := s.flight.DoChan(fmt.Sprintf("view %s@%d", preset, gen), func() (any, error) { return s.derive(preset, gen) })
+	// One derivation per preset of these inputs: the key holds their address,
+	// which no other inputs can take while the computation holds them.
+	ch := s.flight.DoChan(fmt.Sprintf("view %s %p", preset, cur), func() (any, error) {
+		b, err := encode(cur.in.View(idlePresets[preset]))
+		if err != nil {
+			return body{}, err
+		}
+		s.mu.Lock()
+		cur.views[preset] = b
+		s.mu.Unlock()
+		return b, nil
+	})
 	select {
 	case res := <-ch:
 		if res.Err != nil {
@@ -565,95 +669,159 @@ func (s *Server) view(ctx context.Context, preset string) (body, error) {
 	}
 }
 
-func (s *Server) derive(preset string, gen uint64) (body, error) {
-	cur, err := s.current(gen)
-	if err != nil {
-		return body{}, err
-	}
+// inputs returns the inputs to derive a view from. Once a read has
+// succeeded they come at once, even when their refresh is due, which then
+// runs in the background; after an exception write only the exceptions are
+// reread first. Until a read succeeds a request waits for one, and a failed
+// one is answered until its retry.
+func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 	s.mu.Lock()
-	b := cur.views[preset]
+	cur, gen, now := s.cur, s.gen, s.Now()
 	s.mu.Unlock()
-	if b.gz != nil {
-		return b, nil
+	due := cur == nil || !now.Before(cur.expires)
+	switch {
+	case cur != nil && cur.err == nil:
+		if due {
+			s.refresh()
+		}
+		if cur.gen >= gen {
+			return cur, nil
+		}
+		// A request after a write never joins a reread that began before it.
+		return s.wait(ctx, fmt.Sprintf("exceptions@%d", gen), func() (any, error) { return s.rereadExceptions(gen) })
+	case !due:
+		return nil, cur.err
 	}
-	if b, err = encode(cur.in.View(idlePresets[preset])); err != nil {
-		return body{}, err
-	}
-	// Derived from inputs that a write has since made stale, it is still
-	// served to those waiting, but never from the cache.
-	s.mu.Lock()
-	cur.views[preset] = b
-	s.mu.Unlock()
-	return b, nil
+	return s.wait(ctx, "read", s.read)
 }
 
-// current returns the inputs for generation gen: the cached ones while they
-// are fresh, with only their exceptions reread after a write, or a new read.
-// A failed read keeps the last good inputs for retry; without any, its
-// error is answered for retry.
-func (s *Server) current(gen uint64) (*inputs, error) {
-	v, err, _ := s.flight.Do(fmt.Sprintf("inputs@%d", gen), func() (any, error) {
-		s.mu.Lock()
-		cur, now := s.cur, s.Now()
+func (s *Server) wait(ctx context.Context, key string, fn func() (any, error)) (*inputs, error) {
+	ch := s.flight.DoChan(key, fn)
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*inputs), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// refresh starts a read in the background unless one is running.
+func (s *Server) refresh() {
+	s.mu.Lock()
+	if s.refreshing {
 		s.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
-		defer cancel()
-		if cur != nil && cur.err == nil && now.Before(cur.expires) {
-			// Inputs read after a later write serve an earlier request too.
-			if cur.gen >= gen {
-				return cur, nil
-			}
-			if s.Exceptions != nil {
-				exceptions, err := s.Exceptions.list(ctx, now)
-				if err == nil {
-					in := cur.in
-					in.Exceptions, in.At = exceptions, now.UTC()
-					return s.replace(&inputs{in: in, expires: cur.expires, gen: gen, views: map[string]body{}}), nil
-				}
-				s.Logf("view: reread exceptions: %v", err)
-			}
-		}
-		in, err := s.Fetch(ctx)
-		now = s.Now()
-		if err != nil {
-			s.Logf("view: %v", err)
-			if cur == nil || cur.err != nil {
-				s.replace(&inputs{err: err, expires: now.Add(retry), gen: gen})
-				return nil, err
-			}
-			keep := *cur
-			keep.expires, keep.gen = now.Add(retry), gen
-			return s.replace(&keep), nil
-		}
-		expires := now.Add(s.Refresh)
-		if in.Window.EventsCounted == 0 && now.Add(retry).Before(expires) {
-			expires = now.Add(retry)
-		}
-		return s.replace(&inputs{in: in, expires: expires, gen: gen, views: map[string]body{}}), nil
-	})
-	if err != nil {
+		return
+	}
+	s.refreshing = true
+	s.bg.Add(1)
+	s.mu.Unlock()
+	ch := s.flight.DoChan("read", s.read)
+	go func() {
+		<-ch
+		s.mu.Lock()
+		s.refreshing = false
+		s.mu.Unlock()
+		s.bg.Done()
+	}()
+}
+
+// read reads the inputs anew. Data unchanged since the last read keeps the
+// views derived from it. A failure keeps the last good inputs, with a
+// warning, and is retried soon; without any, its error is answered until
+// then.
+func (s *Server) read() (any, error) {
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+	defer cancel()
+	in, err := s.Fetch(ctx)
+	now := s.Now()
+	var sum [sha256.Size]byte
+	if err == nil {
+		sum = digest(in)
+	} else {
+		s.Logf("view: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.cur
+	good := cur != nil && cur.err == nil
+	switch {
+	case err != nil && !good:
+		s.cur = &inputs{err: err, expires: now.Add(retry), gen: gen}
 		return nil, err
+	case err != nil:
+		kept := *cur
+		kept.expires = now.Add(retry)
+		if kept.failing.IsZero() {
+			kept.failing = now
+		}
+		what, why := describe(err)
+		warning := fmt.Sprintf("Could not read %s since %s: %s. This shows what was read at %s, and the server tries again every %s.",
+			what, report.Stamp(kept.failing), why, report.Stamp(cur.in.At), analyze.Short(retry))
+		if warning != cur.in.Warning {
+			kept.in.Warning = warning
+			kept.sum, kept.views = digest(kept.in), map[string]body{}
+		}
+		s.cur = &kept
+		return s.cur, nil
 	}
-	return v.(*inputs), nil
-}
-
-func (s *Server) replace(next *inputs) *inputs {
-	s.mu.Lock()
+	expires := now.Add(s.Refresh)
+	if in.Window.EventsCounted == 0 && now.Add(retry).Before(expires) {
+		expires = now.Add(retry)
+	}
+	next := &inputs{in: in, expires: expires, gen: gen, sum: sum, views: map[string]body{}}
+	if good && cur.sum == sum && sum != ([sha256.Size]byte{}) {
+		next.in, next.gen, next.views = cur.in, max(cur.gen, gen), cur.views
+	}
 	s.cur = next
-	s.mu.Unlock()
-	return next
+	return next, nil
 }
 
-// expire makes cur stale if it is still the cached inputs, so the next
-// view reads them anew.
-func (s *Server) expire(cur *inputs) {
+// rereadExceptions brings the current inputs up to exception write gen.
+func (s *Server) rereadExceptions(gen uint64) (any, error) {
 	s.mu.Lock()
-	if s.cur == cur {
-		stale := *cur
-		stale.expires = time.Time{}
-		s.cur = &stale
-	}
+	cur := s.cur
 	s.mu.Unlock()
+	if cur.gen >= gen || s.Exceptions == nil {
+		return cur, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+	defer cancel()
+	now := s.Now()
+	exceptions, err := s.Exceptions.list(ctx, now)
+	if err != nil {
+		s.Logf("view: reread exceptions: %v", err)
+		return nil, &readError{what: "the exceptions", err: err}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// a read may have finished meanwhile: the exceptions apply to it as well
+	if cur = s.cur; cur.gen >= gen {
+		return cur, nil
+	}
+	next := *cur
+	next.in.Exceptions, next.in.At, next.gen = exceptions, now.UTC(), gen
+	next.sum, next.views = digest(next.in), map[string]body{}
+	s.cur = &next
+	return s.cur, nil
+}
+
+// digest identifies what the views of in derive from: all of it but the
+// time it was read, with only the exceptions in force then. Zero means it
+// could not be taken.
+func digest(in Inputs) [sha256.Size]byte {
+	in.Exceptions = rbac.ActiveExceptions(in.Exceptions, in.At)
+	in.At = time.Time{}
+	h := sha256.New()
+	if err := json.NewEncoder(h).Encode(in); err != nil {
+		return [sha256.Size]byte{}
+	}
+	return [sha256.Size]byte(h.Sum(nil))
 }
 
 // invalidate makes the cached inputs stale, so the next view rereads the
