@@ -50,9 +50,10 @@ vulncheck:
 
 .PHONY: cover fuzz
 
-# CI fails below the floor set in .github/workflows/ci.yaml.
+# Counts a line covered by any package's tests. CI fails below the floor set
+# in .github/workflows/ci.yaml.
 cover:
-	go test -coverprofile=cover.out ./...
+	go test -coverpkg=./... -coverprofile=cover.out ./...
 	go tool cover -func=cover.out | tail -1
 
 FUZZTIME ?= 30s

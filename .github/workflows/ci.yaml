@@ -10,14 +10,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      # Measured 79.0% on 2026-12-15; raise it as coverage grows.
-      COVER_FLOOR: "77.0"
+      # Measured 91.6% across packages on 2026-12-21; raise it as coverage grows.
+      COVER_FLOOR: "89.5"
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-go
         with:
           cache: test
-      - run: go test -race -coverprofile=cover.out ./...
+      # -coverpkg counts a line covered by any package's tests, not only its own.
+      - run: go test -race -coverpkg=./... -coverprofile=cover.out ./...
       - name: coverage floor
         run: |
           total=$(go tool cover -func=cover.out | awk '/^total:/ { sub("%", "", $3); print $3 }')
