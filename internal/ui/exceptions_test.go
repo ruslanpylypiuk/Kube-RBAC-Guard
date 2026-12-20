@@ -162,7 +162,7 @@ func TestExceptionsThroughTheAPI(t *testing.T) {
 	}
 
 	// A week later the 7d exception has lapsed; the other never does.
-	c.add(7 * 24 * time.Hour)
+	refreshed(s, h, c, 7*24*time.Hour)
 	lapsed := facts(t, h)
 	if lapsed.excess["delete"] != rbac.Unused || len(lapsed.removable) != 0 || len(lapsed.exceptions) != 1 || len(listed(t, h)) != 1 {
 		t.Fatalf("after a week: %+v", lapsed)
@@ -392,7 +392,7 @@ func TestExceptedDangersStayListed(t *testing.T) {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
 	bound.Store(true)
-	c.add(s.Refresh)
+	refreshed(s, h, c, s.Refresh)
 
 	w := get(h, "/api/v1/view")
 	var view any

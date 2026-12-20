@@ -17,13 +17,25 @@ export const bindingsOf = subject => (subject && subject.bindings) || [];
 // What the collector saw; with an idle threshold the report's window starts at the threshold instead.
 export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, end: w.end });
 
-/* "45m", "1h 30m", "3 days": how long a window is. */
-export function span(window) {
-  const mins = Math.round((new Date(window.end) - new Date(window.start)) / 60000);
+/* "45m", "1h 30m", "2 days 14h": how long ms is. Never rounded up, so a log a little short of a threshold does not read
+   as long as it. */
+export function lengthOf(ms) {
+  const mins = Math.floor(ms / 60000);
   if (!(mins > 0)) return 'no time';
   if (mins < 60) return `${mins}m`;
   if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
-  return `${Math.round(mins / 1440)} days`;
+  const days = Math.floor(mins / 1440), hours = Math.floor(mins % 1440 / 60);
+  return `${days} days` + (hours ? ` ${hours}h` : '');
+}
+/* How long a window is, from its start to its end. */
+export const span = window => lengthOf(new Date(window.end) - new Date(window.start));
+/* How long the audit log covered, in ms: the server's coverage, which leaves out the stretches it was not read or held
+   nothing, else the whole span. NaN without a window. */
+export function coveredOf(view) {
+  const c = view && view.coverage;
+  if (c && Number.isFinite(c.covered)) return c.covered * 1000;
+  const w = observedWindow((view && view.report && view.report.window) || {});
+  return new Date(w.end) - new Date(w.start);
 }
 
 /* A length in words, for a threshold: { label: '1 week', last: 'the last week' }. */
@@ -90,14 +102,14 @@ function countActions(subject) {
    the never-used permissions they can remove. */
 export function rankCandidates(nodes) {
   const whole = n => n.removals.some(r => r.whole);
-  return nodes.filter(n => n.stats.unused > 0)
+  return nodes.filter(n => n.lead && n.stats.unused > 0)
     .sort((a, b) => whole(b) - whole(a) || b.stats.unused - a.stats.unused || a.name.localeCompare(b.name));
 }
 /* "delete 2 bindings · 27 never used" */
 export function candidateText(n, unusedLabel = 'never used') {
   const whole = n.removals.filter(r => r.whole).length, leave = n.removals.length - whole;
   return [whole && `delete ${whole === 1 ? 'a binding' : whole + ' bindings'}`, leave && `leave ${leave === 1 ? 'a binding' : leave + ' bindings'}`,
-    `${n.stats.unused} ${unusedLabel}`].filter(Boolean).join(' · ');
+    `${n.stats.unused} ${unusedLabel}`, n.siblings && `shared with ${n.siblings} other workload${n.siblings === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
 }
 
 /* The dangerous permissions as the switch leaves them, each row with the node of its identity. A broad group, such as
@@ -105,7 +117,7 @@ export function candidateText(n, unusedLabel = 'never used') {
    ones to remove, narrow or review: every row but those an exception keeps. */
 export function dangerLists(model, hideSystem) {
   const nodes = new Map();
-  for (const n of model.nodes) if (!nodes.has(n.skey)) nodes.set(n.skey, n);
+  for (const n of model.nodes) if (n.lead && !nodes.has(n.skey)) nodes.set(n.skey, n);
   let hidden = 0;
   const pick = rows => rows.map(row => {
     const node = nodes.get(subjectKey(row.subject));
@@ -131,7 +143,11 @@ export function reasonsText(why, max = 2) {
    once the uses the log cannot show are ruled out. */
 export function actionOf(row, wildcard) {
   const ref = o => `${o.kind} ${o.namespace ? o.namespace + '/' : ''}${o.name}`;
-  if (row.action === 'RemoveSubject') return { text: `Take it out of ${ref(row.binding)}`, note: 'Delete the binding if it has no other subject.' };
+  if (row.action === 'RemoveSubject') {
+    // nothing the binding grants was used by any of its subjects: it goes whole
+    const whole = row.whole || (row.node && row.node.removals.some(r => r.whole && bindingKey(r.binding.binding) === bindingKey(row.binding)));
+    return whole ? { text: `Delete ${ref(row.binding)}`, note: '' } : { text: `Take it out of ${ref(row.binding)}`, note: 'Delete the binding if it has no other subject.' };
+  }
   const check = row.why ? ', after checking for uses the log misses' : '', missed = row.why ? ` The log cannot show: ${reasonsText(row.why, 1)}.` : '';
   if (row.action === 'EditRole') {
     const where = row.targets.map(t => `${ref(t.role)}, rule ${t.ruleIndex}`).join('; ');
@@ -291,14 +307,17 @@ export function buildModel(view, idle) {
       removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding });
     }
   }
-  // subject -> its dangerous rows, in the lists of the Dangerous button
+  // subject -> its dangerous rows, in the lists of the Dangerous button; whole: the row's binding can be deleted, as
+  // the identity's removals say, the ones Kubernetes maintains aside
   const risks = report.risks || {}, dangers = new Map();
   for (const part of ['remove', 'narrow', 'review', 'kept']) for (const row of risks[part] || []) {
-    const k = subjectKey(row.subject);
+    const k = subjectKey(row.subject), bk = bindingKey(row.binding);
+    const b = bindingsOf(subjectBy.get(k)).find(x => bindingKey(x.binding) === bk), r = removable.get(k) && removable.get(k).get(bk);
     if (!dangers.has(k)) dangers.set(k, { remove: [], narrow: [], review: [], kept: [] });
-    dangers.get(k)[part].push({ ...row, names: namesOf(ruleOfRow(row, subjectBy.get(k))) });
+    dangers.get(k)[part].push({ ...row, names: namesOf(ruleOfRow(row, subjectBy.get(k))), whole: !!(r && r.whole && b && !managedBinding(b)) });
   }
-  const nodes = [], byId = new Map(), running = new Set();
+  // running: ServiceAccount -> how many workloads run as it
+  const nodes = [], byId = new Map(), running = new Map();
   const add = (node, ...ids) => {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
     node.stats = countPerms(node.subject);
@@ -317,22 +336,28 @@ export function buildModel(view, idle) {
     nodes.push(node);
   };
 
-  for (const w of view.workloads || []) {
+  // Workloads that run as one ServiceAccount share its permissions: the first by name leads them, and only the lead
+  // counts in totals and lists, and carries the account's dangerous rows. siblings: how many others run as it.
+  const workloads = [...(view.workloads || [])].sort((a, b) => a.name.localeCompare(b.name));
+  for (const w of workloads) {
     const skey = `sa:${w.namespace}/${w.serviceAccount}`;
-    running.add(skey);
     add({
       type: 'workload', kind: w.kind, name: w.name, ns: w.namespace, sa: w.serviceAccount, pods: w.pods || [],
-      subject: subjectBy.get(skey) || null, skey, system: w.namespace === SYSTEM_NS,
+      subject: subjectBy.get(skey) || null, skey, system: w.namespace === SYSTEM_NS, lead: !running.has(skey), siblings: 0,
     }, `${w.namespace}/${w.name}`, `${w.namespace}/${w.kind.toLowerCase()}:${w.name}`);
+    running.set(skey, (running.get(skey) || 0) + 1);
   }
+  for (const n of nodes) n.siblings = running.get(n.skey) - 1;
+  // without the workloads (a snapshot file, or listing them failed) nobody can tell which account no pod runs as
+  const workloadsRead = view.workloadsRead !== false;
   for (const s of subjects) {
     const skey = subjectKey(s.subject);
     if (running.has(skey)) continue;
     const { kind, name, namespace } = s.subject;
     const isSA = kind === 'ServiceAccount';
     add({
-      type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [],
-      subject: s, skey, system: !!s.system || (isSA ? namespace === SYSTEM_NS : name.startsWith(SYSTEM_PREFIX)),
+      type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [], podless: isSA && workloadsRead,
+      subject: s, skey, system: !!s.system || (isSA ? namespace === SYSTEM_NS : name.startsWith(SYSTEM_PREFIX)), lead: true, siblings: 0,
     }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
   }
 
@@ -345,7 +370,7 @@ export function buildModel(view, idle) {
   }
   const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000, ...lengthText(p.seconds * 1000) }));
   const idlePresets = seconds(view.idlePresets), preset = idlePresets.find(p => p.name === idle) || null;
-  const applied = !!(preset && report.window && report.window.observedFrom), observed = span(observedWindow(report.window));
+  const applied = !!(preset && report.window && report.window.observedFrom), coveredMs = coveredOf(view), observed = lengthOf(coveredMs);
   const within = applied ? ` in ${preset.last}` : preset ? ` in the ${observed} observed` : '';
   return {
     report, nodes, byId, shares, systemCount: nodes.filter(n => n.system).length,
@@ -353,7 +378,10 @@ export function buildModel(view, idle) {
     used: usesBy(view.used), earlier: usesBy(view.earlier),
     idlePresets, exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
-    // preset: the threshold asked for; idle: its name when it applies
-    preset, idle: applied ? idle : '', observed, within, unusedLabel: preset ? 'not used' + within : 'never used',
+    // preset: the threshold asked for; idle: its name when it applies. observed is the time the log covered, which a
+    // threshold is measured against, not its span
+    preset, idle: applied ? idle : '', coveredMs, observed, within, unusedLabel: 'unused' + within,
+    // false when the server did not list the workloads: an identity without one may still run in a pod
+    workloadsRead: view.workloadsRead !== false,
   };
 }

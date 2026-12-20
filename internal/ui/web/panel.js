@@ -148,7 +148,8 @@ function ruleGrid(rule, model, managed, bi, ri, earlier) {
     const p = cells.get(row.key).get(verb);
     if (!p) return '<td></td>';
     const cls = verdictClass(p.verdict, managed), what = `${p.verb} ${row.name}: `;
-    if (cls === 'excepted') return `<td class="excepted" title="${esc(exceptedTip(model.exceptions.get(p.exception)))}" aria-label="${esc(what + 'excepted')}">${markHtml('excepted')}</td>`;
+    const tipE = cls === 'excepted' && exceptedTip(model.exceptions.get(p.exception));
+    if (cls === 'excepted') return `<td class="excepted" title="${esc(tipE)}">${markHtml('excepted')}<span class="sr-only">${esc(what + 'excepted. ' + tipE)}</span></td>`;
     const danger = dangerOf(p, managed, names), mark = danger ? markHtml('danger') : '';
     const tip = (cls === 'unused' || cls === 'managed' ? last(p) : '') + (danger ? ` ${dangerTip(danger, model.report.risks.catalogue)}` : '');
     if (cls === 'unused' && offer) {
@@ -157,10 +158,11 @@ function ruleGrid(rule, model, managed, bi, ri, earlier) {
         + `<span class="z">${mark}0</span><span class="ex">Except</span></button></td>`;
     }
     const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel) + '.' + tip
-      : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `The audit log cannot tell${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
+      : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `Unobservable: the audit log cannot tell${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
     const said = cls === 'used' ? `used, ${plural(p.count, 'request')}` : cls === 'unused' ? unusedLabel + '.' + tip
-      : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : 'cannot be observed';
-    return `<td class="${cls}" title="${esc(title)}" aria-label="${esc(what + said)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? mark + '0' : '?'}</td>`;
+      : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : `unobservable${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
+    // a cell's words are inside it: screen readers skip a plain cell's aria-label
+    return `<td class="${cls}" title="${esc(title)}"><span aria-hidden="true">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? mark + '0' : '?'}</span><span class="sr-only">${esc(what + said)}</span></td>`;
   }).join('') + '</tr>';
   // the rows past the first few wait in a hidden body, for a wildcard rule that lists every resource
   const more = rows.length > GRID_ROWS ? `<tbody class="more" hidden>${rows.slice(GRID_ROWS).map(tr).join('')}</tbody>` : '';
@@ -174,7 +176,7 @@ export const showAll = n => `Show all ${n} resources`;
 const manyReasons = r => !!r.reason && r.reason.split('; ').length > 2;
 function reasonsHtml(reason) {
   const parts = reason.split('; ');
-  return `<details class="reasons"><summary>Why parts of it cannot be observed: ${parts.length} reasons</summary>`
+  return `<details class="reasons"><summary>Why parts of it are unobservable: ${parts.length} reasons</summary>`
     + `<ul>${parts.map(p => `<li>${esc(sentence(p))}.</li>`).join('')}</ul></details>`;
 }
 
@@ -187,9 +189,12 @@ function ruleSection(node, b, r, model, bi, ri) {
   const groups = r.rule.nonResourceURLs ? 'non-resource URLs' : (r.rule.apiGroups || []).map(g => g || 'core').join(', ');
   const managed = managedBinding(b), cls = verdictClass(r.verdict, managed), marked = r.verdict !== 'Redundant';
   const seen = usedBy(node, model, b, r), earlier = usedBefore(node, model, b, r);
-  let h = `<section class="rule" data-r="${ri}"><div class="rule-head"><b>Rule ${r.ruleIndex}</b><span class="sep">·</span><span>${esc(groups)}</span><span class="sep">·</span><span>${plural(r.matchedCount || 0, 'request')}</span>`
+  // a rule with nothing to do folds to its head line
+  const fold = !(r.suggestion && r.suggestion.action) && !(r.coveredBy && r.coveredBy.length) && (r.verdict === 'Used' || r.verdict === 'Unobservable' || cls === 'managed');
+  const headTag = fold ? 'summary' : 'div';
+  let h = `<section class="rule" data-r="${ri}">${fold ? '<details>' : ''}<${headTag} class="rule-head"><b>Rule ${r.ruleIndex}</b><span class="sep">·</span><span>${esc(groups)}</span><span class="sep">·</span><span>${plural(r.matchedCount || 0, 'request')}</span>`
     + `<span class="tag ${esc(cls === 'managed' ? 'managed' : r.verdict)}"${r.verdict === 'Unused' ? ` title="${esc(sentence(model.unusedLabel))}"` : ''}>${marked ? markHtml(cls) : ''}`
-    + `${esc(r.verdict === 'Unused' ? (model.preset ? 'Not used' : 'Never used') : r.verdict)}</span></div>` + ruleGrid(r, model, managed, bi, ri, earlier);
+    + `${esc(r.verdict === 'Unused' ? (model.preset ? 'Not used' : 'Never used') : r.verdict)}</span></${headTag}>` + ruleGrid(r, model, managed, bi, ri, earlier);
   // a wildcard's grid shows one cell for everything: say what it was used for
   if (seen.length && wildcard(r)) h += `<p class="uses"><b>Used for</b> ${esc(permissionsText(seen, 6))}${model.within}, last ${esc(dateText(lastSeen(seen)))}.</p>`;
   if (!seen.length && earlier.length) h += `<p class="uses"><b>Last used ${esc(dateText(lastSeen(earlier)))}</b>, before ${esc(model.preset.last)}: ${esc(permissionsText(earlier, 4))}.</p>`;
@@ -197,9 +202,15 @@ function ruleSection(node, b, r, model, bi, ri) {
     h += `<p class="actions"><button class="link" type="button" data-except="rule" data-b="${bi}" data-r="${ri}">Except the ${unusedIn(r)} unused permissions of this rule…</button></p>`;
   }
   const sg = r.suggestion, shared = staysInRole(r);
-  if (r.coveredBy && r.coveredBy.length) h += `<p class="advice"><b>Redundant.</b> Covered by ${r.coveredBy.map(c => `${esc(c.role.name)} rules[${c.ruleIndex}]`).join(', ')}.</p>`;
-  if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason) : r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + `</section>`;
+  const covered = !!(r.coveredBy && r.coveredBy.length);
+  if (covered) {
+    const by = r.coveredBy.map(c => `${esc(c.binding.kind)} ${esc(c.binding.name)} → ${esc(c.role.kind)} ${esc(c.role.name)} rule ${c.ruleIndex}`);
+    h += `<p class="advice"><b>Redundant.</b> Every request it allowed, ${andList(by)} also allowed. It can go while ${by.length > 1 ? 'those stay' : 'that stays'}.</p>`;
+  }
+  const end = (fold ? '</details>' : '') + '</section>';
+  if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason) : r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + end;
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
+  else if (covered) { /* the advice above is the whole of it */ }
   else if (sg && sg.action === 'NarrowRule') {
     const head = elsewhere(b, r) ? `# Replace ${targetsText(sg)} with:` : `# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]`;
     h += withCopy(`<b>Narrow it</b> to what was observed${exceptedIn(r) ? ' and what is excepted' : ''}:`, 'Copy YAML',
@@ -212,22 +223,22 @@ function ruleSection(node, b, r, model, bi, ri) {
     const ids = [...new Set((r.permissions || []).map(p => p.exception).filter(Boolean))];
     h += `<p class="advice"><b>Keep.</b> ${esc(ids.map(id => exceptedTip(model.exceptions.get(id))).join('; '))}.</p>`;
   }
-  const why = [...new Set([manyReasons(r) ? '' : r.reason, r.note, sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
-  if (why) h += `<p class="note" title="${esc(why.slice(0, 1200))}">${esc(why.length > 230 ? why.slice(0, 228) + '…' : why)}</p>`;
+  const why = [...new Set([manyReasons(r) ? '' : r.reason, covered ? '' : r.note, !covered && sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
+  if (why) h += why.length > 230 ? `<details class="note"><summary>${esc(why.slice(0, 200))}…</summary>${esc(why.slice(200))}</details>` : `<p class="note">${esc(why)}</p>`;
   if (manyReasons(r)) h += reasonsHtml(r.reason);
-  return h + `</section>`;
+  return h + end;
 }
 
 /* A binding nothing of which this identity used: delete it when no subject used it, or take the identity out of it. */
 function removalAdvice(node, removal, within) {
   const b = removal.binding.binding, kind = b.kind.toLowerCase(), where = b.namespace ? ` -n ${sh(b.namespace)}` : '';
   if (removal.whole) {
-    return withCopy(`<b>Delete the binding.</b> Nothing it grants was used${within}.`, 'Copy command',
+    return withCopy(`<b>Delete ${esc(b.kind)} ${esc(b.name)}.</b> Nothing it grants was used${within}.`, 'Copy command',
       `<pre class="yaml">${esc(`kubectl delete ${sh(kind + '/' + b.name)}${where}`)}</pre>`, [b.name, b.namespace]);
   }
   const s = node.subject.subject;
   const entry = [`- kind: ${s.kind}`, ...(s.kind === 'ServiceAccount' ? [] : ['  apiGroup: rbac.authorization.k8s.io']), `  name: ${JSON.stringify(s.name)}`, ...(s.namespace ? [`  namespace: ${JSON.stringify(s.namespace)}`] : [])];
-  return withCopy(`<b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of the binding.</b> It used nothing the binding grants${within}; other subjects of it did.`,
+  return withCopy(`<b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of ${esc(b.kind)} ${esc(b.name)}.</b> It used nothing the binding grants${within}; other subjects of it did.`,
     'Copy', yamlBlock([`# kubectl edit ${sh(kind + '/' + b.name)}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')),
     [b.name, b.namespace, s.name, s.namespace]);
 }
@@ -235,10 +246,12 @@ function removalAdvice(node, removal, within) {
 function roleSection(node, model, b, index) {
   const rules = b.rules || [];
   const offer = !model.readOnly && !managedBinding(b) && rules.filter(r => unusedIn(r)).length > 1;
-  const others = model.shares.get(roleKey(b)).size - 1;
+  // workloads that run as one ServiceAccount hold the role once
+  const holders = new Set([...model.shares.get(roleKey(b))].map(id => model.byId.get(id).skey));
+  holders.delete(node.skey);
+  const others = holders.size;
   // when every rule goes there is nothing to patch the role with: the binding goes instead
   const canNarrow = !roleManaged(b) && !aggregated(b) && rules.some(r => r.suggestion && !staysInRole(r)) && keptRules(b).length > 0;
-  const removal = node.removals.find(r => r.binding === b);
   let h = `<section class="role" data-b="${index}"><div class="role-head">${iconHtml(b.role.kind)}<h4>${esc(b.role.name)}</h4>${roleManaged(b) ? '<span class="badge">managed</span>' : ''}</div>`
     + `<p class="via">${esc(b.role.kind)} via ${esc(b.binding.kind)} ${esc(b.binding.name)}${others > 0 ? ` · also granted to ${plural(others, 'other identity', 'other identities')}` : ''}</p>`
     + (!canNarrow ? '' : unsafe(b.role.name, b.role.namespace, b.binding.namespace) ? NO_COPY
@@ -246,7 +259,6 @@ function roleSection(node, model, b, index) {
   if (aggregated(b) && !roleManaged(b)) h += `<p class="advice"><b>Aggregated ClusterRole.</b> Kubernetes rebuilds its rules from the roles it selects and overwrites any edit, so each rule below names the role to edit instead.</p>`;
   if (managedBinding(b)) h += `<p class="advice"><b>Managed by Kubernetes.</b> The API server restores this role and its binding on restart, so edits are reverted. Their unused permissions are not removal candidates.</p>`;
   else if (roleManaged(b)) h += `<p class="advice"><b>${esc(b.role.name)} is managed by Kubernetes.</b> The API server restores it on restart, so it cannot be narrowed. The binding is yours: remove it, or bind a role of your own that grants only what was used.</p>`;
-  if (removal) h += removalAdvice(node, removal, model.within);
   if (offer) h += `<p class="actions"><button class="link" type="button" data-except="binding" data-b="${index}">Except everything unused in ${esc(b.role.name)}…</button></p>`;
   return h + rules.map((r, ri) => ruleSection(node, b, r, model, index, ri)).join('') + `</section>`;
 }
@@ -314,7 +326,7 @@ export function exceptText(target, node, all, duration) {
   return {
     what: all ? 'every unused permission' : target.what, who, effect,
     until: duration && duration.ms ? `Warns again on ${dateText(new Date(Date.now() + duration.ms).toISOString())}.` : 'Never warns again.',
-    action: all ? `Except all of ${node.name}` : `Except ${plural(target.count, 'permission')}`,
+    action: all ? `Except all of ${node.siblings > 0 ? node.sa : node.name}` : `Except ${plural(target.count, 'permission')}`,
   };
 }
 
@@ -331,7 +343,7 @@ export function exceptForm(target, node, model) {
   const durations = model.exceptionDurations, chosen = (durations.find(d => d.name === DEFAULT_DURATION) || durations[0]).name;
   const all = target.kind === 'subject', t = exceptText(target, node, all, durations.find(d => d.name === chosen));
   const scope = all ? `<p class="hint effect">${esc(t.effect)}</p>`
-    : `<fieldset class="field"><legend>Scope</legend><div class="seg">${segment('scope', 'target', target.label, true)}${segment('scope', 'subject', `All of ${node.name}`, false)}</div>`
+    : `<fieldset class="field"><legend>Scope</legend><div class="seg">${segment('scope', 'target', target.label, true)}${segment('scope', 'subject', node.siblings > 0 ? 'All of its ServiceAccount' : `All of this ${node.type === 'workload' ? 'workload' : 'identity'}`, false)}</div>`
       + `<p class="hint effect">${esc(t.effect)}</p></fieldset>`;
   return `<form class="except" novalidate><header><div><h2 id="exceptTitle">Add exception</h2><p id="exceptTarget" class="target">${targetHtml(t)}</p></div>`
     + `<button class="btn icon" type="button" data-cancel aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button></header>`
@@ -353,7 +365,7 @@ function pathList(node) {
     h += step(node.kind, node.name, node.kind === 'Pod' ? 'bare pod, no controller' : `${plural(node.pods.length, 'pod')} · ${names}`)
       + step('ServiceAccount', `${node.ns}/${node.sa}`, 'the identity its pods use against the API server');
   } else {
-    h += step(node.kind, (node.ns === CLUSTER ? '' : node.ns + '/') + node.name, 'no running pod uses it');
+    h += step(node.kind, (node.ns === CLUSTER ? '' : node.ns + '/') + node.name, node.podless ? 'no running pod uses it' : node.kind === 'ServiceAccount' ? 'workloads were not read' : 'a user or group, not a pod');
   }
   for (const b of bindingsOf(node.subject)) {
     const scope = b.binding.kind === 'ClusterRoleBinding' ? 'cluster-wide' : `in namespace ${esc(b.binding.namespace || node.ns)}`;
@@ -364,28 +376,30 @@ function pathList(node) {
 
 export function drawPanel(panel, node, model) {
   const t = node.stats;
-  const where = node.type === 'workload' ? `${node.kind} in ${node.ns}` : `${node.kind}${node.ns === CLUSTER ? ', cluster-wide' : ' in ' + node.ns} · no running pod`;
+  const where = node.type === 'workload' ? `${node.kind} in ${node.ns}` : `${node.kind}${node.ns === CLUSTER ? ', cluster-wide' : ' in ' + node.ns}${node.podless ? ' · no running pod' : ''}`;
   let h = `<button class="btn icon close" type="button" aria-label="Close details"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>`
     + `<div class="head">${iconHtml(node.kind)}<div><p class="where">${esc(where)}</p><h2 tabindex="-1">${esc(node.name)}</h2></div></div>`;
   if (t.total) {
     const observed = model.observed, preset = model.preset;
     h += `<p class="lede">${summary(node, model)}</p>`
       + `<p class="span">${model.idle ? `Counted as used only if used in ${esc(preset.last)} of ${observed} of audit log.`
-        : `Observed over ${observed} of audit log${preset ? `, less than the ${esc(preset.label)} threshold, so all of it counts` : ''}.`}</p>` + meter(t)
+        : `Observed over ${observed} of audit log${preset ? `, less than the ${esc(preset.label)} threshold, so any request in it counts as use` : ''}.`}</p>` + meter(t)
       + `<div class="counts"><span>${markHtml('used')}<b>${t.used}</b> used</span><span>${markHtml('unused')}<b>${t.unused}</b> ${esc(model.unusedLabel)}</span>`
       + (t.excepted ? `<span title="Unused, kept on purpose by an exception">${markHtml('excepted')}<b>${t.excepted}</b> excepted</span>` : '')
       + (t.managed ? `<span title="${esc(MANAGED_TIP)}">${markHtml('managed')}<b>${t.managed}</b> managed by Kubernetes</span>` : '')
       + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable</span>` : '') + `</div>`;
     if (t.unused && !model.readOnly) {
-      h += `<p class="except-all"><button class="btn" type="button" data-except="subject">${markHtml('excepted')}Except all for this ${node.type === 'workload' ? 'workload' : 'identity'}…</button></p>`;
+      h += `<p class="except-all"><button class="btn" type="button" data-except="subject">${markHtml('excepted')}Except all for ${node.siblings > 0 ? `ServiceAccount ${esc(node.sa)}` : `this ${node.type === 'workload' ? 'workload' : 'identity'}`}…</button></p>`;
     }
   } else {
     h += `<p class="lede empty">No RBAC binding in this report names this identity, so there is nothing to trim.</p>`;
   }
-  h += dangerSection(node, model) + `<h3>Access chain</h3>` + pathList(node);
+  // what to do first, then the dangerous rows, then the rules that explain them, then how the identity gets them
+  if (node.removals.length) h += `<h3>What to do</h3>` + node.removals.map(r => removalAdvice(node, r, model.within)).join('');
+  h += dangerSection(node, model);
   const bindings = bindingsOf(node.subject);
   if (bindings.length) h += `<h3>Rules by role</h3>` + bindings.map((b, i) => roleSection(node, model, b, i)).join('');
-  h += exceptionsSection(node, model);
+  h += `<h3>Access chain</h3>` + pathList(node) + exceptionsSection(node, model);
   panel.innerHTML = h;
   panel.scrollTop = 0;
 }
@@ -399,7 +413,7 @@ async function copyText(text) {
   area.setAttribute('readonly', '');
   document.body.append(area);
   area.select();
-  try { document.execCommand('copy'); } finally { area.remove(); }
+  try { if (!document.execCommand('copy')) throw new Error('copy refused'); } finally { area.remove(); }
 }
 
 /* Answers a click on a copy button inside the panel; node is the one the panel shows. */

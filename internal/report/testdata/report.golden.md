@@ -10,17 +10,17 @@ Ignored events: 3 without an authorizer decision (annotation authorization.k8s.i
 
 ## Confidence
 
-- Usage was observed from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.
+- Usage was observed from Dec 1 00:00 to Dec 8 00:00 UTC (7d). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.
 - Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.
 - Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.
 
-19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subject(s) hidden.
+19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subjects hidden.
 
 ## Dangerous permissions
 
 ### Remove first
 
-Never used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d).
+Never used from Dec 1 00:00 to Dec 8 00:00 UTC (7d).
 
 | Level | Subject | Grant | Permissions | Danger | Safe action |
 |---|---|---|---|---|---|
@@ -33,7 +33,7 @@ None.
 
 ### Review by hand
 
-Whether these were used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d) is unknown, or everyone holds them.
+Whether these were used from Dec 1 00:00 to Dec 8 00:00 UTC (7d) is unknown, or everyone holds them.
 
 | Level | Subject | Grant | Permissions | Danger | Why |
 |---|---|---|---|---|---|
@@ -46,7 +46,7 @@ Whether these were used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d) i
 - **escalate-roles**: Writes a role that grants more than its author holds.
 - **read-secrets**: Reads every credential stored in a Secret in reach.
 
-Left out: 1 row(s) of the 2 control-plane subject(s) hidden by default, 0 row(s) that Kubernetes manages, 0 row(s) that an exception keeps. These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.
+Left out: 1 row of the 2 control-plane subjects hidden by default, 0 rows that Kubernetes manages, 0 rows that an exception keeps. These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.
 
 ## Removable bindings
 
@@ -56,7 +56,7 @@ Every grant below was unused in the window.
 |---|---|---|
 | RoleBinding shared/readers | Role shared/reader | Remove subjects User:carol |
 
-Left out: 1 built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.
+Left out: 1 built-in binding that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.
 
 ## Bindings to missing roles
 

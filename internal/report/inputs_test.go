@@ -156,7 +156,7 @@ func TestBuiltinRBACIsNeverProposedForRemoval(t *testing.T) {
 				t.Errorf("include-system %v: markdown says %q", system, bad)
 			}
 		}
-		if want := "Left out: 2 built-in binding(s) that Kubernetes manages."; !strings.Contains(md, want) {
+		if want := "Left out: 2 built-in bindings that Kubernetes manages."; !strings.Contains(md, want) {
 			t.Errorf("include-system %v: markdown lacks %q", system, want)
 		}
 	}

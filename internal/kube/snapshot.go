@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -42,51 +43,51 @@ func Client(kubeconfig, kubeContext string) (kubernetes.Interface, error) {
 
 const pageSize = 500
 
-// LoadSnapshot lists Roles, ClusterRoles, RoleBindings and ClusterRoleBindings in all namespaces.
+// LoadSnapshot lists Roles, ClusterRoles, RoleBindings and ClusterRoleBindings
+// in all namespaces, the four kinds at once.
 func LoadSnapshot(ctx context.Context, cs kubernetes.Interface) (rbac.Snapshot, error) {
 	var s rbac.Snapshot
 	r := cs.RbacV1()
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return pages(ctx, "roles", r.Roles("").List, func(l *rbacv1.RoleList) string {
+			s.Roles = append(s.Roles, l.Items...)
+			return l.Continue
+		})
+	})
+	g.Go(func() error {
+		return pages(ctx, "clusterroles", r.ClusterRoles().List, func(l *rbacv1.ClusterRoleList) string {
+			s.ClusterRoles = append(s.ClusterRoles, l.Items...)
+			return l.Continue
+		})
+	})
+	g.Go(func() error {
+		return pages(ctx, "rolebindings", r.RoleBindings("").List, func(l *rbacv1.RoleBindingList) string {
+			s.RoleBindings = append(s.RoleBindings, l.Items...)
+			return l.Continue
+		})
+	})
+	g.Go(func() error {
+		return pages(ctx, "clusterrolebindings", r.ClusterRoleBindings().List, func(l *rbacv1.ClusterRoleBindingList) string {
+			s.ClusterRoleBindings = append(s.ClusterRoleBindings, l.Items...)
+			return l.Continue
+		})
+	})
+	return s, g.Wait()
+}
+
+// pages lists every page of one kind, handing each to add, which returns
+// the page's continue token, before reading the next.
+func pages[L any](ctx context.Context, kind string, list func(context.Context, metav1.ListOptions) (L, error), add func(L) string) error {
 	for opts := (metav1.ListOptions{Limit: pageSize}); ; {
-		l, err := r.Roles("").List(ctx, opts)
+		l, err := list(ctx, opts)
 		if err != nil {
-			return s, fmt.Errorf("list roles: %w", err)
+			return fmt.Errorf("list %s: %w", kind, err)
 		}
-		s.Roles = append(s.Roles, l.Items...)
-		if opts.Continue = l.Continue; opts.Continue == "" {
-			break
+		if opts.Continue = add(l); opts.Continue == "" {
+			return nil
 		}
 	}
-	for opts := (metav1.ListOptions{Limit: pageSize}); ; {
-		l, err := r.ClusterRoles().List(ctx, opts)
-		if err != nil {
-			return s, fmt.Errorf("list clusterroles: %w", err)
-		}
-		s.ClusterRoles = append(s.ClusterRoles, l.Items...)
-		if opts.Continue = l.Continue; opts.Continue == "" {
-			break
-		}
-	}
-	for opts := (metav1.ListOptions{Limit: pageSize}); ; {
-		l, err := r.RoleBindings("").List(ctx, opts)
-		if err != nil {
-			return s, fmt.Errorf("list rolebindings: %w", err)
-		}
-		s.RoleBindings = append(s.RoleBindings, l.Items...)
-		if opts.Continue = l.Continue; opts.Continue == "" {
-			break
-		}
-	}
-	for opts := (metav1.ListOptions{Limit: pageSize}); ; {
-		l, err := r.ClusterRoleBindings().List(ctx, opts)
-		if err != nil {
-			return s, fmt.Errorf("list clusterrolebindings: %w", err)
-		}
-		s.ClusterRoleBindings = append(s.ClusterRoleBindings, l.Items...)
-		if opts.Continue = l.Continue; opts.Continue == "" {
-			break
-		}
-	}
-	return s, nil
 }
 
 // ReadSnapshotFile reads RBAC objects from YAML or JSON: single objects,

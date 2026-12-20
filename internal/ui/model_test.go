@@ -259,7 +259,7 @@ items:
 	app := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app"}
 	usage := []rbac.Usage{use(app, "get", "pods", "demo"), use(app, "create", "events", "demo")}
 	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 3, EventsCounted: 3}
-	return View{Report: report.Build(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0,
+	return View{Report: report.Build(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0, Coverage: coverage(w),
 		Workloads: []kube.Workload{
 			{Namespace: "demo", Kind: "Deployment", Name: "app", ServiceAccount: "app", Pods: []string{"app-1"}},
 			{Namespace: "ci", Kind: "Deployment", Name: "runner", ServiceAccount: "runner", Pods: []string{"runner-1"}},
@@ -282,7 +282,7 @@ out({ systemCount: m.systemCount, hidden: m.nodes.filter(n => n.system).map(n =>
 	}
 }
 
-// The labels say what an idle threshold did: "not used in the last week"
+// The labels say what an idle threshold did: "unused in the last week"
 // when it moved the window, and when the window is shorter, how long was
 // observed instead of a threshold that did not apply.
 func TestModelIdleLabels(t *testing.T) {
@@ -299,11 +299,11 @@ r['moved 7d'] = M.buildModel(view, '7d');
 r['moved 30d'] = M.buildModel(view, '30d');
 out(Object.fromEntries(Object.entries(r).map(([k, m]) => [k, { idle: m.idle, unusedLabel: m.unusedLabel, within: m.within }])));`, &got)
 	want := map[string][3]string{
-		"short ":    {"", "never used", ""},
-		"short 3d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
-		"short 7d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
-		"moved 7d":  {"7d", "not used in the last week", " in the last week"},
-		"moved 30d": {"30d", "not used in the last month", " in the last month"},
+		"short ":    {"", "unused", ""},
+		"short 3d":  {"", "unused in the 1h 0m observed", " in the 1h 0m observed"},
+		"short 7d":  {"", "unused in the 1h 0m observed", " in the 1h 0m observed"},
+		"moved 7d":  {"7d", "unused in the last week", " in the last week"},
+		"moved 30d": {"30d", "unused in the last month", " in the last month"},
 	}
 	for k, w := range want {
 		if g := got[k]; g.Idle != w[0] || g.UnusedLabel != w[1] || g.Within != w[2] {
@@ -424,22 +424,29 @@ func TestModelDangerLists(t *testing.T) {
 	var got map[string]struct {
 		N, Hidden              int
 		Remove, Narrow, Review []string
+		Panel                  []string
 	}
 	runModel(t, risksView(t), `const m = M.buildModel(view, '');
 const lists = hide => {
-  const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + Object.values(M.actionOf(r, wild)).join('. ');
+  const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + Object.values(M.actionOf(r, wild)).filter(Boolean).join('. ');
   return { n: d.n, hidden: d.hidden, remove: d.remove.map(name(false)), narrow: d.narrow.map(name(true)), review: d.review.map(r => r.node.id + ': ' + r.why) };
 };
-out({ on: lists(true), off: lists(false) });`, &got)
+// the pinned panel's card reads the node's own rows, which name no node
+out({ on: lists(true), off: lists(false), panel: { panel: [M.actionOf(m.byId.get('group/system:authenticated').dangers.remove[0], false).text] } });`, &got)
 	const (
-		everyone = "group/system:authenticated: list secrets. Take it out of ClusterRoleBinding all. Delete the binding if it has no other subject."
-		helm     = "kube-system/helm: list secrets. Take it out of ClusterRoleBinding all. Delete the binding if it has no other subject."
+		// no subject of the binding used it, so it goes whole
+		everyone = "group/system:authenticated: list secrets. Delete ClusterRoleBinding all"
+		helm     = "kube-system/helm: list secrets. Delete ClusterRoleBinding all"
 		ciRead   = "demo/ci: get, list secrets. Remove from Role demo/mixed, rule 0. No other identity needs it there."
 		ciCreate = "demo/ci: create, patch pods. Remove from Role demo/mixed, rule 1. No other identity needs it there."
 		ciAdmin  = "demo/ci: * *.*. Replace the wildcard in ClusterRole admin-ish, rule 0, after checking for uses the log misses. List only what the identity uses. No other identity needs it there. The log cannot show: " +
 			"verb * includes bind, checked when a binding is written, never logged as a request verb; +16 more."
 		review = "group/system:authenticated: held by every signed-in identity and every ServiceAccount"
 	)
+	if want := []string{"Delete ClusterRoleBinding all"}; !slices.Equal(got["panel"].Panel, want) {
+		t.Errorf("panel card %q, want %q", got["panel"].Panel, want)
+	}
+	delete(got, "panel")
 	for name, want := range map[string]struct {
 		n, hidden int
 		remove    []string

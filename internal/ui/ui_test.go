@@ -47,6 +47,15 @@ func newServer(mode auth.Mode, fetch func(context.Context) (Inputs, error)) (*Se
 	return &Server{Auth: mode, Fetch: fetch, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, c
 }
 
+// refreshed moves the clock on by d and waits for the read that the next
+// request starts: once a view is cached, a request after its refresh is
+// due is answered from the cache while the read runs in the background.
+func refreshed(s *Server, h http.Handler, c *clock, d time.Duration) {
+	c.add(d)
+	get(h, "/api/v1/view")
+	s.bg.Wait()
+}
+
 func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("GET", target, nil)
 	r.Host = "localhost:8080"
@@ -167,7 +176,8 @@ func TestViewGzip(t *testing.T) {
 	if err := json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 5 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
+	if len(raw) != 7 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
+		string(raw["workloadsRead"]) != "false" || string(raw["coverage"]) != `{"covered":3600,"unread":0,"quiet":0}` ||
 		string(raw["idlePresets"]) != `[{"name":"3d","seconds":259200},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
 		string(raw["exceptionDurations"]) != `[{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000},{"name":"never","seconds":0}]` {
 		t.Errorf("view fields %s", get(h, "/api/v1/view").Body)
@@ -201,7 +211,7 @@ func TestViewNotModified(t *testing.T) {
 	}
 
 	events.Store(4)
-	c.add(5 * time.Minute)
+	refreshed(s, h, c, 5*time.Minute)
 	w := get(h, "/api/v1/view", "Accept-Encoding", "gzip", "If-None-Match", tag)
 	if w.Code != http.StatusOK || w.Header().Get("ETag") == tag || w.Body.Len() == 0 {
 		t.Fatalf("a changed view: %d %v", w.Code, w.Header())
@@ -249,7 +259,7 @@ func TestStaticFilesGzipAndRevalidate(t *testing.T) {
 }
 
 // Concurrent requests share one read, and it is reused until the refresh
-// interval passes.
+// interval passes. Then the next request starts one read in the background.
 func TestViewIsComputedOncePerRefresh(t *testing.T) {
 	var calls atomic.Int32
 	release := make(chan struct{})
@@ -278,8 +288,7 @@ func TestViewIsComputedOncePerRefresh(t *testing.T) {
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("recomputed before the refresh interval: %d", n)
 	}
-	c.add(time.Second)
-	get(h, "/api/v1/view")
+	refreshed(s, h, c, time.Second)
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("not recomputed after the refresh interval: %d", n)
 	}
@@ -337,21 +346,26 @@ func TestViewRetriesSoonWhenEmptyOrFailing(t *testing.T) {
 		t.Fatal("not empty")
 	}
 	events.Store(5)
-	c.add(retry)
+	refreshed(s, h, c, retry)
 	if got := eventsSeen(); got != 5 {
 		t.Fatalf("empty view not rebuilt after %v: %d events", retry, got)
 	}
 
 	fail.Store(true)
-	c.add(5 * time.Minute)
+	refreshed(s, h, c, 5*time.Minute)
 	if got := eventsSeen(); got != 5 {
 		t.Fatalf("a failure dropped the last good view: %d", got)
 	}
 	n := calls.Load()
 	c.add(retry - time.Second)
 	eventsSeen()
+	s.bg.Wait()
 	if calls.Load() != n {
 		t.Fatal("a failure was retried at once")
+	}
+	refreshed(s, h, c, time.Second)
+	if calls.Load() != n+1 {
+		t.Fatalf("a failure was not retried after %v", retry)
 	}
 
 	// Without a good view the error is answered, and cached for retry.
@@ -671,6 +685,7 @@ func TestPresetsShareOneRead(t *testing.T) {
 	start("/api/v1/view?idle=3d")
 	c.add(time.Minute)
 	start("/api/v1/view?idle=3d")
+	s.bg.Wait()
 	start("/api/v1/view?idle=7d")
 	if n := fetches.Load(); n != 2 {
 		t.Fatalf("%d reads after one refresh, want 2", n)
@@ -701,7 +716,7 @@ func TestViewListsDataLoss(t *testing.T) {
 	in.Window.NamedResources = nil
 	v := in.View(time.Hour)
 	if len(v.DataLoss) != 3 || !strings.HasPrefix(v.DataLoss[0], "Object names were not recorded") ||
-		!strings.Contains(v.DataLoss[1], "1 part(s) of the log") || !strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") ||
+		!strings.Contains(v.DataLoss[1], "1 part of the log") || !strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") ||
 		!strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
 		t.Fatalf("data loss %q", v.DataLoss)
 	}

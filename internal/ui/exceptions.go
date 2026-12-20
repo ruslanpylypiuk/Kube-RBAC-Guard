@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,8 +21,12 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
-// maxExceptionBody caps a POST /api/v1/exceptions body.
-const maxExceptionBody = 8 << 10
+const (
+	// maxExceptionBody caps a POST /api/v1/exceptions body of one exception.
+	maxExceptionBody = 8 << 10
+	// maxBatch caps the exceptions of one POST, or the ids of one DELETE.
+	maxBatch = 500
+)
 
 // durationList holds the durations POST /api/v1/exceptions accepts; 0 is never.
 var (
@@ -46,25 +52,42 @@ func (x *Exceptions) list(ctx context.Context, now time.Time) ([]rbac.Exception,
 	return rbac.ActiveExceptions(all, now), err
 }
 
-func (x *Exceptions) put(ctx context.Context, e rbac.Exception) error {
+// put stores the exceptions in order and returns how many it stored.
+func (x *Exceptions) put(ctx context.Context, list []rbac.Exception) (int, error) {
 	w, err := store.OpenExceptionWriter(x.DB)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer w.Close()
-	return w.Put(ctx, e)
+	for i, e := range list {
+		if err := w.Put(ctx, e); err != nil {
+			return i, err
+		}
+	}
+	return len(list), nil
 }
 
-func (x *Exceptions) remove(ctx context.Context, id string) (bool, error) {
+// remove deletes the exceptions with the ids and returns those it found.
+func (x *Exceptions) remove(ctx context.Context, ids []string) ([]string, error) {
 	w, err := store.OpenExceptionWriter(x.DB)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer w.Close()
-	return w.Delete(ctx, x.Cluster, id)
+	var found []string
+	for _, id := range ids {
+		ok, err := w.Delete(ctx, x.Cluster, id)
+		if err != nil {
+			return found, err
+		}
+		if ok {
+			found = append(found, id)
+		}
+	}
+	return found, nil
 }
 
 // exceptionRequest is the body of POST /api/v1/exceptions. It lapses after
@@ -140,66 +163,123 @@ func sameOrigin(r *http.Request) bool {
 		u.Path == "" && u.RawQuery == "" && u.Fragment == "" && strings.EqualFold(u.Host, r.Host)
 }
 
+// createException adds one exception, or a JSON array of them at once:
+// all are checked before any is stored, and the views are derived again
+// once.
 func (s *Server) createException(w http.ResponseWriter, r *http.Request, user string) {
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
 		jsonError(w, http.StatusUnsupportedMediaType, "send the exception as application/json")
 		return
 	}
-	var req exceptionRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxExceptionBody))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBatch*maxExceptionBody))
+	batch := bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("["))
+	limit := maxExceptionBody
+	if batch {
+		limit = maxBatch * maxExceptionBody
+	}
+	if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig || len(data) > limit {
+		jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the body is over %d bytes", limit))
+		return
+	}
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "body: "+err.Error())
+		return
+	}
+	var reqs []exceptionRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
-			jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the body is over %d bytes", maxExceptionBody))
-			return
-		}
+	if batch {
+		err = dec.Decode(&reqs)
+	} else {
+		reqs = make([]exceptionRequest, 1)
+		err = dec.Decode(&reqs[0])
+	}
+	if err != nil {
 		jsonError(w, http.StatusBadRequest, "body: "+err.Error())
 		return
 	}
 	if dec.More() {
-		jsonError(w, http.StatusBadRequest, "body: one JSON object expected")
+		jsonError(w, http.StatusBadRequest, "body: one JSON object or array expected")
+		return
+	}
+	if batch && (len(reqs) == 0 || len(reqs) > maxBatch) {
+		jsonError(w, http.StatusBadRequest, fmt.Sprintf("send between 1 and %d exceptions", maxBatch))
 		return
 	}
 	now := s.Now().UTC()
-	until, err := req.end(now)
-	if err != nil {
-		jsonError(w, http.StatusBadRequest, err.Error())
-		return
+	list := make([]rbac.Exception, len(reqs))
+	seen := map[rbac.Target]int{}
+	for i, req := range reqs {
+		which := ""
+		if batch {
+			which = fmt.Sprintf("exception %d: ", i+1)
+		}
+		e, err := req.exception(now)
+		if err != nil {
+			jsonError(w, http.StatusBadRequest, which+err.Error())
+			return
+		}
+		if j, ok := seen[e.Target]; ok {
+			jsonError(w, http.StatusBadRequest, fmt.Sprintf("%sthe same target as exception %d", which, j+1))
+			return
+		}
+		seen[e.Target] = i
+		e.ID, e.Cluster, e.CreatedBy, e.CreatedAt = rand.Text(), s.Exceptions.Cluster, user, now
+		list[i] = e
 	}
-	if err := req.Validate(); err != nil {
-		jsonError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	req.Reason = strings.TrimSpace(req.Reason)
-	if err := rbac.ValidReason(req.Reason); err != nil {
-		jsonError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if req.Scope.IsSubject() && until.IsZero() {
-		jsonError(w, http.StatusBadRequest, "all findings of an identity can be excepted for "+lasting()+", not never")
-		return
-	}
-	if code, msg := s.granted(req.Target); code != 0 {
+	if code, msg := s.granted(r.Context(), list); code != 0 {
 		jsonError(w, code, msg)
 		return
 	}
-	e := rbac.Exception{ID: rand.Text(), Cluster: s.Exceptions.Cluster, Target: req.Target, Reason: req.Reason, CreatedBy: user, CreatedAt: now, Until: until}
-	if err := s.Exceptions.put(r.Context(), e); err != nil {
+	n, err := s.Exceptions.put(r.Context(), list)
+	if n > 0 {
+		s.invalidate()
+	}
+	for _, e := range list[:n] {
+		lapses := "never"
+		if !e.Until.IsZero() {
+			lapses = e.Until.Format(time.RFC3339)
+		}
+		s.Logf("exception %s added by %q: %q, until %s", e.ID, user, e.Target, lapses)
+	}
+	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrNoExceptionsTable) {
 			code = http.StatusServiceUnavailable
 		}
 		s.Logf("exception: %v", err)
-		jsonError(w, code, "could not save the exception: "+err.Error())
+		saved := ""
+		if n > 0 {
+			saved = fmt.Sprintf(" (%d of %d were saved)", n, len(list))
+		}
+		jsonError(w, code, "could not save the exception: "+err.Error()+saved)
 		return
 	}
-	s.invalidate()
-	lapses := "never"
-	if !until.IsZero() {
-		lapses = until.Format(time.RFC3339)
+	if batch {
+		writeJSON(w, http.StatusCreated, list)
+		return
 	}
-	s.Logf("exception %s added by %q: %q, until %s", e.ID, user, e.Target, lapses)
-	writeJSON(w, http.StatusCreated, e)
+	writeJSON(w, http.StatusCreated, list[0])
+}
+
+// exception checks the request and returns the exception it asks for,
+// without its id and author.
+func (r exceptionRequest) exception(now time.Time) (rbac.Exception, error) {
+	until, err := r.end(now)
+	if err != nil {
+		return rbac.Exception{}, err
+	}
+	if err := r.Validate(); err != nil {
+		return rbac.Exception{}, err
+	}
+	reason := strings.TrimSpace(r.Reason)
+	if err := rbac.ValidReason(reason); err != nil {
+		return rbac.Exception{}, err
+	}
+	if r.Scope.IsSubject() && until.IsZero() {
+		return rbac.Exception{}, errors.New("all findings of an identity can be excepted for " + lasting() + ", not never")
+	}
+	return rbac.Exception{Target: r.Target, Reason: reason, Until: until}, nil
 }
 
 // longest is the longest duration that lapses.
@@ -225,51 +305,81 @@ func lasting() string {
 // granted refuses, with a status and why, a target that no grant in the
 // cluster has now: an exception for access nobody has yet would hide it
 // once someone grants it.
-func (s *Server) granted(t rbac.Target) (int, string) {
-	s.mu.Lock()
-	gen := s.gen
-	s.mu.Unlock()
-	cur, err := s.current(gen)
+func (s *Server) granted(ctx context.Context, list []rbac.Exception) (int, string) {
+	cur, err := s.inputs(ctx)
 	if err == nil && cur.in.Window.EventsSeen == 0 {
 		// read while the collector had recorded nothing: it may have since
-		s.expire(cur)
-		cur, err = s.current(gen)
+		cur, err = s.wait(ctx, "read", s.read)
 	}
 	if err != nil {
-		return http.StatusServiceUnavailable, "cannot read the cluster's RBAC to check the exception: " + err.Error()
+		what, why := describe(err)
+		return http.StatusServiceUnavailable, "cannot read " + what + " to check the exception: " + why
 	}
 	if cur.in.Window.EventsCounted == 0 {
 		return http.StatusServiceUnavailable, "the collector has counted no request yet, so there is nothing to except"
 	}
-	for _, g := range rbac.ExpandGrants(cur.in.Snapshot) {
-		if g.Subject == t.Subject && (t.Scope.IsSubject() || g.Binding == t.Binding && g.Role == t.Role) {
-			return 0, ""
+	grants := rbac.ExpandGrants(cur.in.Snapshot)
+	for i, e := range list {
+		t := e.Target
+		if slices.ContainsFunc(grants, func(g rbac.Grant) bool {
+			return g.Subject == t.Subject && (t.Scope.IsSubject() || g.Binding == t.Binding && g.Role == t.Role)
+		}) {
+			continue
 		}
+		which := ""
+		if len(list) > 1 {
+			which = fmt.Sprintf("exception %d: ", i+1)
+		}
+		if t.Scope.IsSubject() {
+			return http.StatusBadRequest, which + t.Subject.String() + " has no binding in the cluster: except only access it has"
+		}
+		return http.StatusBadRequest, fmt.Sprintf("%s%s is not bound through %s to %s", which, t.Subject, t.Binding, t.Role)
 	}
-	if t.Scope.IsSubject() {
-		return http.StatusBadRequest, t.Subject.String() + " has no binding in the cluster: except only access it has"
-	}
-	return http.StatusBadRequest, fmt.Sprintf("%s is not bound through %s to %s", t.Subject, t.Binding, t.Role)
+	return 0, ""
+}
+
+func validID(id string) bool {
+	return id != "" && len(id) <= 64 && !strings.ContainsFunc(id, func(c rune) bool { return (c < 'A' || c > 'Z') && (c < '0' || c > '9') })
 }
 
 func (s *Server) deleteException(w http.ResponseWriter, r *http.Request, user string) {
-	id := r.PathValue("id")
-	if len(id) > 64 || strings.ContainsFunc(id, func(c rune) bool { return (c < 'A' || c > 'Z') && (c < '0' || c > '9') }) {
+	s.removeExceptions(w, r, user, []string{r.PathValue("id")})
+}
+
+// deleteExceptions removes the exceptions named by the id parameters,
+// DELETE /api/v1/exceptions?id=A&id=B, and answers 404 only when none of
+// them was found.
+func (s *Server) deleteExceptions(w http.ResponseWriter, r *http.Request, user string) {
+	ids := r.URL.Query()["id"]
+	if len(ids) == 0 || len(ids) > maxBatch {
+		jsonError(w, http.StatusBadRequest, fmt.Sprintf("name between 1 and %d exceptions with id=", maxBatch))
+		return
+	}
+	s.removeExceptions(w, r, user, ids)
+}
+
+func (s *Server) removeExceptions(w http.ResponseWriter, r *http.Request, user string, ids []string) {
+	if !slices.ContainsFunc(ids, validID) {
 		jsonError(w, http.StatusNotFound, "no such exception")
 		return
 	}
-	found, err := s.Exceptions.remove(r.Context(), id)
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !validID(id) })
+	found, err := s.Exceptions.remove(r.Context(), ids)
+	if len(found) > 0 {
+		s.invalidate()
+	}
+	for _, id := range found {
+		s.Logf("exception %s removed by %q", id, user)
+	}
 	if err != nil {
 		s.Logf("exception: %v", err)
 		jsonError(w, http.StatusInternalServerError, "could not remove the exception: "+err.Error())
 		return
 	}
-	if !found {
+	if len(found) == 0 {
 		jsonError(w, http.StatusNotFound, "no such exception")
 		return
 	}
-	s.invalidate()
-	s.Logf("exception %s removed by %q", id, user)
 	w.WriteHeader(http.StatusNoContent)
 }
 
