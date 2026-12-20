@@ -457,6 +457,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	suggestions, notes := suggest(states, locations, bootstrap, coveredBy)
 
 	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s)}
+	unreadNote := unreadNotes(w, usage)
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {
@@ -475,6 +476,9 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			StaysInRole:   notes[gi].staysInRole,
 			Suggestion:    suggestions[gi],
 			System:        system,
+		}
+		if n := unreadNote(st.grant.Subject); n != "" && slices.ContainsFunc(f.Permissions, func(p rbac.Permission) bool { return p.Verdict == rbac.Unused }) {
+			f.Note = strings.TrimPrefix(f.Note+". "+n, ". ")
 		}
 		res.Findings = append(res.Findings, f)
 	}

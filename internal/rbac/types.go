@@ -6,6 +6,7 @@ package rbac
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -149,6 +150,10 @@ type Gap struct {
 	// Class is empty for the whole log, otherwise one of Classes.
 	Class string `json:"class,omitempty"`
 	Msg   string `json:"msg"`
+	// Quiet marks a stretch of the whole log in which nothing was written:
+	// the API server was stopped or was not logging. It was read, so it
+	// hides no record, but it is not time the log covered either.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // UnmarshalJSON also reads the plain message an earlier version stored.
@@ -166,6 +171,94 @@ func (g *Gap) UnmarshalJSON(b []byte) error {
 // reaches as far as it can.
 func (g Gap) Overlaps(from, to time.Time) bool {
 	return (g.From.IsZero() || !g.From.After(to)) && (g.To.IsZero() || g.To.After(from))
+}
+
+// Coverage splits the window's span into the time the log covered, the
+// time it was not read and the time nothing was written. Only gaps of the
+// whole log count; a stretch that is both unread and quiet counts as unread.
+func (w Window) Coverage() (covered, unread, quiet time.Duration) {
+	span := w.End.Sub(w.Start)
+	if span <= 0 {
+		return 0, 0, 0
+	}
+	lost := w.stretches(func(g Gap) bool { return !g.Quiet })
+	silent := w.stretches(func(g Gap) bool { return g.Quiet })
+	for _, l := range lost {
+		unread += l.to.Sub(l.from)
+	}
+	for _, s := range silent {
+		quiet += s.to.Sub(s.from)
+		for _, l := range lost {
+			if from, to := latest(s.from, l.from), earliest(s.to, l.to); to.After(from) {
+				quiet -= to.Sub(from)
+			}
+		}
+	}
+	return span - unread - quiet, unread, quiet
+}
+
+// CoveredSince is the latest time from which the log covered d before the
+// window's end, or Start if it covered less.
+func (w Window) CoveredSince(d time.Duration) time.Time {
+	holes := w.stretches(func(Gap) bool { return true })
+	at := w.End
+	for i := len(holes) - 1; i >= 0; i-- {
+		run := at.Sub(holes[i].to)
+		if run >= d {
+			break
+		}
+		d -= run
+		at = holes[i].from
+	}
+	if at.Sub(w.Start) < d {
+		return w.Start
+	}
+	return at.Add(-d)
+}
+
+type stretch struct{ from, to time.Time }
+
+// stretches returns the whole-log gaps that keep selects, clipped to the
+// window and joined where they overlap, in order. An unknown end reaches
+// the window's edge.
+func (w Window) stretches(keep func(Gap) bool) []stretch {
+	var all []stretch
+	for _, g := range w.Gaps {
+		if g.Class != "" || !keep(g) || !g.Overlaps(w.Start, w.End) {
+			continue
+		}
+		from, to := latest(g.From, w.Start), g.To
+		if to.IsZero() || to.After(w.End) {
+			to = w.End
+		}
+		if to.After(from) {
+			all = append(all, stretch{from, to})
+		}
+	}
+	slices.SortFunc(all, func(a, b stretch) int { return a.from.Compare(b.from) })
+	var out []stretch
+	for _, s := range all {
+		if n := len(out); n > 0 && !s.from.After(out[n-1].to) {
+			out[n-1].to = latest(out[n-1].to, s.to)
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // Span is the first and last time something was seen.

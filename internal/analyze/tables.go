@@ -302,55 +302,91 @@ func silences(w rbac.Window, platforms []string) []silence {
 }
 
 // unreadReason is the rule for gaps in the whole log: nothing reads Unused
-// once the log went unread for more than half of the window, because Unused
-// would then rest more on what was not read than on what was. A smaller gap
-// stays a Confidence line: every restart leaves one, and turning every
-// unused grant Unobservable for it would make the report useless.
+// once the log went unread for more than half of the time it should hold,
+// because Unused would then rest more on what was not read than on what was.
+// Time in which nothing was written is left out: no request was logged then,
+// so it neither supports nor weakens Unused. A smaller gap stays a
+// Confidence line: every restart leaves one, and turning every unused grant
+// Unobservable for it would make the report useless.
 func unreadReason(w rbac.Window) []string {
-	window := w.End.Sub(w.Start)
-	if window <= 0 {
+	span := w.End.Sub(w.Start)
+	_, unread, quiet := w.Coverage()
+	if held := span - quiet; held <= 0 || 2*unread <= held {
 		return nil
 	}
-	var spans [][2]time.Time
-	for _, g := range w.Gaps {
-		if g.Class != "" || !g.Overlaps(w.Start, w.End) {
-			continue
-		}
-		from, to := g.From, g.To
-		if from.Before(w.Start) {
-			from = w.Start
-		}
-		if to.IsZero() || to.After(w.End) {
-			to = w.End
-		}
-		spans = append(spans, [2]time.Time{from, to})
+	if quiet == 0 {
+		return []string{"the log was not read for " + Short(unread) + " of the " + Short(span) + " window"}
 	}
-	slices.SortFunc(spans, func(a, b [2]time.Time) int { return a[0].Compare(b[0]) })
-	var unread time.Duration
-	var reached time.Time
-	for _, s := range spans {
-		from, to := s[0], s[1]
-		if from.Before(reached) {
-			from = reached
-		}
-		if to.After(from) {
-			unread += to.Sub(from)
-			reached = to
-		}
-	}
-	if 2*unread <= window {
-		return nil
-	}
-	return []string{"the log was not read for " + Short(unread) + " of the " + Short(window) + " window"}
+	return []string{"the log was not read for " + Short(unread) + " of the " + Short(span-quiet) + " it should hold; the " +
+		Short(quiet) + " in which nothing was written are not counted"}
 }
 
-// shortReason is the rule for a window shorter than the idle threshold:
-// Unused claims no use for the whole threshold, which the log cannot show.
+// shortReason is the rule for a log that covers less than the idle
+// threshold: Unused claims no use for the whole threshold, which the log
+// cannot show. Only the time the log covered counts, not its span.
 func shortReason(w rbac.Window, idle time.Duration) []string {
-	if window := w.End.Sub(w.Start); idle > 0 && window < idle {
-		return []string{"the audit log covers " + Short(window) + ", less than the " + Short(idle) + " idle threshold"}
+	covered, _, _ := w.Coverage()
+	if idle <= 0 || covered >= idle {
+		return nil
 	}
-	return nil
+	if span := w.End.Sub(w.Start); covered < span {
+		return []string{"the audit log covers " + Short(covered) + " of a " + Short(span) + " span, less than the " + Short(idle) + " idle threshold"}
+	}
+	return []string{"the audit log covers " + Short(covered) + ", less than the " + Short(idle) + " idle threshold"}
+}
+
+// unreadNotes returns, for a subject, a note on the stretches the log was
+// not read while the subject made requests before and after: a use of its
+// unused permissions inside one would not show. It leaves the verdicts
+// alone, since one restart would otherwise turn every active subject
+// Unobservable.
+func unreadNotes(w rbac.Window, usage []rbac.Usage) func(rbac.Subject) string {
+	var lost []rbac.Gap
+	for _, g := range w.Gaps {
+		if g.Class == "" && !g.Quiet && !g.From.IsZero() && !g.To.IsZero() && g.Overlaps(w.Start, w.End) {
+			lost = append(lost, g)
+		}
+	}
+	if len(lost) == 0 {
+		return func(rbac.Subject) string { return "" }
+	}
+	// keyed by username, or by group name for a group
+	users, groups := map[string]rbac.Span{}, map[string]rbac.Span{}
+	widen := func(m map[string]rbac.Span, name string, u rbac.Usage) {
+		a, ok := m[name]
+		if !ok || u.FirstSeen.Before(a.First) {
+			a.First = u.FirstSeen
+		}
+		if u.LastSeen.After(a.Last) {
+			a.Last = u.LastSeen
+		}
+		m[name] = a
+	}
+	for _, u := range usage {
+		widen(users, u.Subject.Username(), u)
+		for _, g := range u.Groups {
+			widen(groups, g, u)
+		}
+	}
+	return func(s rbac.Subject) string {
+		a, ok := users[s.Username()]
+		if s.Kind == rbac.KindGroup {
+			a, ok = groups[s.Name]
+		}
+		if !ok {
+			return ""
+		}
+		var parts []string
+		for _, g := range lost {
+			if !a.First.After(g.From) && !a.Last.Before(g.To) {
+				parts = append(parts, Short(g.To.Sub(g.From))+" from "+g.From.UTC().Format(time.RFC3339)+" to "+g.To.UTC().Format(time.RFC3339))
+			}
+		}
+		if len(parts) == 0 {
+			return ""
+		}
+		return "this subject made requests before and after the log went unread for " + strings.Join(parts, " and for ") + "; a use then would not show"
+	}
 }
 
 // Short formats a duration as reports do: 7d, 23h, 1h30m, 1m, 40s.

@@ -36,7 +36,7 @@ var (
 	fileFlags    = []string{"audit-log", "start"}
 	pollFlags    = []string{"follow", "poll-interval"}
 	webhookFlags = []string{"listen", "tls-cert-file", "tls-key-file", "insecure-http", "max-body-bytes", "max-concurrent-batches"}
-	eksFlags     = []string{"eks-cluster", "region", "log-group", "since", "settle", "late", "margin", "quiet-gap", "class-quiet-gap", "reset-cursor"}
+	eksFlags     = []string{"eks-cluster", "region", "log-group", "since", "settle", "late", "margin", "class-quiet-gap", "reset-cursor"}
 )
 
 func runCollect(ctx context.Context, args []string) error {
@@ -55,7 +55,7 @@ func runCollect(ctx context.Context, args []string) error {
 	settle := fs.Duration("settle", 5*time.Minute, "eks mode: how far behind the log's clock the head pass reads; saved in the cursor")
 	late := fs.Duration("late", time.Hour, "eks mode: how far behind the late pass reads; a record that reaches the log more than --late minus --margin after its time is not read; saved in the cursor")
 	margin := fs.Duration("margin", 2*time.Minute, "eks mode: how long a record may take to become searchable after it reached the log; saved in the cursor")
-	quietGap := fs.Duration("quiet-gap", 10*time.Minute, "eks mode: a silence of the whole log at least this long is recorded as a gap; 0 turns it off")
+	quietGap := fs.Duration("quiet-gap", 10*time.Minute, "a silence of the whole log at least this long is recorded as a gap; in file and webhook mode it is time nothing was written, which the log does not cover; 0 turns it off")
 	classQuietGap := fs.Duration("class-quiet-gap", 6*time.Hour, "eks mode: a silence of get, list or watch requests this long while others arrive makes that verb's grants Unobservable; 0 turns it off")
 	resetCursor := fs.Bool("reset-cursor", false, "eks mode: replace the saved --settle, --late and --margin; both passes restart at the older position, so up to --late of records may be counted twice")
 	listen := fs.String("listen", ":8443", "webhook mode: address to receive audit batches on")
@@ -117,6 +117,7 @@ func runCollect(ctx context.Context, args []string) error {
 		}
 		f := &source.File{Path: path, Follow: *follow, StartAtEnd: *start == "end", PollInterval: cmp.Or(*poll, time.Second), Logf: log.Printf}
 		cfg.SourceID = f.ID()
+		cfg.QuietGap = *quietGap
 		src, what = f, *auditLog
 		wire = func(c *collect.Collector) { f.Gap = func(msg string) { c.RecordGap(rbac.Gap{Msg: msg}) } }
 	case "webhook":
@@ -137,6 +138,7 @@ func runCollect(ctx context.Context, args []string) error {
 			HandshakeFailed: m.TLSHandshakeFailed, CertificateLoaded: m.WebhookCertificate, Logf: log.Printf}
 		cfg.SourceID = w.ID()
 		cfg.IdleGap = webhookIdleGap
+		cfg.QuietGap = *quietGap
 		src, what = w, "audit webhook on "+*listen
 		wire = func(c *collect.Collector) {
 			w.Commit = c.Flush

@@ -332,3 +332,36 @@ func TestConfidenceWebhookWording(t *testing.T) {
 		t.Errorf("webhook data loss names log lines:\n%s", got)
 	}
 }
+
+// The confidence lines say how much of the window the log covered, apart
+// from the time it was not read and the time nothing was written, and list
+// the stretches with no record apart from those the collector could not read.
+func TestConfidenceStatesCoverage(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(h int) time.Time { return start.Add(time.Duration(h) * time.Hour) }
+	w := rbac.Window{Cluster: "c", Start: at(0), End: at(110), EventsSeen: 1, NamedResources: []rbac.NamedResource{{}}, Gaps: []rbac.Gap{
+		{From: at(10), To: at(74), Quiet: true, Msg: "no audit record was written"},
+		{From: at(80), To: at(90), Msg: "audit.log was replaced"},
+	}}
+	got := Build(analyze.Result{Window: w}, start).Confidence
+	for _, want := range []string{"(110h)", "The log covers 36h of it", "nothing was written for 64h", "10h was not read"} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("first confidence line lacks %q: %q", want, got[0])
+		}
+	}
+	loss := DataLoss(w)
+	if len(loss) != 2 {
+		t.Fatalf("data loss %q, want a line for the unread stretch and one for the quiet one", loss)
+	}
+	if !strings.Contains(loss[0], "could not read 1 part(s)") || strings.Contains(loss[0], "no audit record") {
+		t.Errorf("unread line %q", loss[0])
+	}
+	if !strings.Contains(loss[1], "1 stretch(es) of the log hold no record") || !strings.Contains(loss[1], "2026-12-01T10:00:00Z to 2026-12-04T02:00:00Z") {
+		t.Errorf("quiet line %q", loss[1])
+	}
+
+	w.Gaps = nil
+	if full := Build(analyze.Result{Window: w}, start).Confidence[0]; strings.Contains(full, "covers") {
+		t.Errorf("a window with no gap states its coverage: %q", full)
+	}
+}

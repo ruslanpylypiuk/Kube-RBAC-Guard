@@ -34,6 +34,8 @@ The collector runs as root with every capability dropped, a read-only root files
 
 File mode supports one API server: the store is one ReadWriteOnce volume. On a control plane with several servers, use webhook mode, which receives every server's events in one place.
 
+The window is dated by when records were written (`stageTimestamp`), so a watch opened before logging began does not move its start earlier. A running API server logs lease renewals every few seconds, so a stretch of `--quiet-gap` (10m) or more with no record, between two records or across a collector restart, means it was stopped or was not logging. In file and webhook mode that stretch is recorded as a quiet gap: the report lists it apart from the parts the collector could not read, and it does not count as time the log covered. An idle threshold longer than the covered time makes nothing read `Unused`, and the UI's idle window walks back over covered time only. With an audit policy so sparse that a running cluster logs nothing for 10 minutes, raise `--quiet-gap` or set it to `0`.
+
 ## Webhook mode
 
 The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read, such as one without an `items` list. The API server retries every non-`2xx` answer the same way, about five attempts over about 80 seconds, and then drops the batch. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.

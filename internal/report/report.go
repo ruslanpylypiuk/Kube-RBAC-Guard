@@ -178,6 +178,16 @@ func confidence(w rbac.Window) []string {
 		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s to %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
 			analyze.Short(w.End.Sub(w.Start)), stamp(w.Start), stamp(w.End), stamp(w.ObservedFrom))
 	}
+	if covered, unread, quiet := w.Coverage(); covered < w.End.Sub(w.Start) {
+		var lacks []string
+		if quiet > 0 {
+			lacks = append(lacks, "nothing was written for "+analyze.Short(quiet)+" (the API server was stopped or was not logging)")
+		}
+		if unread > 0 {
+			lacks = append(lacks, analyze.Short(unread)+" was not read")
+		}
+		first += " The log covers " + analyze.Short(covered) + " of it: " + strings.Join(lacks, " and ") + "."
+	}
 	out := []string{
 		first,
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
@@ -194,20 +204,25 @@ func DataLoss(w rbac.Window) []string {
 	if len(w.NamedResources) == 0 {
 		out = append(out, "Object names were not recorded, so every grant with resourceNames is Unobservable.")
 	}
-	var gaps, classes []string
+	var gaps, quiet, classes []string
 	for _, g := range w.Gaps {
-		if !g.Overlaps(w.Start, w.End) {
-			continue
-		}
-		if g.Class == "" {
+		switch {
+		case !g.Overlaps(w.Start, w.End):
+		case g.Quiet:
+			quiet = append(quiet, stamp(g.From)+" to "+stamp(g.To))
+		case g.Class == "":
 			gaps = append(gaps, gapText(g))
-		} else {
+		default:
 			classes = append(classes, gapText(g))
 		}
 	}
 	if len(gaps) > 0 {
 		out = append(out, fmt.Sprintf("The collector could not read %d part(s) of the log; activity in those gaps is missing and may show as Unused: %s",
 			len(gaps), strings.Join(gaps, "; ")))
+	}
+	if len(quiet) > 0 {
+		out = append(out, fmt.Sprintf("%d stretch(es) of the log hold no record, so the API server was stopped or was not logging; that time does not count as observed: %s",
+			len(quiet), strings.Join(quiet, "; ")))
 	}
 	if len(classes) > 0 {
 		out = append(out, fmt.Sprintf("%d stretch(es) of the log lack one kind of request while others arrived; permissions of that kind read Unobservable: %s",
