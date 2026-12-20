@@ -16,6 +16,7 @@
 ---
 
 [![CI](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml/badge.svg)](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ruslanpylypiuk/Kube-RBAC-Guard/badges/coverage.json)](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml?query=branch%3Amain)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-1.35%2B-326CE5?logo=kubernetes&logoColor=white)
