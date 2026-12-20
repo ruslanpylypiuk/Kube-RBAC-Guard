@@ -53,18 +53,34 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make vulncheck
-  fuzz:
+  fuzz-targets:
     runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: echo "targets=$(./hack/fuzz.sh -l | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+  fuzz:
+    needs: fuzz-targets
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: make fuzz FUZZTIME=30s
+      - run: ./hack/fuzz.sh "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: 30s
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: fuzz-failures
+          name: fuzz-failures-${{ matrix.target }}
           path: "**/testdata/fuzz/"
   chart:
     runs-on: ubuntu-latest
