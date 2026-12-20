@@ -125,7 +125,8 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		r.Warnings = append(r.Warnings, w)
 	}
 	if n := len(r.Exceptions); n > 0 {
-		r.Confidence = append(r.Confidence, fmt.Sprintf("%d exception(s) keep never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.", n))
+		r.Confidence = append(r.Confidence, fmt.Sprintf("%s never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.",
+			count(n, "exception keeps", "exceptions keep")))
 	}
 	if r.RemovableBindings == nil {
 		r.RemovableBindings = []analyze.Removal{}
@@ -172,11 +173,11 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 }
 
 func confidence(w rbac.Window) []string {
-	first := fmt.Sprintf("Usage was observed from %s to %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
-		stamp(w.Start), stamp(w.End), analyze.Short(w.End.Sub(w.Start)))
+	first := fmt.Sprintf("Usage was observed from %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
+		period(w.Start, w.End), analyze.Short(w.End.Sub(w.Start)))
 	if !w.ObservedFrom.IsZero() {
-		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s to %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
-			analyze.Short(w.End.Sub(w.Start)), stamp(w.Start), stamp(w.End), stamp(w.ObservedFrom))
+		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
+			analyze.Short(w.End.Sub(w.Start)), period(w.Start, w.End), Stamp(w.ObservedFrom))
 	}
 	if covered, unread, quiet := w.Coverage(); covered < w.End.Sub(w.Start) {
 		var lacks []string
@@ -209,7 +210,7 @@ func DataLoss(w rbac.Window) []string {
 		switch {
 		case !g.Overlaps(w.Start, w.End):
 		case g.Quiet:
-			quiet = append(quiet, stamp(g.From)+" to "+stamp(g.To))
+			quiet = append(quiet, period(g.From, g.To))
 		case g.Class == "":
 			gaps = append(gaps, gapText(g))
 		default:
@@ -217,25 +218,27 @@ func DataLoss(w rbac.Window) []string {
 		}
 	}
 	if len(gaps) > 0 {
-		out = append(out, fmt.Sprintf("The collector could not read %d part(s) of the log; activity in those gaps is missing and may show as Unused: %s",
-			len(gaps), strings.Join(gaps, "; ")))
+		out = append(out, fmt.Sprintf("The collector could not read %s of the log; activity in those gaps is missing and may show as Unused: %s",
+			count(len(gaps), "part", "parts"), some(gaps)))
 	}
 	if len(quiet) > 0 {
-		out = append(out, fmt.Sprintf("%d stretch(es) of the log hold no record, so the API server was stopped or was not logging; that time does not count as observed: %s",
-			len(quiet), strings.Join(quiet, "; ")))
+		out = append(out, fmt.Sprintf("%s no record, so the API server was stopped or was not logging; that time does not count as observed: %s",
+			count(len(quiet), "stretch of the log holds", "stretches of the log hold"), some(quiet)))
 	}
 	if len(classes) > 0 {
-		out = append(out, fmt.Sprintf("%d stretch(es) of the log lack one kind of request while others arrived; permissions of that kind read Unobservable: %s",
-			len(classes), strings.Join(classes, "; ")))
+		out = append(out, fmt.Sprintf("%s one kind of request while others arrived; permissions of that kind read Unobservable: %s",
+			count(len(classes), "stretch of the log lacks", "stretches of the log lack"), some(classes)))
 	}
 	if n := w.EventsTruncated; n > 0 {
-		out = append(out, fmt.Sprintf("%d log line(s) were cut short by the log service and lost the authorizer's decision; each was counted as an allowed request of its user, verb and object.", n))
+		out = append(out, fmt.Sprintf("%s cut short by the log service and lost the authorizer's decision; each was counted as an allowed request of its user, verb and object.",
+			count(n, "log line was", "log lines were")))
 	}
 	if !w.Settled.IsZero() && w.Settled.Before(w.End) {
-		out = append(out, fmt.Sprintf("Records dated after %s that reached the log late are not read yet; requests in them may show as Unused until they are.", stamp(w.Settled)))
+		out = append(out, fmt.Sprintf("Records dated after %s that reached the log late are not read yet; requests in them may show as Unused until they are.", Stamp(w.Settled)))
 	}
 	if n := w.WebhookBatches.Rejected; n > 0 {
-		out = append(out, fmt.Sprintf("%d distinct webhook batch(es) were rejected as malformed or too large. The API server retries a rejected batch for about 80 seconds and then drops it, so their events are missing and may show as Unused.", n))
+		out = append(out, fmt.Sprintf("%s rejected as malformed or too large. The API server retries a rejected batch for about 80 seconds and then drops it, so their events are missing and may show as Unused.",
+			count(n, "distinct webhook batch was", "distinct webhook batches were")))
 	}
 	if n := w.WebhookBatches.Throttled; n > 0 {
 		deliveries := "deliveries were"
@@ -244,22 +247,40 @@ func DataLoss(w rbac.Window) []string {
 		}
 		out = append(out, fmt.Sprintf("%d webhook %s refused with 429 because the collector was busy (each attempt counts). The API server retries them for about 80 seconds; a batch refused on every attempt is dropped, so some events may be missing and may show as Unused.", n, deliveries))
 	}
-	if w.EventsMalformed > 0 {
-		out = append(out, fmt.Sprintf("%d %s were not valid audit events and were skipped.", w.EventsMalformed, readUnits(w.Sources)))
+	if n := w.EventsMalformed; n > 0 {
+		out = append(out, readUnits(n, w.Sources)+".")
 	}
 	return out
 }
 
-// readUnits names what the sources read: log lines, webhook events, or both.
-func readUnits(sources []string) string {
-	hook := slices.Contains(sources, "webhook")
-	switch {
+// readUnits says that n of what the sources read, log lines, webhook
+// events or both, were not audit events.
+func readUnits(n int64, sources []string) string {
+	unit, units := "log line", "log lines"
+	switch hook := slices.Contains(sources, "webhook"); {
 	case hook && len(sources) > 1:
-		return "log line(s) or webhook event(s)"
+		unit, units = "log line or webhook event", "log lines or webhook events"
 	case hook:
-		return "webhook event(s)"
+		unit, units = "webhook event", "webhook events"
 	}
-	return "log line(s)"
+	return count(n, unit+" was not a valid audit event and was skipped", units+" were not valid audit events and were skipped")
+}
+
+// count puts n before one or many, as n says.
+func count[N int | int64](n N, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// some joins the first few of a list, and says how many more there are.
+func some(list []string) string {
+	const shown = 5
+	if len(list) <= shown {
+		return strings.Join(list, "; ")
+	}
+	return strings.Join(list[:shown], "; ") + fmt.Sprintf("; and %d more", len(list)-shown)
 }
 
 // decisionHint says where a missing authorizer decision comes from.
@@ -340,9 +361,9 @@ func gapText(g rbac.Gap) string {
 	if g.From.IsZero() && g.To.IsZero() {
 		return g.Msg
 	}
-	span := fmt.Sprintf("%s to %s", stamp(g.From), stamp(g.To))
+	span := period(g.From, g.To)
 	if g.To.IsZero() {
-		span = "from " + stamp(g.From)
+		span = "from " + Stamp(g.From)
 	}
 	if g.Class != "" {
 		span += " (" + strings.TrimPrefix(g.Class, "verb:") + ")"
@@ -350,6 +371,29 @@ func gapText(g rbac.Gap) string {
 	return span + ": " + g.Msg
 }
 
+// Stamp writes a time for people to read: Dec 16 21:43 UTC.
+func Stamp(t time.Time) string {
+	if t.IsZero() {
+		return "(no events)"
+	}
+	return t.UTC().Format("Jan 2 15:04 UTC")
+}
+
+// period writes from and to as Dec 15 02:21 to 03:11 UTC, naming the day
+// of to only when it differs.
+func period(from, to time.Time) string {
+	if from.IsZero() || to.IsZero() {
+		return Stamp(from) + " to " + Stamp(to)
+	}
+	from, to = from.UTC(), to.UTC()
+	end := to.Format("15:04 UTC")
+	if from.YearDay() != to.YearDay() || from.Year() != to.Year() {
+		end = to.Format("Jan 2 15:04 UTC")
+	}
+	return from.Format("Jan 2 15:04") + " to " + end
+}
+
+// stamp writes a time with its year, for the Markdown report's header.
 func stamp(t time.Time) string {
 	if t.IsZero() {
 		return "(no events)"
@@ -471,7 +515,7 @@ func firstReasons(why string) string {
 }
 
 func writeRisks(b *strings.Builder, r Report) {
-	window := fmt.Sprintf("from %s to %s (%s)", stamp(r.Window.Start), stamp(r.Window.End), analyze.Short(r.Window.End.Sub(r.Window.Start)))
+	window := fmt.Sprintf("from %s (%s)", period(r.Window.Start, r.Window.End), analyze.Short(r.Window.End.Sub(r.Window.Start)))
 	b.WriteString("## Dangerous permissions\n\n")
 	for i, l := range []struct {
 		title, intro, last string
@@ -518,8 +562,9 @@ func writeRisks(b *strings.Builder, r Report) {
 	if len(named) > 0 {
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(b, "Left out: %d row(s) of the %d control-plane subject(s) hidden by default, %d row(s) that Kubernetes manages, %d row(s) that an exception keeps. ",
-		r.Risks.Hidden, r.ExcludedSubjects, r.Risks.Managed, r.Risks.Excepted)
+	fmt.Fprintf(b, "Left out: %s of the %s hidden by default, %s that Kubernetes manages, %s that an exception keeps. ",
+		count(r.Risks.Hidden, "row", "rows"), count(r.ExcludedSubjects, "control-plane subject", "control-plane subjects"),
+		count(r.Risks.Managed, "row", "rows"), count(r.Risks.Excepted, "row", "rows"))
 	b.WriteString("These lists cover ways to become another identity, read credentials, run code and reach the host. They do not cover deleting things, nor custom resources that run code, such as an Argo CD Application.\n\n")
 }
 
@@ -546,8 +591,9 @@ func WriteMarkdown(w io.Writer, r Report) error {
 	if r.Summary.Excepted > 0 {
 		excepted = fmt.Sprintf(", %d excepted", r.Summary.Excepted)
 	}
-	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant%s. %d control-plane subject(s) hidden.\n\n",
-		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, excepted, r.ExcludedSubjects)
+	fmt.Fprintf(&b, "\n%d grants: %d used, %d unused, %d unobservable, %d redundant%s. %s hidden.\n\n",
+		r.Summary.Grants, r.Summary.Used, r.Summary.Unused, r.Summary.Unobservable, r.Summary.Redundant, excepted,
+		count(r.ExcludedSubjects, "control-plane subject", "control-plane subjects"))
 
 	writeRisks(&b, r)
 
@@ -573,7 +619,8 @@ func WriteMarkdown(w io.Writer, r Report) error {
 		b.WriteString("\n")
 	}
 	if r.ManagedBindings > 0 {
-		fmt.Fprintf(&b, "Left out: %d built-in binding(s) that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.\n\n", r.ManagedBindings)
+		fmt.Fprintf(&b, "Left out: %s that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.\n\n",
+			count(r.ManagedBindings, "built-in binding", "built-in bindings"))
 	}
 
 	if len(r.DanglingBindings) > 0 {

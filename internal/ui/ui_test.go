@@ -701,7 +701,7 @@ func TestViewListsDataLoss(t *testing.T) {
 	in.Window.NamedResources = nil
 	v := in.View(time.Hour)
 	if len(v.DataLoss) != 3 || !strings.HasPrefix(v.DataLoss[0], "Object names were not recorded") ||
-		!strings.Contains(v.DataLoss[1], "1 part(s) of the log") || !strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") ||
+		!strings.Contains(v.DataLoss[1], "1 part of the log") || !strings.Contains(v.DataLoss[1], "audit.log offset 10 to 20") ||
 		!strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
 		t.Fatalf("data loss %q", v.DataLoss)
 	}

@@ -126,7 +126,7 @@ func TestIncludeSystemFlagsSubjectsOnly(t *testing.T) {
 // not claim it is never retried.
 func TestConfidenceWebhookRejections(t *testing.T) {
 	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Rejected: 2}}), "\n")
-	if strings.Contains(got, "does not retry") || !strings.Contains(got, "2 distinct webhook batch(es) were rejected") ||
+	if strings.Contains(got, "does not retry") || !strings.Contains(got, "2 distinct webhook batches were rejected") ||
 		!strings.Contains(got, "retries") {
 		t.Fatalf("confidence:\n%s", got)
 	}
@@ -247,20 +247,20 @@ items:
 	}
 	got := markdown("ci", "system:authenticated")
 	for _, want := range []string{
-		"Never used from 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z (7d).",
+		"Never used from Dec 1 00:00 to Dec 8 00:00 UTC (7d).",
 		"| Critical | Group:system:authenticated (everyone) | ClusterRoleBinding all → ClusterRole secrets rule 0 | `list secrets` | read-secrets | Take the subject out of ClusterRoleBinding all, or delete",
 		"| Critical | ServiceAccount:ci/ci | ClusterRoleBinding ci → ClusterRole admin-ish rule 0 | `* *.*` | full-control | Replace the wildcard in ClusterRole admin-ish rule 0 with what the subject uses, leaving these dangers out. No other subject needs the wildcard there. First rule out uses the log cannot show: verb * includes bind,",
 		" more in the JSON report. |",
 		"read-secrets | held by every signed-in identity and every ServiceAccount. |",
 		"- **full-control**: ",
-		"Left out: 0 row(s) of the 0 control-plane subject(s) hidden by default, 0 row(s) that Kubernetes manages, 0 row(s) that an exception keeps.",
+		"Left out: 0 rows of the 0 control-plane subjects hidden by default, 0 rows that Kubernetes manages, 0 rows that an exception keeps.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
 	empty := markdown("kube-system", "system:nodes")
-	if strings.Count(empty, "None.") != 3 || !strings.Contains(empty, "Left out: 2 row(s) of the 2 control-plane subject(s) hidden by default") || strings.Contains(empty, "| Critical") {
+	if strings.Count(empty, "None.") != 3 || !strings.Contains(empty, "Left out: 2 rows of the 2 control-plane subjects hidden by default") || strings.Contains(empty, "| Critical") {
 		t.Errorf("with only control-plane subjects\n%s", empty)
 	}
 }
@@ -294,7 +294,7 @@ func TestWindowDurationsAgree(t *testing.T) {
 			if !strings.Contains(r.Confidence[0], inConfidence) {
 				t.Errorf("%v window: confidence %q lacks %q", c.d, r.Confidence[0], inConfidence)
 			}
-			if !strings.Contains(md, "Z ("+c.want+").") {
+			if !strings.Contains(md, " UTC ("+c.want+").") {
 				t.Errorf("%v window: the risks lack %q:\n%s", c.d, "("+c.want+")", md)
 			}
 		}
@@ -310,8 +310,8 @@ func TestHiddenCountsAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"1 control-plane subject(s) hidden.",
-		"Left out: 0 row(s) of the 1 control-plane subject(s) hidden by default,",
+		"1 control-plane subject hidden.",
+		"Left out: 0 rows of the 1 control-plane subject hidden by default,",
 	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("markdown lacks %q:\n%s", want, b.String())
@@ -323,7 +323,7 @@ func TestHiddenCountsAgree(t *testing.T) {
 func TestConfidenceWebhookWording(t *testing.T) {
 	got := strings.Join(DataLoss(rbac.Window{Sources: []string{"webhook"}, EventsMalformed: 2,
 		NamedResources: []rbac.NamedResource{{}}, WebhookBatches: rbac.WebhookBatches{Throttled: 1}}), "\n")
-	for _, want := range []string{"1 webhook delivery was refused with 429", "2 webhook event(s) were not valid audit events"} {
+	for _, want := range []string{"1 webhook delivery was refused with 429", "2 webhook events were not valid audit events and were skipped."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q:\n%s", want, got)
 		}
@@ -353,10 +353,10 @@ func TestConfidenceStatesCoverage(t *testing.T) {
 	if len(loss) != 2 {
 		t.Fatalf("data loss %q, want a line for the unread stretch and one for the quiet one", loss)
 	}
-	if !strings.Contains(loss[0], "could not read 1 part(s)") || strings.Contains(loss[0], "no audit record") {
+	if !strings.Contains(loss[0], "could not read 1 part of the log") || strings.Contains(loss[0], "no audit record") {
 		t.Errorf("unread line %q", loss[0])
 	}
-	if !strings.Contains(loss[1], "1 stretch(es) of the log hold no record") || !strings.Contains(loss[1], "2026-12-01T10:00:00Z to 2026-12-04T02:00:00Z") {
+	if !strings.Contains(loss[1], "1 stretch of the log holds no record") || !strings.Contains(loss[1], "Dec 1 10:00 to Dec 4 02:00 UTC") {
 		t.Errorf("quiet line %q", loss[1])
 	}
 
