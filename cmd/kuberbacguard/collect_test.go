@@ -4,18 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 func TestCollectFlags(t *testing.T) {
+	auditLog := writeFile(t, "audit.log", "")
 	cases := []struct {
 		args []string
 		want string
@@ -27,9 +35,20 @@ func TestCollectFlags(t *testing.T) {
 		{[]string{"--mode", "webhook", "--insecure-http", "--since", "1h"}, "--since does not apply to --mode webhook"},
 		{[]string{"--mode", "webhook", "--insecure-http", "--follow=false"}, "--follow does not apply to --mode webhook"},
 		{[]string{"--mode", "gke"}, "--mode must be file, webhook or eks"},
+		{[]string{"--mode", "webhook"}, "webhook mode needs --tls-cert-file and --tls-key-file, or --insecure-http"},
+		{[]string{"--mode", "webhook", "--tls-cert-file", "tls.crt"}, "--tls-cert-file and --tls-key-file go together"},
+		{[]string{"--mode", "webhook", "--tls-key-file", "tls.key"}, "--tls-cert-file and --tls-key-file go together"},
+		{[]string{"--mode", "webhook", "--insecure-http", "--tls-cert-file", "tls.crt", "--tls-key-file", "tls.key"}, "--insecure-http conflicts with --tls-cert-file"},
+		{[]string{"--mode", "file"}, "--audit-log is required in file mode"},
+		{[]string{"--mode", "file", "--audit-log", filepath.Join(t.TempDir(), "missing.log")}, "--audit-log: stat "},
+		{[]string{"--mode", "file", "--audit-log", auditLog, "--start", "middle"}, "--start must be beginning or end"},
 	}
 	for _, tc := range cases {
-		err := runCollect(context.Background(), append(tc.args, "--db", filepath.Join(t.TempDir(), "kbg.db")))
+		// A collect that wrongly starts returns at the deadline, without a
+		// metrics port.
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := runCollect(ctx, slices.Concat([]string{"--metrics-listen", "", "--no-snapshot"}, tc.args, []string{"--db", filepath.Join(t.TempDir(), "kbg.db")}))
+		cancel()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: got %v, want %q", tc.args, err, tc.want)
 		}
@@ -153,5 +172,95 @@ func TestCollectEKSOneShot(t *testing.T) {
 	if len(w.Gaps) != 0 || w.EventsCounted < 170 || len(us) != 2 || w.Settled.IsZero() ||
 		w.Seen["verb:get"].Last.IsZero() || len(w.Sources) != 1 || w.Sources[0] != "eks:us-west-2//aws/eks/demo/cluster" {
 		t.Fatalf("window %+v\nusage %+v", w, us)
+	}
+}
+
+// collect --mode webhook stores a batch before it answers 200, counts a
+// batch it rejects, so the report can warn of the events lost with it,
+// serves /metrics and /healthz, and saves what it holds when stopped.
+func TestCollectWebhook(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "kbg.db")
+	var logged syncBuffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runCollect(ctx, []string{"--mode", "webhook", "--insecure-http", "--listen", "127.0.0.1:0", "--metrics-listen", "127.0.0.1:0",
+			"--no-snapshot", "--cluster", "demo", "--db", db})
+	}()
+	hookAt, metricsAt := regexp.MustCompile(`receiving audit webhook batches on (http://\S+)`), regexp.MustCompile(`serving /metrics and /healthz on (\S+)`)
+	var hook, metricsAddr string
+	for deadline := time.Now().Add(10 * time.Second); hook == "" || metricsAddr == ""; time.Sleep(5 * time.Millisecond) {
+		select {
+		case err := <-done:
+			t.Fatalf("collect returned %v:\n%s", err, logged.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("collect did not start:\n%s", logged.String())
+		}
+		if m := hookAt.FindStringSubmatch(logged.String()); m != nil {
+			hook = m[1]
+		}
+		if m := metricsAt.FindStringSubmatch(logged.String()); m != nil {
+			metricsAddr = m[1]
+		}
+	}
+	post := func(body string) int {
+		t.Helper()
+		resp, err := http.Post(hook, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post(`{"kind":"EventList","apiVersion":"audit.k8s.io/v1","items":[` + strings.Join(events(3, "allow"), ",") + `]}`); code != http.StatusOK {
+		t.Fatalf("batch = %d", code)
+	}
+	usage := func() rbac.Window {
+		t.Helper()
+		st, err := store.OpenReadOnly(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		_, w, err := st.Usage(context.Background(), "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	if w := usage(); w.EventsCounted != 3 {
+		t.Fatalf("after the 200, %d events are stored, want 3", w.EventsCounted)
+	}
+	if code := post(`{"kind":"EventList","apiVersion":"audit.k8s.io/v1"}`); code != http.StatusBadRequest {
+		t.Fatalf("a batch without items = %d", code)
+	}
+	for path, want := range map[string]string{"/metrics": "kuberbacguard_webhook_batches_total", "/healthz": "ok"} {
+		resp, err := http.Get("http://" + metricsAddr + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), want) {
+			t.Errorf("GET %s = %d, lacks %q", path, resp.StatusCode, want)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	for _, addr := range []string{strings.TrimPrefix(hook, "http://"), metricsAddr} {
+		if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+			conn.Close()
+			t.Errorf("%s still accepts connections after collect returned", addr)
+		}
+	}
+	if w := usage(); w.WebhookBatches != (rbac.WebhookBatches{Received: 1, Rejected: 1}) || !slices.Equal(w.Sources, []string{"webhook"}) {
+		t.Errorf("batches %+v, sources %q; want 1 received and 1 rejected, from the webhook", w.WebhookBatches, w.Sources)
 	}
 }
