@@ -1,11 +1,11 @@
 /* The access chain of the focused node: identity, binding, role, then one row per group of resources with a chip per verb. */
 import { MANAGED_TIP, bindingsOf, groupRows, roleKey, verbOrder, verdictClass, roleManaged, exceptedTip, dangerTip } from './model.js';
-import { screenOf } from './layout.js';
+import { screenOf, fitMiddle } from './layout.js';
 import { setCamera } from './map.js';
 import { UI, esc, clamp, plural, fmt, f1, textWidth as tw, fit, iconSvg, markSvg } from './util.js';
 
 const F_PILL = `600 12px ${UI}`, F_CAP = `11px ${UI}`, F_SUM = `600 12px ${UI}`, F_MORE = `11.5px ${UI}`;
-const F_RES = `500 12.5px ${UI}`, F_GROUP = `12.5px ${UI}`, F_CHIP = `12.5px ${UI}`, F_COUNT = `11px ${UI}`, F_BADGE = `500 10.5px ${UI}`;
+const F_RES = `500 12.5px ${UI}`, F_GROUP = `12.5px ${UI}`, F_KIND = `11.5px ${UI}`, F_CHIP = `12.5px ${UI}`, F_COUNT = `11px ${UI}`, F_BADGE = `500 10.5px ${UI}`;
 // column names over the rows, in small caps with .06em letter spacing (app.css), and the except tag on a chip
 const F_COL = `600 10px ${UI}`, F_KEY = `11px ${UI}`, F_EX = `600 11px ${UI}`;
 const ROW_H = 28, HEAD = 36, GROUP_GAP = 16, GROUP_MIN = 76;
@@ -20,7 +20,13 @@ const HL_PAD = 4.5;
 // widest verb grid before chips flow instead
 const MAX_ALIGNED = 340;
 // widths the chain may take, roomiest first; the first set that fits the window is used
-const LIMITS = [{ role: 240, resources: 236, chips: 5 }, { role: 200, resources: 208, chips: 5 }, { role: 170, resources: 180, chips: 4 }];
+// via: whether a role's caption names its binding's kind, which its icon shows as well
+const LIMITS = [{ sa: 190, role: 240, resources: 236, chips: 5, via: true }, { sa: 190, role: 200, resources: 208, chips: 5, via: true },
+  { sa: 170, role: 170, resources: 180, chips: 4, via: true }, { sa: 120, role: 120, resources: 140, chips: 3, via: false }];
+// most of a row's room a long API group may take: its names tell the rows apart
+const GROUP_SHARE = .4;
+// the map's labels (map.js, app.css), as a focused node draws them: bold
+const F_NODE = `650 12px ${UI}`, F_NODE_ID = `650 11px ${UI}`;
 const EDGE = 12;
 const NO_ROLES = 'No role bindings in this report';
 const BADGE = 'managed', BADGE_W = () => tw(BADGE, F_BADGE) + 12;
@@ -41,7 +47,8 @@ function resourceLabel(row, max) {
     const text = row.group === 'url' ? 'all non-resource URLs' : 'all resources';
     return { group: '', groupW: 0, text, w: tw(text, F_RES) };
   }
-  const group = row.group === 'url' || !row.group ? '' : row.group.replace(/\.k8s\.io$/, '') + '/';
+  const whole = row.group === 'url' || !row.group ? '' : row.group.replace(/\.k8s\.io$/, '');
+  const group = whole && (tw(whole + '/', F_GROUP) > max * GROUP_SHARE ? fit(whole, F_GROUP, max * GROUP_SHARE - tw('/', F_GROUP)) : whole) + '/';
   const groupW = group ? tw(group, F_GROUP) : 0;
   const room = max - groupW;
   let k = row.names.length, text;
@@ -49,9 +56,10 @@ function resourceLabel(row, max) {
     text = row.names.slice(0, k).join(', ') + (k < row.names.length ? ` +${row.names.length - k}` : '');
     if (tw(text, F_RES) <= room) break;
   }
-  if (k < 1) text = fit(row.names[0], F_RES, room - (row.names.length > 1 ? 26 : 0)) + (row.names.length > 1 ? ` +${row.names.length - 1}` : '');
-  const full = row.names.join(', ');
-  return { group, groupW, text, full: text === full ? '' : full, w: groupW + tw(text, F_RES) };
+  // cut in the middle: resources of one group often share their start, such as secretproviderclasses and secretproviderclasspodstatuses
+  if (k < 1) text = fitMiddle(row.names[0], F_RES, room - (row.names.length > 1 ? 26 : 0)) + (row.names.length > 1 ? ` +${row.names.length - 1}` : '');
+  const full = (whole ? whole + '/' : '') + row.names.join(', ');
+  return { group, groupW, text, full: group + text === full ? '' : full, w: groupW + tw(text, F_RES) };
 }
 
 function chipsFor(row, max) {
@@ -107,11 +115,11 @@ function legendFor(t) {
 const moreRows = n => `+${plural(n, 'more row')} in the panel`;
 
 /* Sizes of everything in the chain, before it is placed beside the node. room is the height it may take;
-   rows that do not fit are left to the panel. */
-function plan(node, room, limits, unusedLabel) {
+   rows that do not fit are left to the panel. lines, when given, is how many rows to try. */
+function plan(node, room, limits, unusedLabel, lines = 0) {
   const bindings = bindingsOf(node.subject), shown = bindings.slice(0, MAX_ROLES);
   const all = shown.map(rowsFor);
-  const maxLines = clamp(Math.floor((room - HEAD - 24 - (shown.length - 1) * GROUP_GAP) / ROW_H), shown.length, 12);
+  const maxLines = lines || clamp(Math.floor((room - HEAD - 24 - (shown.length - 1) * GROUP_GAP) / ROW_H), shown.length, 12);
   const share = Math.max(1, Math.floor(maxLines / Math.max(1, shown.length)));
   let spare = maxLines - all.reduce((sum, rows) => sum + Math.min(rows.length, share), 0);
   const roles = shown.map((b, i) => {
@@ -119,11 +127,11 @@ function plan(node, room, limits, unusedLabel) {
     const extra = Math.min(all[i].length - take, Math.max(0, spare));
     take += extra; spare -= extra;
     if (all[i].length > take && take > 1) take -= 1;
-    const name = fit(b.role.name, F_PILL, limits.role), badge = roleManaged(b);
+    const name = fitMiddle(b.role.name, F_PILL, limits.role), badge = roleManaged(b);
     const title = [name === b.role.name ? '' : b.role.name, badge ? MANAGED_TIP : ''].filter(Boolean).join('. ');
     const scope = b.binding.kind === 'ClusterRoleBinding' ? 'cluster-wide' : `in ${b.binding.namespace || node.ns}`;
     return {
-      b, key: roleKey(b), name, badge, title, pillW: PILL_ICON + tw(name, F_PILL) + 12 + (badge ? BADGE_W() + 4 : 0), via: `${b.binding.kind} · ${scope}`,
+      b, key: roleKey(b), name, badge, title, pillW: PILL_ICON + tw(name, F_PILL) + 12 + (badge ? BADGE_W() + 4 : 0), via: limits.via ? `${b.binding.kind} · ${scope}` : scope,
       rows: all[i].slice(0, take).map(row => ({
         label: resourceLabel(row, limits.resources), what: (row.group && row.group !== 'url' ? row.group + '/' : '') + row.names.join(', '),
         ...chipsFor(row, limits.chips),
@@ -137,8 +145,8 @@ function plan(node, room, limits, unusedLabel) {
   const saName = workload ? node.sa : node.name;
   const sa = {
     kind: workload ? 'ServiceAccount' : node.kind,
-    name: fit(saName, F_PILL, 190), full: saName,
-    cap: workload ? 'ServiceAccount' : node.kind === 'ServiceAccount' ? 'ServiceAccount · no running pod' : node.kind,
+    name: fitMiddle(saName, F_PILL, limits.sa), full: saName,
+    cap: workload ? 'ServiceAccount' : node.podless ? 'ServiceAccount · no running pod' : node.kind,
   };
   sa.w = PILL_ICON + tw(sa.name, F_PILL) + 12;
   sa.colW = Math.max(sa.w, tw(sa.cap, F_CAP) + 4);
@@ -167,6 +175,8 @@ function plan(node, room, limits, unusedLabel) {
     r.top = y; r.mid = y + r.h / 2;
     y += r.h + GROUP_GAP;
   }
+  // a role with one row still takes GROUP_MIN: one row fewer until the chain fits, down to one per role
+  if (y - GROUP_GAP + 6 > room && maxLines > shown.length) return plan(node, room, limits, unusedLabel, maxLines - 1);
   const legend = columns ? null : legendFor(t);
   return {
     limits, sa, roles, sum, more, roleW, labelW, chipsW, cardW, columns, legend: legend && capsW('Verbs') + 16 + legend.w <= chipsW ? legend : null,
@@ -177,6 +187,34 @@ function plan(node, room, limits, unusedLabel) {
 const curveH = (x1, y1, x2, y2) => { const d = (x2 - x1) / 2; return `M${f1(x1)},${f1(y1)}C${f1(x1 + d)},${f1(y1)} ${f1(x2 - d)},${f1(y2)} ${f1(x2)},${f1(y2)}`; };
 const curveV = (x1, y1, x2, y2) => { const m = (y1 + y2) / 2; return `M${f1(x1)},${f1(y1)}C${f1(x1)},${f1(m)} ${f1(x2)},${f1(m)} ${f1(x2)},${f1(y2)}`; };
 const line = (x1, y1, x2, y2) => `M${f1(x1)},${f1(y1)}L${f1(x2)},${f1(y2)}`;
+
+/* A hovered chain stays while the pointer travels from its node to the chain's pills: the page hovers by the pointer
+   entering and leaving nodes, so the map's background between them, and the chain itself, count as its node. Another
+   node on the way is hovered as before. hovered maps the chain to its node's element and the box it reaches over, in the
+   SVG's pixels, while the chain is not pinned. */
+const hovered = new WeakMap(), listening = new WeakSet();
+function keepHover(chainEl) {
+  if (listening.has(chainEl)) return;
+  listening.add(chainEl);
+  const svg = chainEl.ownerSVGElement;
+  let kept = false;
+  const pass = (el, type) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
+  svg.addEventListener('pointermove', e => {
+    const h = hovered.get(chainEl);
+    if (!h || !h.el.isConnected || !chainEl.firstChild || e.buttons) { kept = false; return; }
+    const at = svg.getBoundingClientRect(), x = e.clientX - at.left, y = e.clientY - at.top;
+    const onNode = h.el.contains(e.target), other = !onNode && !!e.target.closest('.node');
+    const inside = x >= h.box.x1 && x <= h.box.x2 && y >= h.box.y1 && y <= h.box.y2;
+    if (onNode || other) kept = false;
+    else if (inside && !kept) { kept = true; pass(h.el, 'pointerover'); }
+    else if (!inside && kept) { kept = false; pass(h.el, 'pointerout'); }
+  });
+  svg.addEventListener('pointerleave', () => {
+    const h = hovered.get(chainEl);
+    if (kept && h && h.el.isConnected) pass(h.el, 'pointerout');
+    kept = false;
+  });
+}
 
 /* The chain unfolds to the right of the node, to the left when the right has no room, above or below as a last resort.
    A pinned chain shares the screen with the panel, so unless slide is off the map slides to keep node and chain in view.
@@ -197,16 +235,25 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   const plans = [], planAt = i => plans[i] || (plans[i] = plan(node, bottom - top, LIMITS[i], unusedLabel));
   const firstPlan = fits => { for (let i = 0; i < LIMITS.length; i++) if (fits(planAt(i))) return planAt(i); };
   const roomiest = fits => firstPlan(fits) || planAt(LIMITS.length - 1);
+  const workload = node.type === 'workload';
+  const pods = workload ? (node.kind === 'Pod' ? 'bare pod' : `${node.kind} · ${plural(node.pods.length, 'pod')}`) : '';
+  const labelH = (p.r + 18) * L.s + (workload ? 22 : 8);
   let c;
   if (pinned && slide) {
-    const bx = sp.x - L.shift.x, by = sp.y - L.shift.y, leftmost = Math.max(sp.r + 30, 66);
-    c = roomiest(c => leftmost + reach + c.w + EDGE <= viewW);
-    // with no room for the chain the node alone is kept clear of the panel
-    const right = c.w + EDGE * 2 <= viewW ? viewW - reach - c.w - EDGE : viewW - leftmost;
-    const shift = {
-      x: clamp(bx, leftmost, Math.max(leftmost, right)) - bx,
-      y: clamp(by, top + sp.r, Math.max(top + sp.r, bottom - sp.r - 24)) - by,
-    };
+    const bx = sp.x - L.shift.x, by = sp.y - L.shift.y;
+    // the node's name and kind, centred under it, stay on screen
+    const named = Math.max(p.label ? tw(p.label, workload ? F_NODE : F_NODE_ID) * L.s : 0, pods ? tw(pods, F_KIND) : 0) / 2 + EDGE;
+    const leftmost = Math.max(sp.r + 30, 66, named), low = Math.max(top + sp.r, bottom - labelH);
+    c = firstPlan(c => leftmost + reach + c.w + EDGE <= viewW);
+    let x, y = clamp(by, top + sp.r, Math.max(top + sp.r, bottom - sp.r - 24));
+    if (c) x = clamp(bx, leftmost, Math.max(leftmost, viewW - reach - c.w - EDGE));
+    else {
+      // no room beside the node: the chain goes above it, its identity over the node, so the node moves down and left
+      c = roomiest(c => c.w <= viewW - EDGE * 2);
+      x = clamp(c.w > viewW - EDGE * 2 ? bx : EDGE + c.sa.w / 2, leftmost, Math.max(leftmost, viewW - leftmost));
+      if (c.w <= viewW - EDGE * 2) y = clamp(top + c.h + 34 + sp.r, top + sp.r, low);
+    }
+    const shift = { x: x - bx, y: y - by };
     if (shift.x !== L.shift.x || shift.y !== L.shift.y) { L.shift = shift; setCamera(mapEl, L); sp = screenOf(L, p); }
   } else {
     c = firstPlan(c => fitsRight(c) || fitsLeft(c)) || roomiest(c => c.w <= viewW - EDGE * 2);
@@ -214,10 +261,9 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   // beside a pinned panel in a narrow window: no chain rather than one under the panel; the panel has it all
   if (pinned && c.w > viewW - EDGE * 2) {
     chainEl.innerHTML = '';
+    hovered.set(chainEl, null);
     return 'none';
   }
-  const workload = node.type === 'workload';
-  const labelH = (p.r + 18) * L.s + (workload ? 22 : 8);
   const besideY = () => clamp(sp.y - c.h / 2 - (c.roles.length ? HEAD / 2 : 0), top, Math.max(top, bottom - c.h));
   let x0, y0, saY, mode;
   if (prefer === 'left' && fitsLeft(c)) { mode = 'left'; x0 = sp.x - reach - c.w; saY = sp.y; y0 = besideY(); }
@@ -259,10 +305,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
     + (badge ? `<rect class="badge" x="${f1(px + pw - 8 - BADGE_W())}" y="${f1(py - 8.5)}" width="${f1(BADGE_W())}" height="17" rx="8.5"/>`
       + `<text class="badge" x="${f1(px + pw - 8 - BADGE_W() / 2)}" y="${f1(py + 3.6)}" text-anchor="middle">${BADGE}</text>` : '') + `</g>`;
 
-  if (workload) {
-    const pods = node.kind === 'Pod' ? 'bare pod' : `${node.kind} · ${plural(node.pods.length, 'pod')}`;
-    out += `<text class="kind" x="${f1(sp.x)}" y="${f1(sp.y + (p.r + 18) * L.s + 17)}">${esc(pods)}</text>`;
-  }
+  if (workload) out += `<text class="kind" x="${f1(sp.x)}" y="${f1(sp.y + (p.r + 18) * L.s + 17)}">${esc(pods)}</text>`;
 
   // node -> identity
   const sx = x0 + col.sa, saOut = rtl ? sx : sx + c.sa.w;
@@ -272,6 +315,10 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   else link(curveV(sp.x, sp.y + labelH, sx + c.sa.w / 2, saY - 32));
   out += stage(cap(c.sa.cap, sx, c.sa.w, saY - 21) + pill(c.sa.name === c.sa.full ? '' : 'trunc', sx, saY, c.sa.w, c.sa.kind, c.sa.name, '', false, c.sa.name === c.sa.full ? '' : c.sa.full));
 
+  keepHover(chainEl);
+  hovered.set(chainEl, pinned ? null : {
+    el: p.el, box: { x1: Math.min(x0, sp.x - sp.r), x2: Math.max(x0 + c.w, sp.x + sp.r), y1: Math.min(y0, saY - 28, sp.y - sp.r), y2: Math.max(y0 + c.h, saY + 14, sp.y + sp.r) },
+  });
   if (!c.roles.length) {
     const tx = x0 + (rtl ? 0 : c.sa.colW + LINK);
     link(rtl ? line(saOut, saY, tx + tw(NO_ROLES, F_MORE) + 8, saY) : line(saOut, saY, tx - 8, saY));
