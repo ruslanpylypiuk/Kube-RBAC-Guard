@@ -308,10 +308,14 @@ POST   /api/v1/exceptions        {"subject": {...}, "binding": {...}, "role": {.
                                   "scope": {"kind": "permission", "ruleIndex": 1, "verb": "get", "apiGroup": "", "resource": "secrets"},
                                   "duration": "7d" | "30d" | "never", "reason": "monthly backup"}
                                  every finding of the subject: "scope": {"kind": "subject"}, no binding or role, 7d or 30d
+                                 or a JSON array of up to 500 of these: 201 with the array
 DELETE /api/v1/exceptions/{id}
+DELETE /api/v1/exceptions?id=A&id=B   204, or 404 only when none of them was found
 ```
 
-Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). An exception must name access the cluster grants now: a subject with no binding, or a binding and role that do not bind it, answers `400`, so nobody can except an identity before someone grants it something. One for every finding of a subject must lapse, after `7d` or `30d`. Dangerous permissions an exception keeps stay in the Dangerous list, under Excepted, with who excepted them and until when. Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
+A list is checked whole before any of it is kept: an item that would be refused alone refuses the list, named by its position (`exception 3: ...`), and so does a target listed twice. The writes after that are not one transaction; if one fails, the error says how many were saved.
+
+Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). An exception must name access the cluster grants now: a subject with no binding, or a binding and role that do not bind it, answers `400`, so nobody can except an identity before someone grants it something. One for every finding of a subject must lapse, after `7d` or `30d`. Dangerous permissions an exception keeps stay in the Dangerous list, under Excepted, with who excepted them and until when. Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB per exception. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
 
 ### Port-forward (auth none)
 
