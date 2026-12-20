@@ -148,7 +148,8 @@ function ruleGrid(rule, model, managed, bi, ri, earlier) {
     const p = cells.get(row.key).get(verb);
     if (!p) return '<td></td>';
     const cls = verdictClass(p.verdict, managed), what = `${p.verb} ${row.name}: `;
-    if (cls === 'excepted') return `<td class="excepted" title="${esc(exceptedTip(model.exceptions.get(p.exception)))}" aria-label="${esc(what + 'excepted')}">${markHtml('excepted')}</td>`;
+    const tipE = cls === 'excepted' && exceptedTip(model.exceptions.get(p.exception));
+    if (cls === 'excepted') return `<td class="excepted" title="${esc(tipE)}">${markHtml('excepted')}<span class="sr-only">${esc(what + 'excepted. ' + tipE)}</span></td>`;
     const danger = dangerOf(p, managed, names), mark = danger ? markHtml('danger') : '';
     const tip = (cls === 'unused' || cls === 'managed' ? last(p) : '') + (danger ? ` ${dangerTip(danger, model.report.risks.catalogue)}` : '');
     if (cls === 'unused' && offer) {
@@ -160,7 +161,8 @@ function ruleGrid(rule, model, managed, bi, ri, earlier) {
       : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : `Unobservable: the audit log cannot tell${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
     const said = cls === 'used' ? `used, ${plural(p.count, 'request')}` : cls === 'unused' ? unusedLabel + '.' + tip
       : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : `unobservable${p.reason ? ': ' + p.reason.slice(0, 300) : ''}`;
-    return `<td class="${cls}" title="${esc(title)}" aria-label="${esc(what + said)}">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? mark + '0' : '?'}</td>`;
+    // a cell's words are inside it: screen readers skip a plain cell's aria-label
+    return `<td class="${cls}" title="${esc(title)}"><span aria-hidden="true">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? mark + '0' : '?'}</span><span class="sr-only">${esc(what + said)}</span></td>`;
   }).join('') + '</tr>';
   // the rows past the first few wait in a hidden body, for a wildcard rule that lists every resource
   const more = rows.length > GRID_ROWS ? `<tbody class="more" hidden>${rows.slice(GRID_ROWS).map(tr).join('')}</tbody>` : '';
@@ -187,9 +189,12 @@ function ruleSection(node, b, r, model, bi, ri) {
   const groups = r.rule.nonResourceURLs ? 'non-resource URLs' : (r.rule.apiGroups || []).map(g => g || 'core').join(', ');
   const managed = managedBinding(b), cls = verdictClass(r.verdict, managed), marked = r.verdict !== 'Redundant';
   const seen = usedBy(node, model, b, r), earlier = usedBefore(node, model, b, r);
-  let h = `<section class="rule" data-r="${ri}"><div class="rule-head"><b>Rule ${r.ruleIndex}</b><span class="sep">·</span><span>${esc(groups)}</span><span class="sep">·</span><span>${plural(r.matchedCount || 0, 'request')}</span>`
+  // a rule with nothing to do folds to its head line
+  const fold = !(r.suggestion && r.suggestion.action) && !(r.coveredBy && r.coveredBy.length) && (r.verdict === 'Used' || r.verdict === 'Unobservable' || cls === 'managed');
+  const headTag = fold ? 'summary' : 'div';
+  let h = `<section class="rule" data-r="${ri}">${fold ? '<details>' : ''}<${headTag} class="rule-head"><b>Rule ${r.ruleIndex}</b><span class="sep">·</span><span>${esc(groups)}</span><span class="sep">·</span><span>${plural(r.matchedCount || 0, 'request')}</span>`
     + `<span class="tag ${esc(cls === 'managed' ? 'managed' : r.verdict)}"${r.verdict === 'Unused' ? ` title="${esc(sentence(model.unusedLabel))}"` : ''}>${marked ? markHtml(cls) : ''}`
-    + `${esc(r.verdict === 'Unused' ? (model.preset ? 'Not used' : 'Never used') : r.verdict)}</span></div>` + ruleGrid(r, model, managed, bi, ri, earlier);
+    + `${esc(r.verdict === 'Unused' ? (model.preset ? 'Not used' : 'Never used') : r.verdict)}</span></${headTag}>` + ruleGrid(r, model, managed, bi, ri, earlier);
   // a wildcard's grid shows one cell for everything: say what it was used for
   if (seen.length && wildcard(r)) h += `<p class="uses"><b>Used for</b> ${esc(permissionsText(seen, 6))}${model.within}, last ${esc(dateText(lastSeen(seen)))}.</p>`;
   if (!seen.length && earlier.length) h += `<p class="uses"><b>Last used ${esc(dateText(lastSeen(earlier)))}</b>, before ${esc(model.preset.last)}: ${esc(permissionsText(earlier, 4))}.</p>`;
@@ -202,7 +207,8 @@ function ruleSection(node, b, r, model, bi, ri) {
     const by = r.coveredBy.map(c => `${esc(c.binding.kind)} ${esc(c.binding.name)} → ${esc(c.role.kind)} ${esc(c.role.name)} rule ${c.ruleIndex}`);
     h += `<p class="advice"><b>Redundant.</b> Every request it allowed, ${andList(by)} also allowed. It can go while ${by.length > 1 ? 'those stay' : 'that stays'}.</p>`;
   }
-  if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason) : r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + `</section>`;
+  const end = (fold ? '</details>' : '') + '</section>';
+  if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason) : r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + end;
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
   else if (covered) { /* the advice above is the whole of it */ }
   else if (sg && sg.action === 'NarrowRule') {
@@ -220,19 +226,19 @@ function ruleSection(node, b, r, model, bi, ri) {
   const why = [...new Set([manyReasons(r) ? '' : r.reason, covered ? '' : r.note, !covered && sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
   if (why) h += why.length > 230 ? `<details class="note"><summary>${esc(why.slice(0, 200))}…</summary>${esc(why.slice(200))}</details>` : `<p class="note">${esc(why)}</p>`;
   if (manyReasons(r)) h += reasonsHtml(r.reason);
-  return h + `</section>`;
+  return h + end;
 }
 
 /* A binding nothing of which this identity used: delete it when no subject used it, or take the identity out of it. */
 function removalAdvice(node, removal, within) {
   const b = removal.binding.binding, kind = b.kind.toLowerCase(), where = b.namespace ? ` -n ${sh(b.namespace)}` : '';
   if (removal.whole) {
-    return withCopy(`<b>Delete the binding.</b> Nothing it grants was used${within}.`, 'Copy command',
+    return withCopy(`<b>Delete ${esc(b.kind)} ${esc(b.name)}.</b> Nothing it grants was used${within}.`, 'Copy command',
       `<pre class="yaml">${esc(`kubectl delete ${sh(kind + '/' + b.name)}${where}`)}</pre>`, [b.name, b.namespace]);
   }
   const s = node.subject.subject;
   const entry = [`- kind: ${s.kind}`, ...(s.kind === 'ServiceAccount' ? [] : ['  apiGroup: rbac.authorization.k8s.io']), `  name: ${JSON.stringify(s.name)}`, ...(s.namespace ? [`  namespace: ${JSON.stringify(s.namespace)}`] : [])];
-  return withCopy(`<b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of the binding.</b> It used nothing the binding grants${within}; other subjects of it did.`,
+  return withCopy(`<b>Take ${esc(s.kind === 'ServiceAccount' ? s.namespace + '/' + s.name : s.name)} out of ${esc(b.kind)} ${esc(b.name)}.</b> It used nothing the binding grants${within}; other subjects of it did.`,
     'Copy', yamlBlock([`# kubectl edit ${sh(kind + '/' + b.name)}${where}`, '# then delete this entry from its subjects:', ...entry].join('\n')),
     [b.name, b.namespace, s.name, s.namespace]);
 }
@@ -246,7 +252,6 @@ function roleSection(node, model, b, index) {
   const others = holders.size;
   // when every rule goes there is nothing to patch the role with: the binding goes instead
   const canNarrow = !roleManaged(b) && !aggregated(b) && rules.some(r => r.suggestion && !staysInRole(r)) && keptRules(b).length > 0;
-  const removal = node.removals.find(r => r.binding === b);
   let h = `<section class="role" data-b="${index}"><div class="role-head">${iconHtml(b.role.kind)}<h4>${esc(b.role.name)}</h4>${roleManaged(b) ? '<span class="badge">managed</span>' : ''}</div>`
     + `<p class="via">${esc(b.role.kind)} via ${esc(b.binding.kind)} ${esc(b.binding.name)}${others > 0 ? ` · also granted to ${plural(others, 'other identity', 'other identities')}` : ''}</p>`
     + (!canNarrow ? '' : unsafe(b.role.name, b.role.namespace, b.binding.namespace) ? NO_COPY
@@ -254,7 +259,6 @@ function roleSection(node, model, b, index) {
   if (aggregated(b) && !roleManaged(b)) h += `<p class="advice"><b>Aggregated ClusterRole.</b> Kubernetes rebuilds its rules from the roles it selects and overwrites any edit, so each rule below names the role to edit instead.</p>`;
   if (managedBinding(b)) h += `<p class="advice"><b>Managed by Kubernetes.</b> The API server restores this role and its binding on restart, so edits are reverted. Their unused permissions are not removal candidates.</p>`;
   else if (roleManaged(b)) h += `<p class="advice"><b>${esc(b.role.name)} is managed by Kubernetes.</b> The API server restores it on restart, so it cannot be narrowed. The binding is yours: remove it, or bind a role of your own that grants only what was used.</p>`;
-  if (removal) h += removalAdvice(node, removal, model.within);
   if (offer) h += `<p class="actions"><button class="link" type="button" data-except="binding" data-b="${index}">Except everything unused in ${esc(b.role.name)}…</button></p>`;
   return h + rules.map((r, ri) => ruleSection(node, b, r, model, index, ri)).join('') + `</section>`;
 }
@@ -390,10 +394,12 @@ export function drawPanel(panel, node, model) {
   } else {
     h += `<p class="lede empty">No RBAC binding in this report names this identity, so there is nothing to trim.</p>`;
   }
-  h += dangerSection(node, model) + `<h3>Access chain</h3>` + pathList(node);
+  // what to do first, then the dangerous rows, then the rules that explain them, then how the identity gets them
+  if (node.removals.length) h += `<h3>What to do</h3>` + node.removals.map(r => removalAdvice(node, r, model.within)).join('');
+  h += dangerSection(node, model);
   const bindings = bindingsOf(node.subject);
   if (bindings.length) h += `<h3>Rules by role</h3>` + bindings.map((b, i) => roleSection(node, model, b, i)).join('');
-  h += exceptionsSection(node, model);
+  h += `<h3>Access chain</h3>` + pathList(node) + exceptionsSection(node, model);
   panel.innerHTML = h;
   panel.scrollTop = 0;
 }
