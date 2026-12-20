@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("{\"stAge\":\"ResponseComplete\",\"requestURI\":\"/%01\",\"AnnotAtions\":{\"authorization.k8s.io/decision\":\"allow\"}}")
+string("0")
+bool(true)
+string("\x04")

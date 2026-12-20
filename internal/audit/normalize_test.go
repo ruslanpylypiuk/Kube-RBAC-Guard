@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,7 +23,7 @@ import (
 // credential IDs: ServiceAccount kbg-probe/probe running get, list, watch and
 // exec on pods, a denied list of secrets, /healthz?verbose, and one list by
 // kubernetes-admin impersonating that ServiceAccount.
-func loadEvents(t *testing.T) []*auditv1.Event {
+func loadEvents(t testing.TB) []*auditv1.Event {
 	t.Helper()
 	f, err := os.Open("testdata/kind-events.jsonl")
 	if err != nil {
@@ -331,6 +333,7 @@ func TestNonResourceQueryStripped(t *testing.T) {
 		"/livez":                            "/livez",
 		"/version?timeout=32s":              "/version",
 		"":                                  "/",
+		"/%01?\x04":                         "/\x01",
 	} {
 		if got := NonResourcePath(in); got != want {
 			t.Errorf("NonResourcePath(%q) = %q, want %q", in, got, want)
@@ -463,6 +466,169 @@ func TestFailedAuthenticationIsUnauthenticated(t *testing.T) {
 	for name, ev := range map[string]*auditv1.Event{"decided": decided, "with a user": withUser} {
 		if o, _ := NewNormalizer("c", nil, nil, 0).Normalize(ev); o == Unauthenticated {
 			t.Errorf("%s: got Unauthenticated", name)
+		}
+	}
+}
+
+// BenchmarkAccesses is the normalizer's time per event of the kind fixture,
+// names kept, as the collector runs with an RBAC snapshot: keys is Accesses
+// alone, and line is each line as the collector reads it, decoded and
+// normalized.
+func BenchmarkAccesses(b *testing.B) {
+	data, err := os.ReadFile("testdata/kind-events.jsonl")
+	if err != nil {
+		b.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	evs := loadEvents(b)
+	keep := func(string, string, string) bool { return true }
+	perEvent := func(b *testing.B) {
+		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(evs)), "ns/event")
+	}
+	b.Run("keys", func(b *testing.B) {
+		for b.Loop() {
+			for _, ev := range evs {
+				Accesses("kind", ev, keep)
+			}
+		}
+		perEvent(b)
+	})
+	b.Run("line", func(b *testing.B) {
+		at := time.Unix(0, 0)
+		for b.Loop() {
+			n := NewNormalizer("kind", keep, nil, 0)
+			for _, line := range lines {
+				if ev, _ := Decode(line, at); ev != nil {
+					n.Normalize(ev)
+				}
+			}
+		}
+		perEvent(b)
+	})
+}
+
+// storable reports whether a store and a JSON report can hold s as it is.
+func storable(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
+
+// keyStrings are the strings of a key that come from the event.
+func keyStrings(k rbac.AccessKey) []string {
+	return []string{k.Subject.Name, k.Subject.Namespace, k.Verb, k.APIGroup, k.Resource, k.Subresource, k.Namespace, k.Name, k.NonResourceURL}
+}
+
+// A request path is keyed decoded, as RBAC matches it, and a byte of it that
+// is not text is escaped as %XX. /api/%ff and /api/%fe stay two keys.
+func TestNonResourceKeysAreText(t *testing.T) {
+	for in, want := range map[string]string{
+		"/api/%ff":        "/api/%FF",
+		"/api/%fe":        "/api/%FE",
+		"/api/%00":        "/api/%00",
+		"/openapi/%c3%28": "/openapi/%C3(",
+		"/api/%76%31":     "/api/v1",
+		"/api/caf%C3%A9":  "/api/café",
+		"/api/\x00?x=1":   "/api/%00",
+	} {
+		ev := &auditv1.Event{
+			AuditID: "x", Stage: auditv1.StageResponseComplete, Verb: "get", RequestURI: in, User: userInfo("alice"),
+			Annotations: map[string]string{DecisionAnnotation: decisionAllow},
+		}
+		as := Accesses("kind", ev, nil)
+		if len(as) != 1 || as[0].Key.NonResourceURL != want {
+			t.Errorf("%q: got %q, want %q", in, keys(as), want)
+		}
+	}
+}
+
+// Every string of every key and every group is text, whichever field of the
+// event held a NUL.
+func TestKeyFieldsAreText(t *testing.T) {
+	keepAll := func(string, string, string) bool { return true }
+	base := func() *auditv1.Event {
+		return &auditv1.Event{
+			AuditID: "x", Stage: auditv1.StageResponseComplete, Verb: "get", User: userInfo("alice", "dev"),
+			ObjectRef:   &auditv1.ObjectReference{Resource: "configmaps", Namespace: "app", Name: "cm"},
+			Annotations: map[string]string{DecisionAnnotation: decisionAllow},
+		}
+	}
+	for name, c := range map[string]struct {
+		edit func(*auditv1.Event)
+		want []string
+	}{
+		"user name": {func(ev *auditv1.Event) { ev.User.Username = "al\x00ice" },
+			[]string{"User:al%00ice get /configmaps ns=app name=cm"}},
+		"service account": {func(ev *auditv1.Event) { ev.User.Username = "system:serviceaccount:a\x00:b" },
+			[]string{"ServiceAccount:a%00/b get /configmaps ns=app name=cm"}},
+		"namespace": {func(ev *auditv1.Event) { ev.ObjectRef.Namespace = "ap\x00p" },
+			[]string{"User:alice get /configmaps ns=ap%00p name=cm"}},
+		"object name": {func(ev *auditv1.Event) { ev.ObjectRef.Name = "c\x00m" },
+			[]string{"User:alice get /configmaps ns=app name=c%00m"}},
+		"impersonation extra key": {func(ev *auditv1.Event) {
+			ev.ImpersonatedUser = impersonated("bob", "", map[string][]string{"scope\x00": {"v\x00"}})
+		}, []string{
+			"User:bob get /configmaps ns=app name=cm",
+			"User:alice impersonate /users ns= name=bob",
+			"User:alice impersonate authentication.k8s.io/userextras/scope%00 ns= name=v%00",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := base()
+			c.edit(ev)
+			as := Accesses("kind", ev, keepAll)
+			if got := keys(as); !slices.Equal(got, c.want) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+			}
+		})
+	}
+
+	ev := base()
+	ev.User.Groups = []string{"dev", "o\x00ps"}
+	as := Accesses("kind", ev, keepAll)
+	if len(as) != 1 || !slices.Equal(as[0].Groups, []string{"dev", "o%00ps"}) {
+		t.Errorf("groups %q, want [dev o%%00ps]", as[0].Groups)
+	}
+	if !slices.Equal(ev.User.Groups, []string{"dev", "o\x00ps"}) {
+		t.Errorf("the event's groups changed to %q", ev.User.Groups)
+	}
+}
+
+// Every key of the recorded events is text already, so none changes.
+func TestFixtureKeysAreText(t *testing.T) {
+	keepAll := func(string, string, string) bool { return true }
+	n := NewNormalizer("kind", keepAll, nil, 0)
+	for _, ev := range loadEvents(t) {
+		_, as := n.Normalize(ev)
+		for _, a := range as {
+			for _, s := range append(keyStrings(a.Key), a.Groups...) {
+				if !storable(s) || Text(s) != s {
+					t.Errorf("fixture key %s holds %q", keyString(a.Key), s)
+				}
+			}
+		}
+	}
+}
+
+func TestText(t *testing.T) {
+	for in, want := range map[string]string{
+		"":              "",
+		"café":          "café",
+		"\uFFFD":        "\uFFFD",
+		"a%00b":         "a%00b",
+		"\x00":          "%00",
+		"\xff\xfe":      "%FF%FE",
+		"\xc3(":         "%C3(",
+		"\xed\xa0\x80x": "%ED%A0%80x",
+		"é\x00é":        "é%00é",
+	} {
+		if got := Text(in); got != want || !storable(got) {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	} // a NUL or a byte that is not UTF-8 at every position of a word and its tail
+	for _, bad := range []byte{0x00, 0x80, 0xff} {
+		for i := range 19 {
+			b := []byte(strings.Repeat("a", 19))
+			b[i] = bad
+			if isText(string(b)) {
+				t.Errorf("isText(%q) = true", b)
+			}
 		}
 	}
 }

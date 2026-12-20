@@ -12,6 +12,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -304,6 +305,23 @@ func nameReason(rule rbacv1.PolicyRule, w rbac.Window) []string {
 	return nil
 }
 
+// textReason explains why a grant whose subject, namespace or rule holds a
+// NUL or bytes that are not UTF-8 proves nothing by its absence from the log:
+// the normalizer escapes such bytes in every key (audit.Text), so no key can
+// match the grant.
+func textReason(g rbac.Grant) []string {
+	for _, list := range [][]string{{g.Subject.Name, g.Subject.Namespace, g.Binding.Namespace},
+		g.Rule.Verbs, g.Rule.APIGroups, g.Rule.Resources, g.Rule.ResourceNames, g.Rule.NonResourceURLs} {
+		for _, s := range list {
+			if audit.Text(s) != s {
+				return []string{"its subject, namespace or rule holds " + strconv.Quote(s) +
+					", a NUL or bytes that are not UTF-8, and usage keys hold text only, so no request can match it"}
+			}
+		}
+	}
+	return nil
+}
+
 // lifetimeReason explains why a grant whose binding or role was created
 // inside the window proves little by its absence from the log: it existed
 // for only part of the time the window vouches for.
@@ -388,7 +406,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
-		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w))}
+		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w), textReason(g))}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
 		if g.Subject.Kind == rbac.KindGroup {

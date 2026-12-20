@@ -287,3 +287,47 @@ func TestDeleteIsNotCarriedByUpdate(t *testing.T) {
 		t.Errorf("note %q does not say that delete on services is checked when ownerReferences change", note)
 	}
 }
+
+// Usage keys hold text only, so a grant whose subject, namespace or rule
+// holds a NUL or bytes that are not UTF-8 cannot be matched to a request and
+// reads Unobservable.
+func TestGrantThatIsNotTextIsUnobservable(t *testing.T) {
+	const why = "usage keys hold text only"
+	for _, tc := range []struct {
+		name string
+		edit func(*rbac.Snapshot)
+		want rbac.Verdict
+	}{
+		{"text", func(*rbac.Snapshot) {}, rbac.Unused},
+		{"subject", func(s *rbac.Snapshot) { s.RoleBindings[0].Subjects[0].Name = "x\x00" }, rbac.Unobservable},
+		{"group", func(s *rbac.Snapshot) {
+			s.RoleBindings[0].Subjects[0] = rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "dev\xff"}
+		}, rbac.Unobservable},
+		{"namespace", func(s *rbac.Snapshot) { s.RoleBindings[0].Namespace = "ap\x00p" }, rbac.Unobservable},
+		{"resource", func(s *rbac.Snapshot) { s.ClusterRoles[0].Rules[0].Resources = []string{"pods\x00"} }, rbac.Unobservable},
+		{"object name", func(s *rbac.Snapshot) { s.ClusterRoles[0].Rules[0].ResourceNames = []string{"p\xc3("} }, rbac.Unobservable},
+		{"URL", func(s *rbac.Snapshot) {
+			s.ClusterRoles[0].Rules[0] = rbacv1.PolicyRule{Verbs: []string{"get"}, NonResourceURLs: []string{"/api/\xff"}}
+		}, rbac.Unobservable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := rbac.Snapshot{
+				ClusterRoles: []rbacv1.ClusterRole{clusterRole("pod-reader", rbacv1.PolicyRule{
+					Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"pods"}})},
+				RoleBindings: []rbacv1.RoleBinding{roleBinding("app", "b", "pod-reader", saSubject("app", "x"))},
+			}
+			tc.edit(&s)
+			w := window()
+			// every object name was recorded, so resourceNames alone is no reason
+			w.NamedResources = []rbac.NamedResource{{Resource: "pods"}}
+			res := Analyze(s, nil, w, Options{})
+			f := findings(res, "b")[0]
+			if f.Verdict != tc.want || (tc.want == rbac.Unobservable) != strings.Contains(f.Reason, why) {
+				t.Errorf("verdict %s (%q), want %s", f.Verdict, f.Reason, tc.want)
+			}
+			if removed := len(res.Removals) > 0; removed != (tc.want == rbac.Unused) {
+				t.Errorf("removals %+v with verdict %s", res.Removals, f.Verdict)
+			}
+		})
+	}
+}

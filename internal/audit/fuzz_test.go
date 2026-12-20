@@ -128,14 +128,17 @@ func FuzzDecode(f *testing.F) {
 }
 
 // Normalize never panics, gives the same result for the same event, keys
-// non-resource requests by path without the query string, and credits an
-// impersonator with an impersonate access.
+// non-resource requests by path without the query string, credits an
+// impersonator with an impersonate access, and returns keys and groups that
+// are text: valid UTF-8 with no NUL, which every store can hold.
 func FuzzNormalize(f *testing.F) {
 	for _, s := range fuzzSeeds(f) {
 		f.Add(s, "kind", false, "")
 		f.Add(s, "eks", true, "watch=true&resourceVersion=1")
 	}
 	f.Add([]byte(`{"auditID":"a","stage":"ResponseComplete","requestURI":"/metrics?x=1","verb":"get","user":{"username":"system:serviceaccount:mon:prom"},"annotations":{"authorization.k8s.io/decision":"allow"}}`), "kind", false, "y=2")
+	f.Add([]byte(`{"auditID":"b","stage":"ResponseComplete","requestURI":"/api/%ff%00/%c3%28","verb":"get","user":{"username":"al\u0000ice","groups":["o\u0000ps"]},"annotations":{"authorization.k8s.io/decision":"allow"}}`), "kind", true, "")
+	f.Add([]byte(`{"auditID":"c","stage":"ResponseComplete","requestURI":"/api/v1/namespaces/a/pods/p","verb":"get","user":{"username":"ops"},"impersonatedUser":{"username":"system:serviceaccount:n\u0000s:b","uid":"u\u0000","groups":["g\u0000"],"extra":{"k\u0000":["v\u0000"]}},"objectRef":{"resource":"pods","namespace":"a\u0000","name":"p\u0000","subresource":"s\u0000"},"annotations":{"authorization.k8s.io/decision":"allow"}}`), "kind", true, "")
 	f.Fuzz(func(t *testing.T, line []byte, cluster string, keepNames bool, query string) {
 		ev, _ := Decode(line, time.Unix(0, 0))
 		if ev == nil {
@@ -149,6 +152,7 @@ func FuzzNormalize(f *testing.F) {
 		}
 
 		impersonator := ParseUser(ev.User.Username)
+		impersonator.Namespace, impersonator.Name = Text(impersonator.Namespace), Text(impersonator.Name)
 		impersonated := false
 		for _, a := range accesses {
 			if a.Key.Cluster != cluster {
@@ -159,6 +163,11 @@ func FuzzNormalize(f *testing.F) {
 			}
 			if a.Key.Verb == "impersonate" && a.Key.Subject == impersonator {
 				impersonated = true
+			}
+			for _, s := range append(keyStrings(a.Key), a.Groups...) {
+				if !storable(s) {
+					t.Fatalf("key %+v holds %q, which is not text", a.Key, s)
+				}
 			}
 		}
 		if len(accesses) > 0 && ev.ImpersonatedUser != nil && !impersonated {
@@ -183,6 +192,19 @@ func FuzzNormalize(f *testing.F) {
 			if queried[i].Key != accesses[i].Key {
 				t.Fatalf("a query string changed key %+v to %+v", accesses[i].Key, queried[i].Key)
 			}
+		}
+	})
+}
+
+// Text leaves text alone, makes anything else text, and is idempotent.
+func FuzzText(f *testing.F) {
+	for _, s := range []string{"", "café", "/api/\xff", "a\x00b", "\xc3(", "\xed\xa0\x80", "12345678\x00", "1234567\x80"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		got := Text(s)
+		if isText(s) != storable(s) || !storable(got) || (got == s) != storable(s) || Text(got) != got {
+			t.Fatalf("Text(%q) = %q; isText %v, storable %v", s, got, isText(s), storable(s))
 		}
 	})
 }
