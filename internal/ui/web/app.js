@@ -1,6 +1,6 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
-import { loadView, changeException } from './data.js';
+import { loadView, changeException, loadPlan } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, coveredOf, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
@@ -9,7 +9,7 @@ import {
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY } from './panel.js';
+import { drawPanel, handleCopy, copyWith, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY, planSubject, planHtml } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed', LOSS_KEY = 'krg-loss-open';
 /* The idle threshold with none in the link, once the audit log covers it. Weekly jobs, such as backups and reports, are
@@ -599,6 +599,8 @@ panel.addEventListener('click', e => {
   if (more) return showGrid(more, more.getAttribute('aria-expanded') !== 'true');
   const except = e.target.closest('button[data-except]'), remove = e.target.closest('button[data-remove]');
   if (except) return openExcept(except);
+  const plan = e.target.closest('button[data-plan]');
+  if (plan) return openPlan(plan);
   if (remove) return removeException(remove);
   const button = e.target.closest('button.copy');
   if (button && M && M.byId.has(st.pin)) handleCopy(button, M.byId.get(st.pin));
@@ -642,14 +644,15 @@ function selectorOf(el) {
   return (el.closest('#chain') ? '#chain ' : '#panel ') + el.tagName.toLowerCase() + keys.map(k => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
 }
 const GAP = 8, EDGE = 12, NARROW = 640;
-/* Next to what opened it: under it, over it, or beside it, whichever has room first; centred in a narrow or short window. */
-function placeExcept() {
-  const a = draft.opener.isConnected ? draft.opener.getBoundingClientRect() : null;
-  const w = dlg.offsetWidth, h = dlg.offsetHeight, W = innerWidth, H = innerHeight;
+/* A dialog next to what opened it: under it, over it, or beside it, whichever has room first; centred in a narrow or short
+   window. */
+function place(dialog, opener) {
+  const a = opener.isConnected ? opener.getBoundingClientRect() : null;
+  const w = dialog.offsetWidth, h = dialog.offsetHeight, W = innerWidth, H = innerHeight;
   const anchored = !!a && W >= NARROW && h + 2 * EDGE <= H;
-  dlg.classList.toggle('anchored', anchored);
-  dlg.classList.remove('above');
-  if (!anchored) { dlg.style.left = dlg.style.top = ''; return; }
+  dialog.classList.toggle('anchored', anchored);
+  dialog.classList.remove('above');
+  if (!anchored) { dialog.style.left = dialog.style.top = ''; return; }
   const below = a.bottom + GAP + h <= H - EDGE, above = a.top - GAP - h >= EDGE;
   let left = clamp(a.left + a.width / 2 - w / 2, EDGE, W - w - EDGE), top;
   if (below || above) top = below ? a.bottom + GAP : a.top - GAP - h;
@@ -657,9 +660,21 @@ function placeExcept() {
     left = a.left - GAP - w >= EDGE ? a.left - GAP - w : clamp(a.right + GAP, EDGE, W - w - EDGE);
     top = clamp(a.top + a.height / 2 - h / 2, EDGE, H - h - EDGE);
   }
-  dlg.classList.toggle('above', !below && above);
-  dlg.style.left = left + 'px';
-  dlg.style.top = top + 'px';
+  dialog.classList.toggle('above', !below && above);
+  dialog.style.left = left + 'px';
+  dialog.style.top = top + 'px';
+}
+/* A press that starts and ends on a dialog's backdrop closes it; a drag out of it does not. */
+function closeOnBackdrop(dialog, close) {
+  let outside = false;
+  dialog.addEventListener('pointerdown', e => { outside = e.target === dialog; });
+  dialog.addEventListener('pointerup', e => { if (outside && e.target === dialog) close(); outside = false; });
+}
+/* Focus stays in a dialog: past its last control Tab goes back to the first. */
+function trapTab(dialog, e) {
+  const items = [...dialog.querySelectorAll('button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]')].filter(el => el.type !== 'radio' || el.checked);
+  const first = items[0], last = items.at(-1);
+  if (e.shiftKey ? document.activeElement === first : document.activeElement === last) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
 }
 /* opener is an except button of the panel, or a never-used verb of the pinned chain. */
 function openExcept(opener) {
@@ -672,7 +687,7 @@ function openExcept(opener) {
   opener.setAttribute('aria-expanded', 'true');
   if (!opener.closest('#chain')) opener.scrollIntoView({ block: 'nearest' });
   dlg.showModal();
-  placeExcept();
+  place(dlg, opener);
   dlg.querySelector('input[name="reason"]').focus();
 }
 function closeExcept(refocus) {
@@ -706,26 +721,82 @@ function syncExcept() {
 }
 dlg.addEventListener('change', () => { if (draft) syncExcept(); });
 dlg.addEventListener('click', e => { if (e.target.closest('[data-cancel]') && !exceptBusy()) closeExcept(true); });
-// a press that starts and ends on the backdrop closes it, a drag out of the reason does not
-let pressedOutside = false;
-dlg.addEventListener('pointerdown', e => { pressedOutside = e.target === dlg; });
-dlg.addEventListener('pointerup', e => { if (pressedOutside && e.target === dlg && !exceptBusy()) closeExcept(true); pressedOutside = false; });
+closeOnBackdrop(dlg, () => { if (!exceptBusy()) closeExcept(true); });
 dlg.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     // the dialog's own: the page's Escape would unpin the panel
     e.preventDefault();
     e.stopPropagation();
     if (!exceptBusy()) closeExcept(true);
-  } else if (e.key === 'Tab') {
-    // focus stays in the dialog: past the last control it goes back to the first
-    const items = [...dlg.querySelectorAll('button:not(:disabled), input:not(:disabled)')].filter(el => el.type !== 'radio' || el.checked);
-    const first = items[0], last = items.at(-1);
-    if (e.shiftKey ? document.activeElement === first : document.activeElement === last) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
-  }
+  } else if (e.key === 'Tab') trapTab(dlg, e);
 });
 dlg.addEventListener('cancel', e => { e.preventDefault(); if (!exceptBusy()) closeExcept(true); });
 dlg.addEventListener('close', () => { if (draft) closeExcept(true); });
-addEventListener('resize', () => { if (draft) placeExcept(); });
+addEventListener('resize', () => {
+  if (draft) place(dlg, draft.opener);
+  if (planDlg.open) place(planDlg, planning.opener);
+});
+
+/* ---------- generate roles: the least-privilege plan for the pinned identity, at the threshold the panel shows ---------- */
+const planDlg = $('#plan');
+let planning = null; // the plan being fetched or shown: { opener, yaml, url }
+
+async function openPlan(opener) {
+  const node = M && M.byId.get(st.pin), subject = node && planSubject(node);
+  if (!subject || planning) return;
+  const label = opener.textContent;
+  planning = { opener, yaml: '', url: '' };
+  opener.setAttribute('aria-busy', 'true');
+  opener.textContent = 'Generating…';
+  let plan;
+  try {
+    plan = await loadPlan(subject, M.preset ? M.preset.name : '');
+    plan.url = URL.createObjectURL(new Blob([plan.yaml], { type: 'text/yaml' }));
+    Object.assign(planning, { yaml: plan.yaml, url: plan.url });
+  } catch (err) {
+    plan = { error: whyFailed(err), status: err.status };
+  }
+  opener.removeAttribute('aria-busy');
+  opener.textContent = label;
+  // the panel may show another identity by now
+  const now = M && M.byId.get(st.pin);
+  if (!now || now.skey !== node.skey) {
+    if (planning.url) URL.revokeObjectURL(planning.url);
+    planning = null;
+    return;
+  }
+  planDlg.innerHTML = planHtml(now, M, plan);
+  opener.setAttribute('aria-expanded', 'true');
+  planDlg.showModal();
+  place(planDlg, opener);
+  (planDlg.querySelector('a[download]') || planDlg.querySelector('footer [data-cancel]')).focus();
+}
+function closePlan() {
+  if (planDlg.open) planDlg.close();
+  if (!planning) return;
+  const { opener, url } = planning;
+  planning = null;
+  if (url) URL.revokeObjectURL(url);
+  opener.removeAttribute('aria-expanded');
+  const back = opener.isConnected ? opener : panel.querySelector('button[data-plan]');
+  if (back) back.focus({ preventScroll: true });
+}
+planDlg.addEventListener('click', e => {
+  if (e.target.closest('[data-cancel]')) return closePlan();
+  const copy = e.target.closest('button[data-copy]');
+  if (copy && planning) copyWith(copy, planning.yaml);
+});
+closeOnBackdrop(planDlg, closePlan);
+planDlg.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    // the dialog's own: the page's Escape would unpin the panel
+    e.preventDefault();
+    e.stopPropagation();
+    closePlan();
+  } else if (e.key === 'Tab') trapTab(planDlg, e);
+});
+planDlg.addEventListener('cancel', e => { e.preventDefault(); closePlan(); });
+planDlg.addEventListener('close', () => { if (planning) closePlan(); });
 
 /* After a change the view is fetched again; focus goes to what the change left behind. */
 async function afterChange(...focus) {
@@ -1161,8 +1232,8 @@ excList.addEventListener('click', async e => {
 
 addEventListener('keydown', e => {
   const active = document.activeElement;
-  // the except dialog answers its own keys
-  if (dlg.open) return;
+  // the dialogs answer their own keys
+  if (dlg.open || planDlg.open) return;
   // keys typed into a field are text, not shortcuts
   const typing = !!active && active.matches('input:not([type="checkbox"]), select, textarea');
   const open = popovers.find(p => !p.box.hidden);
@@ -1253,8 +1324,8 @@ async function load(force = false, settled = false) {
 const focused = () => { const id = st.pin || st.hover, p = id && L && L.pos.get(id); return p ? p.n : null; };
 async function refresh() {
   try {
-    // an open except dialog is not swept away by a newer view
-    if (!raw || (!document.hidden && !dlg.open)) await load();
+    // an open dialog is not swept away by a newer view
+    if (!raw || (!document.hidden && !dlg.open && !planDlg.open)) await load();
   } catch (err) {
     // a threshold from an old link that the server does not offer: the default, then the whole window
     if (err.status === 400 && st.idle && !raw) {

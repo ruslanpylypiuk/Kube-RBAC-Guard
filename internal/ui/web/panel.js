@@ -51,7 +51,7 @@ const elsewhere = (b, r) => r.suggestion.targets.some(t => !sameRule(t, b, r));
 const targetsText = sg => sg.targets.map(t => `${t.role.kind} ${t.role.namespace ? t.role.namespace + '/' : ''}${t.role.name}, rules[${t.ruleIndex}]`).join('; ');
 // the aggregation controller rebuilds such a role's rules from the roles it selects, overwriting any edit
 const aggregated = b => (b.rules || []).some(r => (r.aggregatedFrom || []).length);
-const yamlBlock = yaml => `<pre class="yaml">${esc(yaml).replace(/^(\s*#.*)$/gm, '<span class="cm">$1</span>').replace(/^(\s*(?:- )?)(\w+):/gm, '$1<span class="key">$2</span>:')}</pre>`;
+const yamlBlock = (yaml, attrs = '') => `<pre class="yaml"${attrs}>${esc(yaml).replace(/^(\s*#.*)$/gm, '<span class="cm">$1</span>').replace(/^(\s*(?:- )?)(\w+):/gm, '$1<span class="key">$2</span>:')}</pre>`;
 
 /* ---------- pieces ---------- */
 // a rule that grants every verb, resource, API group or URL: a request it allowed says little of what else it gives
@@ -388,9 +388,10 @@ export function drawPanel(panel, node, model) {
       + (t.excepted ? `<span title="Unused, kept on purpose by an exception">${markHtml('excepted')}<b>${t.excepted}</b> excepted</span>` : '')
       + (t.managed ? `<span title="${esc(MANAGED_TIP)}">${markHtml('managed')}<b>${t.managed}</b> managed by Kubernetes</span>` : '')
       + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable</span>` : '') + `</div>`;
-    if (t.unused && !model.readOnly) {
-      h += `<p class="except-all"><button class="btn" type="button" data-except="subject">${markHtml('excepted')}Except all for ${node.siblings > 0 ? `ServiceAccount ${esc(node.sa)}` : `this ${node.type === 'workload' ? 'workload' : 'identity'}`}…</button></p>`;
-    }
+    const except = t.unused && !model.readOnly
+      ? `<button class="btn" type="button" data-except="subject">${markHtml('excepted')}Except all for ${node.siblings > 0 ? `ServiceAccount ${esc(node.sa)}` : `this ${node.type === 'workload' ? 'workload' : 'identity'}`}…</button>` : '';
+    const plan = planSubject(node) ? `<button class="btn" type="button" data-plan aria-haspopup="dialog">Generate roles</button>` : '';
+    if (except || plan) h += `<p class="identity-actions">${except}${plan}</p>`;
   } else {
     h += `<p class="lede empty">No RBAC binding in this report names this identity, so there is nothing to trim.</p>`;
   }
@@ -402,6 +403,52 @@ export function drawPanel(panel, node, model) {
   h += `<h3>Access chain</h3>` + pathList(node) + exceptionsSection(node, model);
   panel.innerHTML = h;
   panel.scrollTop = 0;
+}
+
+/* ---------- generate roles: the plan generate writes for the identity, in a dialog ---------- */
+/* The identity as the plan API names it, ServiceAccount:<namespace>/<name> or User:<name>; '' for a group, which gets none. */
+export function planSubject(node) {
+  const s = node.subject && node.subject.subject;
+  if (!s || (s.kind !== 'User' && s.kind !== 'ServiceAccount')) return '';
+  return s.kind === 'ServiceAccount' ? `ServiceAccount:${s.namespace}/${s.name}` : `User:${s.name}`;
+}
+
+/* What a plan does, read from its YAML: the roles it creates, each a document of its own, and the bindings its comments
+   list under Leaves. */
+function planText(yaml) {
+  const lines = yaml.split('\n'), at = lines.indexOf('# Leaves:');
+  const roles = lines.filter(l => /^kind: "(Cluster)?Role"$/.test(l)).length;
+  let leaves = 0;
+  while (at >= 0 && (lines[at + 1 + leaves] || '').startsWith('#   ')) leaves++;
+  const create = `${plural(roles, 'role')} of its own, each with a binding`, leave = plural(leaves, 'binding');
+  if (roles && leaves) return `Creates ${create}, and takes it out of ${leave}.`;
+  if (roles) return `Creates ${create}.`;
+  if (leaves) return `Takes it out of ${leave}: it needs nothing they grant.`;
+  return 'Changes nothing: the comments say why.';
+}
+
+const CLOSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg>';
+/* The dialog for plan: { yaml, file, url } to show, copy and download, or { error, status } from the server, 422 when the
+   identity gets no plan. It follows the threshold the panel shows. */
+export function planHtml(node, model, plan) {
+  const s = node.subject.subject, prefix = planSubject(node) + ': no plan: ';
+  const idle = model.preset ? `unused means idle ${model.preset.label}` : 'unused means never in the log';
+  let body, footer;
+  if (plan.yaml != null) {
+    body = `<p id="planWhat" class="what">${esc(planText(plan.yaml))}</p>${yamlBlock(plan.yaml, ' tabindex="0" aria-label="The plan as YAML"')}`;
+    footer = `<p>Nothing changes in the cluster until you apply it. The comments list what it drops and the steps, in order; they read it as <code>${esc(plan.file)}</code>.</p>`
+      + `<div class="buttons"><button class="btn" type="button" data-copy>Copy</button>`
+      + `<a class="btn primary" href="${esc(plan.url)}" download="${esc(plan.file)}">Download ${esc(plan.file)}</a></div>`;
+  } else {
+    body = plan.status === 422 && plan.error.startsWith(prefix)
+      ? `<p id="planWhat" class="advice"><b>No plan.</b> ${esc(sentence(plan.error.slice(prefix.length)))}</p>`
+      : `<p id="planWhat" class="error" role="alert">${esc(plan.error)}</p>`;
+    footer = `<div class="buttons"><button class="btn" type="button" data-cancel>Close</button></div>`;
+  }
+  return `<div class="plan"><header><div><h2 id="planTitle">Least-privilege roles for <span class="who">${esc(identityOf(node))}</span></h2>`
+    + `<p class="target">${esc(s.kind)} · ${esc(idle)}</p></div>`
+    + `<button class="btn icon" type="button" data-cancel aria-label="Close">${CLOSE}</button></header>`
+    + `<div class="body">${body}</div><footer>${footer}</footer></div>`;
 }
 
 /* ---------- copy buttons ---------- */
@@ -421,6 +468,11 @@ export function handleCopy(button, node) {
   const text = button.dataset.binding != null
     ? narrowedRules(bindingsOf(node.subject)[+button.dataset.binding])
     : button.closest('.advice').nextElementSibling.textContent;
+  copyWith(button, text);
+}
+
+/* Copies text, and says on button whether it did. */
+export function copyWith(button, text) {
   const label = button.textContent;
   const done = ok => { button.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(() => { button.textContent = label; }, 1300); };
   copyText(text).then(() => done(true), () => done(false));

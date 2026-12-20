@@ -1,6 +1,6 @@
-// Package ui serves the web UI: the embedded front end, GET /api/v1/view
-// and the exceptions API, behind one of the auth modes. Exceptions are the
-// only thing it writes.
+// Package ui serves the web UI: the embedded front end, GET /api/v1/view,
+// GET /api/v1/plan and the exceptions API, behind one of the auth modes.
+// Exceptions are the only thing it writes.
 package ui
 
 import (
@@ -411,6 +411,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/view", s.serveView)
+	mux.HandleFunc("GET /api/v1/plan", s.servePlan)
 	mux.HandleFunc("GET /api/v1/exceptions", s.listExceptions)
 	mux.HandleFunc("POST /api/v1/exceptions", s.writer(s.createException))
 	mux.HandleFunc("DELETE /api/v1/exceptions/{id}", s.writer(s.deleteException))

@@ -88,7 +88,7 @@ func TestHeadersOnEveryResponse(t *testing.T) {
 	for _, mode := range []auth.Mode{auth.None{}, basic} {
 		s, _ := newServer(mode, static(inputsWith(1)))
 		h := s.Handler()
-		for _, path := range []string{"/", "/index.html", "/app.js", "/style.css", "/missing.js", "/api/v1/view", "/api/v1/other", "/auth/login"} {
+		for _, path := range []string{"/", "/index.html", "/app.js", "/style.css", "/missing.js", "/api/v1/view", "/api/v1/plan", "/api/v1/other", "/auth/login"} {
 			w := get(h, path, "Authorization", "Basic "+basicCreds("alice", "pw"))
 			hd := w.Header()
 			if hd.Get("Content-Security-Policy") != "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'" ||

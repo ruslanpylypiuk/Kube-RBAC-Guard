@@ -281,7 +281,7 @@ Also record: the user names EKS writes for IAM principals (role sessions, access
 
 ## Web UI
 
-`kuberbacguard serve` shows which permissions each subject used, as a page and as `GET /api/v1/view`. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It reads the collector's database read-only, and its one write is an [exception](#exceptions) into the same database; it never writes the cluster. It has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
+`kuberbacguard serve` shows which permissions each subject used, as a page and as `GET /api/v1/view`, and the [roles to generate](#generated-roles) for one. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It reads the collector's database read-only, and its one write is an [exception](#exceptions) into the same database; it never writes the cluster. It has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
 
 The page's "Unused if idle for" control, or `GET /api/v1/view?idle=3d|7d|30d`, counts a permission as used only if it was last used within that long before the end of the audit window, so a permission used last week but not since reads as unused with `3d`. The page opens on `7d`, so weekly jobs read as used. The verdicts, narrowed rules and removable bindings all follow the threshold; any other value answers 400. "Hide system identities" hides control-plane subjects, `system:` users and groups, and everything in `kube-system`, and the removal candidates follow it.
 
@@ -316,6 +316,23 @@ DELETE /api/v1/exceptions?id=A&id=B   204, or 404 only when none of them was fou
 A list is checked whole before any of it is kept: an item that would be refused alone refuses the list, named by its position (`exception 3: ...`), and so does a target listed twice. The writes after that are not one transaction; if one fails, the error says how many were saved.
 
 Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). An exception must name access the cluster grants now: a subject with no binding, or a binding and role that do not bind it, answers `400`, so nobody can except an identity before someone grants it something. One for every finding of a subject must lapse, after `7d` or `30d`. Dangerous permissions an exception keeps stay in the Dangerous list, under Excepted, with who excepted them and until when. Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB per exception. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
+
+### Generated roles
+
+"Generate roles" in the panel of a User or ServiceAccount shows the plan `kuberbacguard generate --subject` writes for it: roles of its own that grant what it used, and what the log cannot show it does not need, as YAML to apply, with the diff and the steps as comments. Copy it, or download it as `<plan name>.yaml`, the file its steps read. Nothing changes in the cluster until you apply it. It is a read, so `ui.readOnly` keeps it.
+
+The plan follows the page's idle threshold: a permission last used before it is dropped, as the page calls it unused. A threshold longer than the time the log covers gives no plan, as nothing reads unused then. Without `idle` it reads the whole window, as `generate` does.
+
+```
+GET /api/v1/plan?subject=ServiceAccount:<namespace>/<name>&idle=7d    or subject=User:<name>; idle 3d, 7d, 30d or none
+  200  text/yaml, Content-Disposition: attachment; filename="kbg-sa-<namespace>.<name>.yaml"
+  400  a missing or malformed subject, a Group, or another idle
+  409  the collector has counted no request yet
+  422  no plan for this identity, and why: a control-plane identity, or a threshold longer than the log
+  503  the cluster's RBAC or the database could not be read
+```
+
+Every refusal is JSON, `{"error": "..."}`.
 
 ### Port-forward (auth none)
 

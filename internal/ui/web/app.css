@@ -624,34 +624,42 @@ button.link { padding: 0; border: 0; background: none; color: var(--accent); fon
 button.link:hover { text-decoration: underline; }
 .actions { margin: 10px 0 0; }
 .role > .actions { margin: 10px 14px 0; }
-.except-all { margin: 14px 0 0; }
-.except-all .btn { height: 30px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; gap: 7px; }
-.except-all .btn:hover { border-color: var(--excepted); }
+.identity-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+.identity-actions .btn { height: 30px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; gap: 7px; }
+.identity-actions .btn[data-except]:hover { border-color: var(--excepted); }
+.identity-actions .btn[data-plan]:hover { border-color: var(--accent); }
+.btn[aria-busy="true"] { color: var(--muted); cursor: progress; }
 
-/* ---------- exceptions: the dialog that adds one, the toast after it, and the list of those in force ---------- */
-#except {
-  width: 392px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); padding: 0; overflow-y: auto;
+/* ---------- dialogs: adding an exception and the generated roles ---------- */
+.modal {
+  max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); padding: 0; overflow-y: auto;
   border: 1px solid var(--line); border-radius: 14px; background: var(--dialog); color: var(--ink); box-shadow: var(--shadow);
   scrollbar-width: thin; scrollbar-color: var(--track) transparent;
 }
-#except[open] { animation: pop .18s var(--ease); }
-#except::backdrop { background: var(--backdrop-strong); }
+.modal[open] { animation: pop .18s var(--ease); }
+.modal::backdrop { background: var(--backdrop-strong); }
 /* next to what opened it; app.js sets left and top */
-#except.anchored { position: fixed; inset: auto; margin: 0; transform-origin: 50% 0; }
-#except.anchored.above { transform-origin: 50% 100%; }
-#except.anchored::backdrop { background: var(--backdrop); }
+.modal.anchored { position: fixed; inset: auto; margin: 0; transform-origin: 50% 0; }
+.modal.anchored.above { transform-origin: 50% 100%; }
+.modal.anchored::backdrop { background: var(--backdrop); }
 @keyframes pop { from { opacity: 0; transform: translateY(-3px) scale(.985); } }
+.modal header { display: flex; align-items: flex-start; gap: 12px; padding: 14px 12px 13px 18px; border-bottom: 1px solid var(--line); }
+.modal header > div { flex: 1; min-width: 0; padding-top: 3px; }
+.modal h2 { margin: 0; font-size: 14.5px; font-weight: 650; letter-spacing: -.01em; line-height: 1.3; overflow-wrap: anywhere; }
+.modal .target { margin: 4px 0 0; font: 12px/1.45 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+/* a name moves to the next line whole, and breaks only when it is wider than the dialog */
+.modal .who { display: inline-block; max-width: 100%; }
+.modal header .btn { flex: none; width: 28px; height: 28px; border-radius: 8px; border-color: transparent; background: none; color: var(--muted); }
+.modal header .btn:hover { border-color: var(--line); color: var(--ink); }
+.modal header .btn svg { width: 14px; height: 14px; }
+.modal .error { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--danger-fill); color: var(--danger-ink); font-size: 12.5px; overflow-wrap: anywhere; }
+.modal footer { padding: 13px 18px 16px; border-top: 1px solid var(--line); }
+.modal footer p { margin: 0 0 12px; color: var(--muted); font-size: 12px; text-wrap: balance; }
+.modal .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.modal .buttons .btn { display: block; min-width: 0; height: 32px; padding: 0 14px; border-radius: 9px; line-height: 30px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
+#except { width: 392px; }
 form.except { margin: 0; }
 form.except.busy { cursor: progress; }
-form.except header { display: flex; align-items: flex-start; gap: 12px; padding: 14px 12px 13px 18px; border-bottom: 1px solid var(--line); }
-form.except header > div { flex: 1; min-width: 0; padding-top: 3px; }
-form.except h2 { margin: 0; font-size: 14.5px; font-weight: 650; letter-spacing: -.01em; line-height: 1.3; }
-form.except .target { margin: 4px 0 0; font: 12px/1.45 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
-/* a name moves to the next line whole, and breaks only when it is wider than the dialog */
-form.except .target .who { display: inline-block; max-width: 100%; }
-form.except header .btn { flex: none; width: 28px; height: 28px; border-radius: 8px; border-color: transparent; background: none; color: var(--muted); }
-form.except header .btn:hover { border-color: var(--line); color: var(--ink); }
-form.except header .btn svg { width: 14px; height: 14px; }
 form.except .body { display: grid; gap: 18px; padding: 16px 18px 18px; }
 form.except .field { min-width: 0; margin: 0; padding: 0; border: 0; }
 form.except legend, form.except .field > label {
@@ -682,14 +690,15 @@ form.except input[name="reason"] {
 }
 form.except input[name="reason"]::placeholder { color: var(--faint); }
 form.except input[name="reason"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
-form.except .error { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--danger-fill); color: var(--danger-ink); font-size: 12.5px; overflow-wrap: anywhere; }
-form.except footer { padding: 13px 18px 16px; border-top: 1px solid var(--line); }
-form.except footer p { margin: 0 0 12px; color: var(--muted); font-size: 12px; text-wrap: balance; }
-form.except .buttons { display: flex; justify-content: flex-end; gap: 8px; }
-form.except .buttons .btn { display: block; min-width: 0; height: 32px; padding: 0 14px; border-radius: 9px; line-height: 30px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
 form.except .buttons .btn:disabled { opacity: .6; cursor: progress; }
 .btn.primary { border-color: var(--primary-line); background: var(--primary); color: var(--primary-ink); font-weight: 650; }
 .btn.primary:hover { border-color: var(--primary-line); background: var(--primary-hover); }
+#plan { width: 680px; }
+.plan .body { display: grid; gap: 10px; padding: 14px 18px 16px; }
+.plan .what, .plan .advice { margin: 0; font-size: 12.5px; text-wrap: pretty; }
+.plan .yaml { margin: 0; max-height: min(52vh, 520px); overflow: auto; }
+.plan .yaml:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.plan footer code { font: 11.5px var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 
 /* the toast after a save: over the map, above its footer */
 #toasts {

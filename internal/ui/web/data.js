@@ -1,4 +1,4 @@
-const VIEW_URL = 'api/v1/view', EXCEPTIONS_URL = 'api/v1/exceptions';
+const VIEW_URL = 'api/v1/view', EXCEPTIONS_URL = 'api/v1/exceptions', PLAN_URL = 'api/v1/plan';
 const RELOAD_KEY = 'krg-signin-reload';
 
 /* The server answers 401 once the session is gone and redirects a page load to sign-in.
@@ -41,8 +41,24 @@ export async function changeException(method, { body, id, ids } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (res.ok) return res.status === 204 ? null : res.json();
-  if (res.status === 401) throw new Error('Your session has ended. Reload the page to sign in again.');
+  throw await refusal(res);
+}
+
+/* The least-privilege plan for subject, ServiceAccount:<namespace>/<name> or User:<name>, at the idle threshold idle ('' for
+   the whole window): the YAML to apply, and the file its steps read it from. Rejects with the server's reason and its
+   status, 422 when the identity gets no plan. */
+export async function loadPlan(subject, idle) {
+  const query = 'subject=' + encodeURIComponent(subject) + (idle ? '&idle=' + encodeURIComponent(idle) : '');
+  const res = await fetch(PLAN_URL + '?' + query, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/yaml, application/json' } });
+  if (!res.ok) throw await refusal(res);
+  const file = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '');
+  return { yaml: await res.text(), file: file ? file[1] : 'plan.yaml' };
+}
+
+/* The error for a refused request: the server's reason as a sentence, and its status. */
+async function refusal(res) {
+  if (res.status === 401) return new Error('Your session has ended. Reload the page to sign in again.');
   let reason = '';
   try { reason = (await res.json()).error || ''; } catch { /* not JSON */ }
-  throw Object.assign(new Error(reason ? reason[0].toUpperCase() + reason.slice(1) + (reason.endsWith('.') ? '' : '.') : `The server answered ${res.status}.`), { status: res.status });
+  return Object.assign(new Error(reason ? reason[0].toUpperCase() + reason.slice(1) + (reason.endsWith('.') ? '' : '.') : `The server answered ${res.status}.`), { status: res.status });
 }
