@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,10 +100,13 @@ func TestEKSPolicyRows(t *testing.T) {
 				rbacv1.PolicyRule{Verbs: []string{"get"}, NonResourceURLs: []string{"*"}}),
 			clusterRole("proxier", rbacv1.PolicyRule{Verbs: []string{"watch", "list"}, APIGroups: []string{""}, Resources: []string{"endpoints"}}),
 			clusterRole("eps", rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"endpoints"}}),
+			clusterRole("nodes", rbacv1.PolicyRule{Verbs: []string{"get", "list"}, APIGroups: []string{""}, Resources: []string{"nodes"}}),
 		},
 		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{
 			crb("events", "events", saSubject("demo", "app")), crb("health", "health", saSubject("demo", "app")),
 			crb("proxier", "proxier", proxy), crb("app-proxier", "proxier", saSubject("demo", "app")),
+			crb("node-group", "nodes", rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "system:nodes"}),
+			crb("ops-nodes", "nodes", rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "ops"}),
 		},
 		RoleBindings: []rbacv1.RoleBinding{roleBinding("kube-system", "kcm-eps", "eps", kcm), roleBinding("demo", "kcm-eps-demo", "eps", kcm)},
 	}
@@ -122,6 +126,9 @@ func TestEKSPolicyRows(t *testing.T) {
 		{"app-proxier", "watch", "endpoints", rbac.Unused, "", rbac.Unused},
 		{"kcm-eps", "get", "endpoints", rbac.Unobservable, "does not log endpoints for User:system:kube-controller-manager", rbac.Unused},
 		{"kcm-eps-demo", "get", "endpoints", rbac.Unused, "", rbac.Unused},
+		{"node-group", "get", "nodes", rbac.Unobservable, "does not log nodes for Group:system:nodes", rbac.Unused},
+		{"node-group", "list", "nodes", rbac.Unused, "", rbac.Unused},
+		{"ops-nodes", "get", "nodes", rbac.Unused, "", rbac.Unused},
 	} {
 		eks := Analyze(s, nil, eksWindow(), Options{IncludeSystem: true})
 		file := Analyze(s, nil, window(), Options{IncludeSystem: true})
@@ -132,6 +139,43 @@ func TestEKSPolicyRows(t *testing.T) {
 		if p := permission(t, file, tc.binding, tc.verb, tc.resource); p.Verdict != tc.file || strings.Contains(p.Reason, "EKS") {
 			t.Errorf("file %s %s %s = %v (%q), want %v without an EKS reason", tc.binding, tc.verb, tc.resource, p.Verdict, p.Reason, tc.file)
 		}
+	}
+}
+
+// A plan keeps of a grant only what the EKS policy hides: of a wildcard
+// verb the verbs the policy names, and of two meeting URL prefixes the
+// narrower one, so the new role allows nothing the identity lacks now.
+func TestEKSPlansKeepWhatThePolicyHides(t *testing.T) {
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{
+			clusterRole("nodes-all", rbacv1.PolicyRule{Verbs: []string{"*"}, APIGroups: []string{""}, Resources: []string{"nodes"}}),
+			clusterRole("health", rbacv1.PolicyRule{Verbs: []string{"get"}, NonResourceURLs: []string{"/healthz/*"}}),
+		},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{
+			crb("kubelet", "nodes-all", rbacv1.Subject{Kind: rbacv1.UserKind, Name: "kubelet"}),
+			crb("health", "health", rbacv1.Subject{Kind: rbacv1.UserKind, Name: "alice"}),
+		},
+	}
+	kept := func(id rbac.Subject) []rbacv1.PolicyRule {
+		plans := Generate(s, nil, eksWindow(), Options{IncludeSystem: true}, []rbac.Subject{id})
+		if len(plans) != 1 || plans[0].Skipped != "" {
+			t.Fatalf("plans for %s: %+v", id, plans)
+		}
+		var out []rbacv1.PolicyRule
+		for _, r := range plans[0].Roles {
+			for _, pr := range r.Rules {
+				out = append(out, pr.Rule)
+			}
+		}
+		return out
+	}
+	nodes := kept(rbac.Subject{Kind: rbac.KindUser, Name: "kubelet"})
+	if len(nodes) != 1 || !slices.Contains(nodes[0].Verbs, "get") || slices.Contains(nodes[0].Verbs, "*") || slices.Contains(nodes[0].Verbs, "list") {
+		t.Errorf("kubelet keeps %+v, want get nodes (and impersonation, which the log never shows) but no wildcard", nodes)
+	}
+	health := kept(rbac.Subject{Kind: rbac.KindUser, Name: "alice"})
+	if len(health) != 1 || !slices.Equal(health[0].NonResourceURLs, []string{"/healthz/*"}) {
+		t.Errorf("alice keeps %+v, want /healthz/* and not the policy's wider /healthz*", health)
 	}
 }
 
