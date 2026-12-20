@@ -537,6 +537,7 @@ func assertKept(t *testing.T, c cluster, res Result) {
 // generated clusters and requests they allow, following every suggestion,
 // removal and Redundant verdict at once must leave every request allowed.
 func TestFollowingSuggestionsKeepsEveryRecordedRequest(t *testing.T) {
+	t.Parallel()
 	const seed, cases = 20261219, 1000
 	p := newPipeline(t)
 	fails := func(c cluster) bool { return len(denied(c, p.analyze(c))) > 0 }

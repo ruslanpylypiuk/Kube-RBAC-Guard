@@ -441,6 +441,7 @@ func showPlans(plans []rbac.Plan) string {
 // requester does not hold now, and the requester keeps no old binding the
 // plan does not name.
 func TestFollowingAPlanKeepsUseAndGrantsNothingNew(t *testing.T) {
+	t.Parallel()
 	const seed, cases = 20261220, 500
 	p := newPipeline(t)
 	failed, moved, first, firstSeed := 0, 0, cluster{}, int64(0)
