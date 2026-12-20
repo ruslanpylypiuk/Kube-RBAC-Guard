@@ -118,6 +118,8 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	if r.Risks.Catalogue == nil {
 		r.Risks.Catalogue = map[string]string{}
 	}
+	// why nothing is proposed comes first
+	r.Warnings = append(r.Warnings, res.Held...)
 	if w := Uncredited(res.Window); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
@@ -31,6 +32,10 @@ func (s *Server) servePlan(w http.ResponseWriter, r *http.Request) {
 	cur, err := s.inputs(r.Context())
 	if err != nil {
 		readFailure(w, err)
+		return
+	}
+	if held := s.held(cur, s.Now()); held != nil {
+		jsonError(w, http.StatusConflict, "no plan: "+strings.Join(held.Reasons, "; "))
 		return
 	}
 	in := cur.in

@@ -293,6 +293,8 @@ Webhook mode needs a serving certificate and a webhook kubeconfig on each API se
 
 `--set ui.enabled=true` adds a web UI next to the collector, reached with `kubectl port-forward` by default, or through an Ingress with basic auth, OIDC (Dex, Keycloak, Google, Entra ID, Okta) or an authenticating proxy. [Set up the web UI](docs/deploy.md#web-ui)
 
+The page proposes nothing from RBAC it could not read lately. When RBAC was last read with success longer ago than `serve --max-rbac-age` (default 15m), a request waits for a read. If that read fails as well, the map stays as last read, every permission that would read `Unused` reads `Unobservable`, the page says first why nothing is proposed, and `/api/v1/plan` answers `409`. `serve` refuses a `--refresh` longer than `--max-rbac-age`. RBAC read from `--snapshot-file` has no age.
+
 &nbsp;
 
 ----

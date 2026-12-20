@@ -525,3 +525,23 @@ out(M.byIdentity([r('a', 'Critical'), r('b', 'High'), r('a', 'Medium')]).map(g =
 		t.Errorf("groups %q, want %q", got, want)
 	}
 }
+
+// A held view says how long ago RBAC was read above its reasons, from the
+// time the server names, so the view's bytes stay the same while it ages.
+func TestModelHeldHead(t *testing.T) {
+	view := candidatesView(t)
+	var plain struct{ Held *Held }
+	runModel(t, view, `out({ held: M.buildModel(view, '').held });`, &plain)
+	if plain.Held != nil {
+		t.Errorf("a view that is not held: held %+v", plain.Held)
+	}
+	view.Held = &Held{RBACReadAt: t0, WindowEnd: t0, Reasons: []string{"why"}}
+	var got []string
+	runModel(t, view, `const m = M.buildModel(view, ''), at = Date.parse(view.held.rbacReadAt);
+out([m.held.reasons[0], M.heldHead(m.held, at + 30e3), M.heldHead(m.held, at + 2 * 36e5 + 24 * 6e4), M.heldHead(m.held, at + 3 * 864e5)]);`, &got)
+	want := []string{"why", "Nothing is proposed. RBAC was read under a minute ago.", "Nothing is proposed. RBAC was read 2h 24m ago.",
+		"Nothing is proposed. RBAC was read 3 days ago."}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

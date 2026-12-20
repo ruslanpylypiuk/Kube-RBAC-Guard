@@ -132,6 +132,20 @@ func TestNoKubeconfigNamesTheWayOut(t *testing.T) {
 	}
 }
 
+// A refresh longer than the RBAC age limit would hold the page between reads.
+func TestServeRefreshAboveMaxRBACAgeRefused(t *testing.T) {
+	dir := t.TempDir()
+	_, stderr, code := kbg(t, dir, "serve", "--health-listen", "", "--refresh", "20m")
+	if code == 0 || !strings.Contains(stderr, "--refresh 20m0s is longer than --max-rbac-age 15m0s") {
+		t.Errorf("--refresh 20m: exit %d, stderr %q", code, stderr)
+	}
+	// within the limit it goes on to the API, which this test has none of
+	_, stderr, _ = kbg(t, dir, "serve", "--health-listen", "", "--refresh", "20m", "--max-rbac-age", "30m")
+	if !strings.Contains(stderr, "--snapshot-file") {
+		t.Errorf("--max-rbac-age 30m: stderr %q", stderr)
+	}
+}
+
 func TestCollectEmptyLogSaysNoEvents(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "audit.log"), nil, 0o600); err != nil {

@@ -83,6 +83,25 @@ expect_status 200 "view with the password" -u "alice:$password"
 ui_check "$url" "$WORK/report.json" basic -u "alice:$password" || failures=$((failures + $?))
 stop_serve
 
+# Once the inputs are read, the first request for each preset derives its
+# view: a plan request reads them without deriving one. Median of 5 starts.
+step "first request for a preset"
+for _ in 1 2 3 4 5; do
+	start_serve --auth none
+	curl -s -o /dev/null --get --data-urlencode "subject=ServiceAccount:demo/excess" "$url/api/v1/plan"
+	for idle in all 3d 7d 30d; do
+		query=$([[ $idle == all ]] || echo "?idle=$idle")
+		curl -s -o /dev/null --compressed -w '%{time_total}\n' "$url/api/v1/view$query" >>"$WORK/first-$idle"
+	done
+	stop_serve
+done
+for idle in all 3d 7d 30d; do
+	ms=$(sort -n "$WORK/first-$idle" | sed -n 3p | awk '{ printf "%.1f", $1 * 1000 }')
+	ok=$(awk -v ms="$ms" 'BEGIN { print (ms <= 10 ? "PASS" : "FAIL") }')
+	printf '  %-4s  %-44s %s ms\n' "$ok" "first request for idle=$idle, median of 5" "$ms"
+	[[ $ok == PASS ]] || failures=$((failures + 1))
+done
+
 if [[ $failures -ne 0 ]]; then
 	echo "e2e-ui: $failures check(s) failed"
 	exit 1

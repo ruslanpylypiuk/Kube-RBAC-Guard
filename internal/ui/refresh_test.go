@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -246,5 +247,197 @@ func TestUnchangedReadKeepsTheEntityTag(t *testing.T) {
 	c.add(5 * time.Minute)
 	if code, body, etag := poll("changed", lapsed); code != http.StatusOK || etag == lapsed || eventsIn(t, body) != 4 {
 		t.Fatalf("changed data: %d, tag %s", code, etag)
+	}
+}
+
+// refused is the error chain of an API server that is down.
+func refused() error {
+	return fmt.Errorf("list roles: %w", &url.Error{Op: "Get", URL: "https://127.0.0.1:6443/apis/rbac.authorization.k8s.io/v1/roles?limit=500",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}})
+}
+
+// rbacServer serves the collected database with the fixture's RBAC, read
+// from an API that down takes away, with a limit of 15 minutes on its age.
+type rbacServer struct {
+	s     *Server
+	h     http.Handler
+	c     *clock
+	down  atomic.Bool
+	reads atomic.Int32 // reads of RBAC
+}
+
+func newRBACServer(t *testing.T) *rbacServer {
+	t.Helper()
+	db := collected(t)
+	l := loader(t, db)
+	r := &rbacServer{}
+	snapshot := l.Snapshot
+	l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) {
+		r.reads.Add(1)
+		if r.down.Load() {
+			return rbac.Snapshot{}, refused()
+		}
+		return snapshot(ctx)
+	}
+	r.s, r.c = newServer(auth.None{}, nil)
+	r.s.MaxRBACAge = 15 * time.Minute
+	r.s.Exceptions = &Exceptions{DB: db, Cluster: "kind"}
+	l.Now, r.s.Fetch = r.c.now, l.Fetch
+	r.h = r.s.Handler()
+	return r
+}
+
+// view asks for the view once, and waits for any read the request started.
+func (r *rbacServer) view(t *testing.T) (View, string) {
+	t.Helper()
+	w := get(r.h, "/api/v1/view")
+	r.s.bg.Wait()
+	var v View
+	if w.Code != http.StatusOK {
+		t.Fatalf("view: %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v, w.Header().Get("ETag")
+}
+
+// excessVerdicts are the verdicts of demo/excess's rule, by verb, with the
+// reason of each that has one.
+func excessVerdicts(v View) map[string]string {
+	out := map[string]string{}
+	for _, s := range v.Report.Subjects {
+		if s.Subject.Name == "excess" {
+			for _, p := range s.Bindings[0].Rules[0].Permissions {
+				out[p.Verb] = strings.TrimSuffix(p.Verdict.String()+" "+p.Reason, " ")
+			}
+		}
+	}
+	return out
+}
+
+// (a) A request 2h24m after the last one, with the API down, gets a view
+// that proposes nothing, dated by the last good read, and the plan answers
+// 409. An excepted permission stays Excepted. Trunk served Unused and a plan
+// from the RBAC it read 2h24m before.
+func TestStaleRBACWithTheAPIDownHoldsTheView(t *testing.T) {
+	r := newRBACServer(t)
+	if w := send(r.h, "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusCreated {
+		t.Fatalf("except: %d %s", w.Code, w.Body)
+	}
+	if v, _ := r.view(t); excessVerdicts(v)["list"] != "Unused" || excessVerdicts(v)["delete"] != "Excepted" || v.Held != nil {
+		t.Fatalf("fresh view: %v, held %+v", excessVerdicts(v), v.Held)
+	}
+	r.down.Store(true)
+	r.c.add(2*time.Hour + 24*time.Minute)
+
+	why := "RBAC was last read at Dec 14 09:00 UTC, and reads have failed since: the grants may have changed"
+	v, _ := r.view(t)
+	got := excessVerdicts(v)
+	if got["get"] != "Used" || got["list"] != "Unobservable "+why || got["delete"] != "Excepted" {
+		t.Errorf("verdicts %q", got)
+	}
+	if v.Held == nil || !v.Held.RBACReadAt.Equal(t0) || !v.Held.WindowEnd.Equal(t0.Add(72*time.Hour)) || !slices.Equal(v.Held.Reasons, []string{why}) {
+		t.Errorf("held %+v", v.Held)
+	}
+	if len(v.Report.Warnings) == 0 || v.Report.Warnings[0] != why || len(v.Report.RemovableBindings)+len(v.Report.Risks.Remove) > 0 {
+		t.Errorf("warnings %q, removable %+v", v.Report.Warnings, v.Report.RemovableBindings)
+	}
+	w := get(r.h, planURL(excessSA.String(), ""))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), why) {
+		t.Errorf("plan: %d %s", w.Code, w.Body)
+	}
+}
+
+// (b) The same with the API up: the request waits for one read, and the
+// view is not held.
+func TestStaleRBACWithTheAPIUpIsReadAgain(t *testing.T) {
+	r := newRBACServer(t)
+	r.view(t)
+	r.c.add(2*time.Hour + 24*time.Minute)
+	n := r.reads.Load()
+	w := get(r.h, "/api/v1/view")
+	if reads := r.reads.Load() - n; reads != 1 {
+		t.Errorf("%d reads before the answer, want 1", reads)
+	}
+	var v View
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Held != nil || excessVerdicts(v)["list"] != "Unused" {
+		t.Errorf("view after the read: %v, held %+v", excessVerdicts(v), v.Held)
+	}
+	if w := get(r.h, planURL(excessSA.String(), "")); w.Code != http.StatusOK {
+		t.Errorf("plan: %d %s", w.Code, w.Body)
+	}
+}
+
+// (c) Reads that succeed and find nothing changed keep the view and its
+// entity tag for an hour and longer: the age counts from the last good
+// read, not from the date of the inputs, which stays.
+func TestUnchangedReadsNeverHold(t *testing.T) {
+	r := newRBACServer(t)
+	_, tag := r.view(t)
+	for i := range 12 {
+		r.c.add(5 * time.Minute)
+		r.view(t)
+		v, etag := r.view(t)
+		if v.Held != nil || etag != tag {
+			t.Fatalf("%dm: held %+v, tag %s, want %s", 5*(i+1), v.Held, etag, tag)
+		}
+	}
+}
+
+// (d) A good read at 09:58 and failed reads from 10:00: the view is held
+// from 10:13, and the reason names 09:58.
+func TestHeldFromTheLimitAfterTheLastGoodRead(t *testing.T) {
+	r := newRBACServer(t)
+	r.c.add(58 * time.Minute)
+	r.view(t)
+	r.c.add(2 * time.Minute)
+	r.down.Store(true)
+	for m := 10*60 + 0; m <= 10*60+13; m++ {
+		v, _ := r.view(t)
+		at := fmt.Sprintf("%02d:%02d", m/60, m%60)
+		if held := v.Held != nil; held != (m >= 10*60+13) {
+			t.Fatalf("%s: held %+v", at, v.Held)
+		}
+		if v.Held != nil && !strings.HasPrefix(v.Held.Reasons[0], "RBAC was last read at Dec 14 09:58 UTC,") {
+			t.Fatalf("%s: reasons %q", at, v.Held.Reasons)
+		}
+		r.c.add(time.Minute)
+	}
+}
+
+// (e) A view that is not held has the merge base's bytes: its entity tag,
+// the hash of its JSON, is the one the merge base gave for the same inputs.
+func TestViewThatIsNotHeldIsUnchanged(t *testing.T) {
+	const mergeBase = `"1bc0532967617cc20e9c0b1d"`
+	r := newRBACServer(t)
+	if _, tag := r.view(t); tag != mergeBase {
+		t.Errorf("entity tag %s, want the merge base's %s", tag, mergeBase)
+	}
+}
+
+// (g) RBAC read from a file has no age: the server is given no limit, and
+// a failed read never holds the view.
+func TestNoLimitNeverHolds(t *testing.T) {
+	r := newRBACServer(t)
+	r.s.MaxRBACAge = 0
+	r.view(t)
+	r.down.Store(true)
+	r.c.add(2*time.Hour + 24*time.Minute)
+	if v, _ := r.view(t); v.Held != nil || excessVerdicts(v)["list"] != "Unused" {
+		t.Errorf("held %+v, verdicts %v", v.Held, excessVerdicts(v))
+	}
+}
+
+// Perf: 100 requests in a minute at a refresh of 5 minutes read RBAC once.
+func TestRBACReadsPerMinute(t *testing.T) {
+	r := newRBACServer(t)
+	for range 100 {
+		get(r.h, "/api/v1/view")
+		r.c.add(600 * time.Millisecond)
+	}
+	r.s.bg.Wait()
+	if n := r.reads.Load(); n != 1 {
+		t.Errorf("%d reads of RBAC, want 1", n)
 	}
 }
