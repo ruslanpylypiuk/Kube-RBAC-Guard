@@ -17,13 +17,25 @@ export const bindingsOf = subject => (subject && subject.bindings) || [];
 // What the collector saw; with an idle threshold the report's window starts at the threshold instead.
 export const observedWindow = (w = {}) => ({ start: w.observedFrom || w.start, end: w.end });
 
-/* "45m", "1h 30m", "3 days": how long a window is. */
-export function span(window) {
-  const mins = Math.round((new Date(window.end) - new Date(window.start)) / 60000);
+/* "45m", "1h 30m", "2 days 14h": how long ms is. Never rounded up, so a log a little short of a threshold does not read
+   as long as it. */
+export function lengthOf(ms) {
+  const mins = Math.floor(ms / 60000);
   if (!(mins > 0)) return 'no time';
   if (mins < 60) return `${mins}m`;
   if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
-  return `${Math.round(mins / 1440)} days`;
+  const days = Math.floor(mins / 1440), hours = Math.floor(mins % 1440 / 60);
+  return `${days} days` + (hours ? ` ${hours}h` : '');
+}
+/* How long a window is, from its start to its end. */
+export const span = window => lengthOf(new Date(window.end) - new Date(window.start));
+/* How long the audit log covered, in ms: the server's coverage, which leaves out the stretches it was not read or held
+   nothing, else the whole span. NaN without a window. */
+export function coveredOf(view) {
+  const c = view && view.coverage;
+  if (c && Number.isFinite(c.covered)) return c.covered * 1000;
+  const w = observedWindow((view && view.report && view.report.window) || {});
+  return new Date(w.end) - new Date(w.start);
 }
 
 /* A length in words, for a threshold: { label: '1 week', last: 'the last week' }. */
@@ -345,7 +357,7 @@ export function buildModel(view, idle) {
   }
   const seconds = list => (list || []).map(p => ({ name: p.name, ms: p.seconds * 1000, ...lengthText(p.seconds * 1000) }));
   const idlePresets = seconds(view.idlePresets), preset = idlePresets.find(p => p.name === idle) || null;
-  const applied = !!(preset && report.window && report.window.observedFrom), observed = span(observedWindow(report.window));
+  const applied = !!(preset && report.window && report.window.observedFrom), coveredMs = coveredOf(view), observed = lengthOf(coveredMs);
   const within = applied ? ` in ${preset.last}` : preset ? ` in the ${observed} observed` : '';
   return {
     report, nodes, byId, shares, systemCount: nodes.filter(n => n.system).length,
@@ -353,7 +365,10 @@ export function buildModel(view, idle) {
     used: usesBy(view.used), earlier: usesBy(view.earlier),
     idlePresets, exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
-    // preset: the threshold asked for; idle: its name when it applies
-    preset, idle: applied ? idle : '', observed, within, unusedLabel: preset ? 'not used' + within : 'never used',
+    // preset: the threshold asked for; idle: its name when it applies. observed is the time the log covered, which a
+    // threshold is measured against, not its span
+    preset, idle: applied ? idle : '', coveredMs, observed, within, unusedLabel: 'unused' + within,
+    // false when the server did not list the workloads: an identity without one may still run in a pod
+    workloadsRead: view.workloadsRead !== false,
   };
 }

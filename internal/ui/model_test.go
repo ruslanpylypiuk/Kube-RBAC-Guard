@@ -282,7 +282,7 @@ out({ systemCount: m.systemCount, hidden: m.nodes.filter(n => n.system).map(n =>
 	}
 }
 
-// The labels say what an idle threshold did: "not used in the last week"
+// The labels say what an idle threshold did: "unused in the last week"
 // when it moved the window, and when the window is shorter, how long was
 // observed instead of a threshold that did not apply.
 func TestModelIdleLabels(t *testing.T) {
@@ -299,11 +299,11 @@ r['moved 7d'] = M.buildModel(view, '7d');
 r['moved 30d'] = M.buildModel(view, '30d');
 out(Object.fromEntries(Object.entries(r).map(([k, m]) => [k, { idle: m.idle, unusedLabel: m.unusedLabel, within: m.within }])));`, &got)
 	want := map[string][3]string{
-		"short ":    {"", "never used", ""},
-		"short 3d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
-		"short 7d":  {"", "not used in the 1h 0m observed", " in the 1h 0m observed"},
-		"moved 7d":  {"7d", "not used in the last week", " in the last week"},
-		"moved 30d": {"30d", "not used in the last month", " in the last month"},
+		"short ":    {"", "unused", ""},
+		"short 3d":  {"", "unused in the 1h 0m observed", " in the 1h 0m observed"},
+		"short 7d":  {"", "unused in the 1h 0m observed", " in the 1h 0m observed"},
+		"moved 7d":  {"7d", "unused in the last week", " in the last week"},
+		"moved 30d": {"30d", "unused in the last month", " in the last month"},
 	}
 	for k, w := range want {
 		if g := got[k]; g.Idle != w[0] || g.UnusedLabel != w[1] || g.Within != w[2] {
