@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS windows (
 	events_duplicate BIGINT NOT NULL DEFAULT 0,
 	events_received  BIGINT NOT NULL DEFAULT 0,
 	events_undecided BIGINT NOT NULL DEFAULT 0,
-	events_unauthenticated BIGINT NOT NULL DEFAULT 0
+	events_unauthenticated BIGINT NOT NULL DEFAULT 0,
+	cluster_uid      TEXT   NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS cursors (
 	cluster  TEXT NOT NULL,
@@ -97,6 +98,8 @@ var busyTimeout = 10 * time.Second
 
 type SQLite struct {
 	db *sql.DB
+	// path is the database as Open was given it, for messages.
+	path string
 	// missing maps "table.column" to the value a column a later version
 	// added reads as, for a read-only open of a database not yet migrated.
 	missing map[string]string
@@ -126,7 +129,7 @@ func Open(path string) (*SQLite, error) {
 	for {
 		err = createSchema(db)
 		if err == nil {
-			return &SQLite{db: db}, nil
+			return &SQLite{db: db, path: path}, nil
 		}
 		if !busy(err) || time.Now().After(deadline) {
 			db.Close()
@@ -219,6 +222,7 @@ var added = []struct{ table, name, def, zero string }{
 	{"windows", "events_undecided", "BIGINT NOT NULL DEFAULT 0", "0"},
 	{"windows", "events_unauthenticated", "BIGINT NOT NULL DEFAULT 0", "0"},
 	{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'", "'[]'"},
+	{"windows", "cluster_uid", "TEXT NOT NULL DEFAULT ''", "''"},
 }
 
 // migrate adds the columns later phases introduced to a database created
@@ -270,6 +274,8 @@ func keyArgs(k rbac.AccessKey) []any {
 // the cursor, all in one transaction. w carries counters since the last flush.
 // A flush that found the database locked by another connection for longer
 // than busyTimeout fails with an error whose Temporary method reports true.
+// The first flush that carries a cluster identity claims the window; a flush
+// with another identity fails for good and writes nothing.
 func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
 	err := s.flush(ctx, deltas, w, c)
 	if busy(err) {
@@ -293,6 +299,17 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 			tx.Rollback()
 		}
 	}()
+
+	// The transaction holds the write lock, so no other flush claims the
+	// window between this read and the write below.
+	stored, found, err := s.readWindow(ctx, tx, w.Cluster)
+	if err != nil {
+		return err
+	}
+	if w.ClusterUID != "" && stored.ClusterUID != "" && w.ClusterUID != stored.ClusterUID {
+		return fmt.Errorf("cluster %q in %s belongs to another cluster (UID %s); this one is %s: pass --cluster a name of its own",
+			w.Cluster, s.path, stored.ClusterUID, w.ClusterUID)
+	}
 
 	for _, d := range deltas {
 		if d.Cluster != w.Cluster {
@@ -334,10 +351,6 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		}
 	}
 
-	stored, found, err := s.readWindow(ctx, tx, w.Cluster)
-	if err != nil {
-		return err
-	}
 	merged := w
 	if found {
 		merged = MergeWindow(stored, w)
@@ -348,8 +361,8 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 	seen, _ := json.Marshal(nonNilSeen(merged.Seen))
 	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
-		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated, cluster_uid)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (cluster) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
 		events_seen = excluded.events_seen, events_counted = excluded.events_counted, events_denied = excluded.events_denied,
 		events_malformed = excluded.events_malformed, sources = excluded.sources, named_resources = excluded.named_resources,
@@ -357,12 +370,13 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		webhook_batches_rejected = excluded.webhook_batches_rejected, webhook_batches_throttled = excluded.webhook_batches_throttled,
 		events_truncated = excluded.events_truncated, seen = excluded.seen, settled_at = excluded.settled_at,
 		events_duplicate = excluded.events_duplicate, events_received = excluded.events_received,
-		events_undecided = excluded.events_undecided, events_unauthenticated = excluded.events_unauthenticated`,
+		events_undecided = excluded.events_undecided, events_unauthenticated = excluded.events_unauthenticated,
+		cluster_uid = excluded.cluster_uid`,
 		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
 		merged.EventsMalformed, string(sources), string(named), string(gaps),
 		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected, merged.WebhookBatches.Throttled,
 		merged.EventsTruncated, string(seen), toNanos(merged.Settled), merged.EventsDuplicate, merged.EventsReceived,
-		merged.EventsUndecided, merged.EventsUnauthenticated); err != nil {
+		merged.EventsUndecided, merged.EventsUnauthenticated, merged.ClusterUID); err != nil {
 		return err
 	}
 
@@ -380,9 +394,11 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 // times, so a pattern the collector stopped recording is never reported as
 // recorded for the whole window. Gaps of one kind, class and message that
 // touch are joined, so a source may report a long silence piece by piece, or
-// report the same piece again after a restart.
+// report the same piece again after a restart. A window that has no cluster
+// identity takes the delta's; Flush has refused a delta with another one.
 func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out := stored
+	out.ClusterUID = cmp.Or(stored.ClusterUID, delta.ClusterUID)
 	out.Start = earliest(stored.Start, delta.Start)
 	out.End = latest(stored.End, delta.End)
 	out.EventsSeen += delta.EventsSeen
@@ -495,11 +511,12 @@ func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rba
 	var sources, named, gaps, seen string
 	cols := s.columns("windows", "start_at", "end_at", "events_seen", "events_counted", "events_denied", "events_malformed",
 		"sources", "named_resources", "gaps", "webhook_batches_received", "webhook_batches_rejected", "webhook_batches_throttled",
-		"events_truncated", "seen", "settled_at", "events_duplicate", "events_received", "events_undecided", "events_unauthenticated")
+		"events_truncated", "seen", "settled_at", "events_duplicate", "events_received", "events_undecided", "events_unauthenticated",
+		"cluster_uid")
 	err := q.QueryRowContext(ctx, `SELECT `+cols+` FROM windows WHERE cluster = ?`, cluster).
 		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps,
 			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &seen, &settled,
-			&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided, &w.EventsUnauthenticated)
+			&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided, &w.EventsUnauthenticated, &w.ClusterUID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}

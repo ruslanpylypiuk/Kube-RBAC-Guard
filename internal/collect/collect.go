@@ -69,6 +69,11 @@ type Config struct {
 	// which resources need object names. Without it no new names are recorded.
 	Snapshot        func(ctx context.Context) (rbac.Snapshot, error)
 	SnapshotRefresh time.Duration
+	// ClusterUID is the cluster's identity, sent with every window delta so
+	// the store refuses to merge another cluster's window under this name.
+	// When it is empty, Identity reads it from each snapshot.
+	ClusterUID string
+	Identity   func(rbac.Snapshot) string
 	// IdleGap, when set, records a gap at start if the stored window ended
 	// longer ago than this. A push source sets it: whatever the sender gave
 	// up on while the collector was down is missing.
@@ -101,6 +106,7 @@ type Collector struct {
 	named      map[[2]string]time.Time
 	patterns   []rbac.NamedResource
 	lastEvent  time.Time
+	clusterUID string
 	// busy counts the flushes in a row that found the store busy.
 	busy int
 	// failed is the first store error. After it nothing is committed again,
@@ -123,7 +129,7 @@ func New(cfg Config, store Store) *Collector {
 	if cfg.Observer == nil {
 		cfg.Observer = nopObserver{}
 	}
-	return &Collector{cfg: cfg, store: store}
+	return &Collector{cfg: cfg, store: store, clusterUID: cfg.ClusterUID}
 }
 
 // RecordGap notes a stretch of the log the source could not read. A source
@@ -395,6 +401,7 @@ func (c *Collector) Flush(ctx context.Context) error {
 	cursor.Pending = c.normalizer.Pending()
 	w := c.delta
 	w.NamedResources = slices.Clone(c.patterns)
+	w.ClusterUID = c.clusterUID
 	began := time.Now()
 	err := c.store.Flush(ctx, deltas, w, cursor)
 	c.cfg.Observer.Flushed(time.Since(began), err)
@@ -435,7 +442,8 @@ func (c *Collector) keepName(apiGroup, resource, subresource string) bool {
 	return rbac.KeepName(c.patterns, apiGroup, resource, subresource)
 }
 
-// refreshSnapshot adds the name patterns of the current RBAC snapshot. Patterns
+// refreshSnapshot learns the cluster's identity from the current RBAC
+// snapshot, unless one was given, and adds its name patterns. Patterns
 // are never dropped while collecting, so names already being recorded stay
 // recorded. A pattern added after events were seen starts at the last event,
 // which keeps its resourceNames rules Unobservable for this window.
@@ -450,6 +458,12 @@ func (c *Collector) refreshSnapshot(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.cfg.ClusterUID == "" && c.cfg.Identity != nil {
+		if uid := c.cfg.Identity(snap); uid != "" && uid != c.clusterUID {
+			c.cfg.Logf("cluster %q is UID %s, the UID of ClusterRole cluster-admin", c.cfg.Cluster, uid)
+			c.clusterUID = uid
+		}
+	}
 	added := 0
 	for _, p := range rbac.NamePatterns(snap) {
 		k := [2]string{p.APIGroup, p.Resource}

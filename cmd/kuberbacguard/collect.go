@@ -68,6 +68,7 @@ func runCollect(ctx context.Context, args []string) error {
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules, then in-cluster)")
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
+	clusterUID := fs.String("cluster-uid", "", "the cluster's identity, stored with its window; a flush under the same --cluster with another identity is refused (default: the UID of ClusterRole cluster-admin in the RBAC snapshot)")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
 	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address for /metrics and /healthz; empty disables them")
 	if err := parseFlags(fs, args); err != nil {
@@ -87,6 +88,7 @@ func runCollect(ctx context.Context, args []string) error {
 	m := metrics.New()
 	cfg := collect.Config{
 		Cluster:         *cluster,
+		ClusterUID:      *clusterUID,
 		FlushInterval:   *flushEvery,
 		SnapshotRefresh: *refresh,
 		Observer:        m,
@@ -184,6 +186,7 @@ func runCollect(ctx context.Context, args []string) error {
 			log.Printf("no Kubernetes client, object names are recorded only for known patterns (pass --no-snapshot to go without one): %v", err)
 		} else {
 			cfg.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
+			cfg.Identity = kube.Identity
 		}
 	}
 	c := collect.New(cfg, st)
