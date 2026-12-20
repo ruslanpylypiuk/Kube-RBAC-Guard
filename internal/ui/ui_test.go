@@ -599,6 +599,32 @@ func TestLoaderIdleThreshold(t *testing.T) {
 	}
 }
 
+// "Idle for 3d" means three days of log: the idle window walks back over
+// the time the log covered, past a stretch it was not read or held nothing.
+func TestIdleWindowWalksBackOverCoveredTime(t *testing.T) {
+	end := t0.Add(10 * 24 * time.Hour)
+	before := func(h int) time.Time { return end.Add(-time.Duration(h) * time.Hour) }
+	sub := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "a"}
+	at := func(verb string, last time.Time) rbac.Usage {
+		u := use(sub, verb, "pods", "demo")
+		u.LastSeen = last
+		return u
+	}
+	for _, gap := range []rbac.Gap{
+		{From: before(50), To: before(31), Quiet: true, Msg: "nothing was written"},
+		{From: before(50), To: before(31), Msg: "audit.log was replaced"},
+	} {
+		w := rbac.Window{Cluster: "kind", Start: t0, End: end, Gaps: []rbac.Gap{gap}}
+		kept, older, got := recent([]rbac.Usage{at("get", before(80)), at("list", before(95))}, w, 72*time.Hour)
+		if !got.Start.Equal(before(91)) || !got.ObservedFrom.Equal(t0) || !got.End.Equal(end) {
+			t.Errorf("quiet %t: idle window %s to %s (observed from %s), want 3d19h before the end", gap.Quiet, got.Start, got.End, got.ObservedFrom)
+		}
+		if len(kept) != 1 || kept[0].Verb != "get" || len(older) != 1 || older[0].Verb != "list" {
+			t.Errorf("quiet %t: kept %+v, older %+v", gap.Quiet, kept, older)
+		}
+	}
+}
+
 // Every idle preset is derived from one read of the inputs, each only when
 // first asked for, and they all go stale together at the refresh. Anything
 // else is refused.

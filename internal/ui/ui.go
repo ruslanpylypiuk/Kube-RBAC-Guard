@@ -207,11 +207,12 @@ func (in Inputs) View(idle time.Duration) View {
 	return v
 }
 
-// recent keeps the usage last seen within idle before the window's end and
-// starts the window there; older is the rest. The end, not the clock,
-// anchors it, so a stopped collector still gives a meaningful view.
+// recent keeps the usage last seen within idle of covered time before the
+// window's end and starts the window there; older is the rest. Stretches the
+// log was not read or held nothing do not count toward idle. The end, not
+// the clock, anchors it, so a stopped collector still gives a meaningful view.
 func recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) (kept, older []rbac.Usage, _ rbac.Window) {
-	from := w.End.Add(-idle)
+	from := w.CoveredSince(idle)
 	if idle <= 0 || !from.After(w.Start) {
 		return usage, nil, w
 	}
