@@ -3,9 +3,13 @@ package kube
 import (
 	"cmp"
 	"context"
-	"fmt"
+	"maps"
 	"slices"
 
+	"golang.org/x/sync/errgroup"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -82,48 +86,42 @@ func ResolveWorkloads(pods []Pod, owners map[Object]Owner) []Workload {
 	return out
 }
 
-// ListWorkloads lists pods, ReplicaSets and Jobs in all namespaces and
-// resolves the pods' workloads. Each page is reduced to owners and names
-// before the next is read, so memory follows the page size, not the cluster.
+// ListWorkloads lists pods, ReplicaSets and Jobs in all namespaces, the
+// three at once, and resolves the pods' workloads. Each page is reduced to
+// owners and names before the next is read, so memory follows the page
+// size, not the cluster.
 func ListWorkloads(ctx context.Context, cs kubernetes.Interface) ([]Workload, error) {
 	var pods []Pod
-	owners := map[Object]Owner{}
-	for opts := (metav1.ListOptions{Limit: pageSize}); ; {
-		l, err := cs.CoreV1().Pods("").List(ctx, opts)
-		if err != nil {
-			return nil, fmt.Errorf("list pods: %w", err)
-		}
-		for _, p := range l.Items {
-			pods = append(pods, Pod{Namespace: p.Namespace, Name: p.Name, ServiceAccount: p.Spec.ServiceAccountName,
-				Owner: Controller(p.OwnerReferences)})
-		}
-		if opts.Continue = l.Continue; opts.Continue == "" {
-			break
-		}
+	replicaSets, jobs := map[Object]Owner{}, map[Object]Owner{}
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return pages(ctx, "pods", cs.CoreV1().Pods("").List, func(l *corev1.PodList) string {
+			for _, p := range l.Items {
+				pods = append(pods, Pod{Namespace: p.Namespace, Name: p.Name, ServiceAccount: p.Spec.ServiceAccountName,
+					Owner: Controller(p.OwnerReferences)})
+			}
+			return l.Continue
+		})
+	})
+	g.Go(func() error {
+		return pages(ctx, "replicasets", cs.AppsV1().ReplicaSets("").List, func(l *appsv1.ReplicaSetList) string {
+			for _, rs := range l.Items {
+				replicaSets[Object{Kind: "ReplicaSet", Namespace: rs.Namespace, Name: rs.Name}] = Controller(rs.OwnerReferences)
+			}
+			return l.Continue
+		})
+	})
+	g.Go(func() error {
+		return pages(ctx, "jobs", cs.BatchV1().Jobs("").List, func(l *batchv1.JobList) string {
+			for _, j := range l.Items {
+				jobs[Object{Kind: "Job", Namespace: j.Namespace, Name: j.Name}] = Controller(j.OwnerReferences)
+			}
+			return l.Continue
+		})
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
-	for opts := (metav1.ListOptions{Limit: pageSize}); ; {
-		l, err := cs.AppsV1().ReplicaSets("").List(ctx, opts)
-		if err != nil {
-			return nil, fmt.Errorf("list replicasets: %w", err)
-		}
-		for _, rs := range l.Items {
-			owners[Object{Kind: "ReplicaSet", Namespace: rs.Namespace, Name: rs.Name}] = Controller(rs.OwnerReferences)
-		}
-		if opts.Continue = l.Continue; opts.Continue == "" {
-			break
-		}
-	}
-	for opts := (metav1.ListOptions{Limit: pageSize}); ; {
-		l, err := cs.BatchV1().Jobs("").List(ctx, opts)
-		if err != nil {
-			return nil, fmt.Errorf("list jobs: %w", err)
-		}
-		for _, j := range l.Items {
-			owners[Object{Kind: "Job", Namespace: j.Namespace, Name: j.Name}] = Controller(j.OwnerReferences)
-		}
-		if opts.Continue = l.Continue; opts.Continue == "" {
-			break
-		}
-	}
-	return ResolveWorkloads(pods, owners), nil
+	maps.Copy(replicaSets, jobs)
+	return ResolveWorkloads(pods, replicaSets), nil
 }
