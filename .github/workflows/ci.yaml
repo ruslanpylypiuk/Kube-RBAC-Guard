@@ -29,6 +29,8 @@ jobs:
           cache: test
       # -coverpkg counts a line covered by any package's tests, not only its own.
       - run: go test -race -coverpkg=./... -coverprofile=cover.out ./...
+      # Race instrumentation inflates the memory this test measures, so it runs without -race too.
+      - run: go test -run '^TestWebhookPeakMemoryAtLimits$' ./internal/source
       - name: coverage floor
         id: cover
         run: |
