@@ -267,7 +267,7 @@ func TestIdleGapAfterDowntime(t *testing.T) {
 		}
 		_, w := result(t, st)
 		if len(w.Gaps) != tc.gaps {
-			t.Fatalf("last event %s ago: gaps %q", -tc.lastEvent, w.Gaps)
+			t.Fatalf("last event %s ago: gaps %+v", -tc.lastEvent, w.Gaps)
 		}
 	}
 }
