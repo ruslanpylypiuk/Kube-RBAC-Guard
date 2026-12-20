@@ -876,7 +876,7 @@ async function switchIdle(idle) {
     $('#idleBox').classList.remove('busy');
   }
 }
-/* Below 600px the threshold, the switch and the theme wait behind a menu button. */
+/* In a narrow header the threshold, the switch and the theme wait behind a menu button. */
 const menuBtn = $('#menuBtn'), settings = $('#settings');
 function showMenu(open, focus = false) {
   settings.classList.toggle('open', open);
