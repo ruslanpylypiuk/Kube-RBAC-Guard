@@ -137,6 +137,28 @@ func TestResumeAcrossRotation(t *testing.T) {
 	}
 }
 
+// A line the writer left unfinished when it rotated the file never ends: it
+// is counted as malformed, so the loss shows, and reading goes on in the
+// new file without counting it again.
+func TestCutLineInARotatedFileIsCountedOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	f := &File{Path: path}
+	write(t, path, ev("a")+ev("b")[:30])
+	first := run(t, f, rbac.Cursor{})
+	if !slices.Equal(first.ids, []string{"a"}) || first.nils != 0 {
+		t.Fatalf("before rotation: %v and %d malformed", first.ids, first.nils)
+	}
+	rotate(t, path, "2026-12-14T09-00-00.000")
+	write(t, path, ev("c"))
+	second := run(t, f, first.cursor)
+	if !slices.Equal(second.ids, []string{"c"}) || second.nils != 1 || len(second.gaps) != 0 {
+		t.Fatalf("after rotation: %v, %d malformed, gaps %v", second.ids, second.nils, second.gaps)
+	}
+	if third := run(t, f, second.cursor); len(third.ids) != 0 || third.nils != 0 {
+		t.Fatalf("read again: %v and %d malformed", third.ids, third.nils)
+	}
+}
+
 func TestFollowAcrossRotation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
 	write(t, path, evs("a", 2))
