@@ -63,9 +63,15 @@ function regionMarkup(b) {
 
 /* The map and the dot grid behind it follow the camera: the grid's dots keep their size, their pitch scales with the
    zoom (GRID px at fit), and they stay put on the map as it moves. The grid is the SVG's CSS background, which
-   transitions with the map's transform (app.css). */
+   transitions with the map's transform (app.css). A drag or a wheel moves the camera many times a frame: it is applied
+   once a frame, where it is by then. */
 const GRID = 14;
+let pending = null, frame = 0;
 export function setCamera(mapEl, L) {
+  if (!pending) frame = requestAnimationFrame(() => { const p = pending; pending = null; if (p) applyCamera(p.mapEl, p.L); });
+  pending = { mapEl, L };
+}
+function applyCamera(mapEl, L) {
   const x = L.tx + L.shift.x, y = L.ty + L.shift.y, pitch = GRID * (L.fit ? L.s / L.fit.s : 1);
   mapEl.style.transform = `translate(${f1(x)}px, ${f1(y)}px) scale(${L.s.toFixed(4)})`;
   const bg = mapEl.ownerSVGElement.style;
@@ -73,14 +79,36 @@ export function setCamera(mapEl, L) {
   bg.backgroundPosition = `${f1(x - pitch / 2)}px ${f1(y - pitch / 2)}px`;
 }
 
+/* The map's room under the header changes with the notices over it, which wrap anew when a pinned panel narrows them or
+   one is collapsed. The page draws the map again on a resize: a change of their height while nothing is pinned is one.
+   While a panel is pinned only the offset of what sits under them follows, so the panel keeps its focus and scroll. */
+let drawn = null;
+const notices = document.getElementById('notices');
+if (notices && typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => {
+    const top = notices.offsetHeight;
+    if (!drawn) return;
+    document.body.style.setProperty('--notices-h', top + 'px');
+    if (top !== drawn.top && !document.body.classList.contains('pinned')) dispatchEvent(new Event('resize'));
+  }).observe(notices);
+}
+
+/* Draws the map anew. Keyboard focus on a map item stays on the item with its id, so a redraw does not drop it. */
 export function drawMap(mapEl, L) {
   const svg = mapEl.ownerSVGElement;
+  const had = mapEl.contains(document.activeElement) && document.activeElement.closest('.node, .bubble');
+  const sel = had && (had.dataset.id ? `.node[data-id="${CSS.escape(had.dataset.id)}"]` : `.bubble[data-ns="${CSS.escape(had.dataset.ns)}"]`);
   mapEl.classList.add('snap');
   svg.classList.add('snap');
   mapEl.innerHTML = L.bubbles ? L.bubbles.map(bubbleMarkup).join('') : L.blocks.map(regionMarkup).join('');
-  setCamera(mapEl, L);
+  pending = null;
+  cancelAnimationFrame(frame);
+  applyCamera(mapEl, L);
   mapEl.getBoundingClientRect(); // flush, so a fresh layout does not animate in from the old camera
   mapEl.classList.remove('snap');
   svg.classList.remove('snap');
   for (const el of mapEl.querySelectorAll('.node')) L.pos.get(el.dataset.id).el = el;
+  drawn = L;
+  const again = sel && mapEl.querySelector(sel);
+  if (again) again.focus({ preventScroll: true });
 }
