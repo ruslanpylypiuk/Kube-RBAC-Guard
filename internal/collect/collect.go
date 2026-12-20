@@ -72,10 +72,17 @@ type Config struct {
 	// IdleGap, when set, records a gap at start if the stored window ended
 	// longer ago than this. A push source sets it: whatever the sender gave
 	// up on while the collector was down is missing.
-	IdleGap  time.Duration
+	IdleGap time.Duration
+	// QuietGap, when set, records a silence of the log at least this long,
+	// between two records or since the stored window's end, as a quiet gap:
+	// a running API server logs lease renewals every few seconds. Only a
+	// source that reads records in the order they were written sets it.
+	QuietGap time.Duration
 	Observer Observer
 	Logf     func(format string, args ...any)
 }
+
+const quietMsg = "no audit record was written: the API server was stopped or was not logging"
 
 // maxBusyFlushes is how many flushes in a row may find the store busy, each
 // after the store waited for the lock, before the collector stops.
@@ -125,6 +132,10 @@ func New(cfg Config, store Store) *Collector {
 func (c *Collector) RecordGap(g rbac.Gap) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.recordGap(g)
+}
+
+func (c *Collector) recordGap(g rbac.Gap) {
 	if g.From.IsZero() && g.To.IsZero() {
 		g.From, g.To = c.lastEvent, time.Now().UTC()
 	}
@@ -290,12 +301,18 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 		return nil
 	}
 	c.delta.EventsSeen++
-	at := ev.RequestReceivedTimestamp.Time
+	// The window is dated by when records were written: a watch opened
+	// before logging began is written inside the log with an older request
+	// time. Usage keeps the request time.
+	at := ev.StageTimestamp.Time
 	if at.IsZero() {
-		at = ev.StageTimestamp.Time
+		at = ev.RequestReceivedTimestamp.Time
 	}
 	if !at.IsZero() {
 		at = at.UTC()
+		if silent := at.Sub(c.lastEvent); c.cfg.QuietGap > 0 && !c.lastEvent.IsZero() && silent >= c.cfg.QuietGap {
+			c.recordGap(rbac.Gap{From: c.lastEvent, To: at, Quiet: true, Msg: quietMsg})
+		}
 		c.delta.Start = earliest(c.delta.Start, at)
 		c.delta.End = latest(c.delta.End, at)
 		c.lastEvent = latest(c.lastEvent, at)

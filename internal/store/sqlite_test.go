@@ -392,6 +392,33 @@ func TestMergeWindowJoinsGaps(t *testing.T) {
 	}
 }
 
+// A quiet stretch, in which nothing was written, and a lost one, in which
+// the log was not read, mean different things: they are never joined, and a
+// flush keeps them apart.
+func TestMergeWindowKeepsQuietGapsApart(t *testing.T) {
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	lost := rbac.Gap{From: at(0), To: at(10), Msg: "gap"}
+	quiet := rbac.Gap{From: at(10), To: at(20), Quiet: true, Msg: "gap"}
+	want := []rbac.Gap{lost, quiet}
+	if got := MergeWindow(rbac.Window{Gaps: []rbac.Gap{lost}}, rbac.Window{Gaps: []rbac.Gap{quiet}}).Gaps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("merged gaps\n got %+v\nwant %+v", got, want)
+	}
+	s := open(t)
+	ctx := context.Background()
+	for _, g := range want {
+		if err := s.Flush(ctx, nil, rbac.Window{Cluster: "kind", Start: at(0), End: at(20), EventsSeen: 1, Gaps: []rbac.Gap{g}}, rbac.Cursor{Source: "file:x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, w, err := s.Usage(ctx, "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(w.Gaps, want) {
+		t.Fatalf("stored gaps\n got %+v\nwant %+v", w.Gaps, want)
+	}
+}
+
 // report and serve read a database an older collector wrote, before a
 // collector of this version has migrated it: the columns added since read
 // as their defaults, and the schema is left as it is.

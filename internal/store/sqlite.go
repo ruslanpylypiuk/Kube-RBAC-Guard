@@ -357,8 +357,8 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 // MergeWindow folds a flushed window delta into the stored window. Object-name
 // patterns follow the newest flush, each keeping the later of its two start
 // times, so a pattern the collector stopped recording is never reported as
-// recorded for the whole window. Gaps of one class and message that touch
-// are joined, so a source may report a long silence piece by piece, or
+// recorded for the whole window. Gaps of one kind, class and message that
+// touch are joined, so a source may report a long silence piece by piece, or
 // report the same piece again after a restart.
 func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out := stored
@@ -404,19 +404,20 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	return out
 }
 
-// joinGaps orders gaps by start and joins those of one class and message
-// that overlap or touch. A gap with an unknown end is kept as it is.
+// joinGaps orders gaps by start and joins those of one kind (quiet or not),
+// class and message that overlap or touch. A gap with an unknown end is kept
+// as it is.
 func joinGaps(gaps []rbac.Gap) []rbac.Gap {
 	if len(gaps) < 2 {
 		return gaps
 	}
 	slices.SortStableFunc(gaps, func(a, b rbac.Gap) int {
-		return cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), a.From.Compare(b.From))
+		return cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), compareBool(a.Quiet, b.Quiet), a.From.Compare(b.From))
 	})
 	out := gaps[:1]
 	for _, g := range gaps[1:] {
 		last := &out[len(out)-1]
-		if g.Class == last.Class && g.Msg == last.Msg && !last.From.IsZero() && !last.To.IsZero() && !g.From.IsZero() &&
+		if g.Class == last.Class && g.Msg == last.Msg && g.Quiet == last.Quiet && !last.From.IsZero() && !last.To.IsZero() && !g.From.IsZero() &&
 			!g.To.IsZero() && !g.From.After(last.To) {
 			last.To = latest(last.To, g.To)
 			continue
@@ -425,6 +426,16 @@ func joinGaps(gaps []rbac.Gap) []rbac.Gap {
 	}
 	slices.SortStableFunc(out, func(a, b rbac.Gap) int { return a.From.Compare(b.From) })
 	return out
+}
+
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
 }
 
 type queryer interface {
