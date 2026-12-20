@@ -418,3 +418,49 @@ func TestSnapshotFileSaysItsLagIsUnknown(t *testing.T) {
 		t.Errorf("--max-audit-lag 0s: %v", err)
 	}
 }
+
+// --out writes the report to its file and nothing to stdout; a file that
+// cannot be made, an unknown format and a database without the cluster's
+// events are refused, the last naming the clusters it has, if any.
+func TestReportOutputAndRefusals(t *testing.T) {
+	db, _ := collectLines(t, events(4, "allow"))
+	snapshot := writeFile(t, "rbac.yaml", inputsSnapshot)
+	path := filepath.Join(t.TempDir(), "report.json")
+	stdout, err := reportOn(db, snapshot, "--format", "json", "--out", path)
+	if err != nil || stdout != "" {
+		t.Fatalf("--out: %v, stdout %q", err, stdout)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r report.Report
+	if err := json.Unmarshal(raw, &r); err != nil || r.Window.Cluster != "demo" || r.Window.EventsCounted != 4 {
+		t.Errorf("the file holds %.200s (%v)", raw, err)
+	}
+
+	empty := filepath.Join(t.TempDir(), "empty.db")
+	st, err := store.Open(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	for _, c := range []struct {
+		db   string
+		args []string
+		want string
+	}{
+		{db, []string{"--out", filepath.Join(t.TempDir(), "missing", "r.md")}, "no such file or directory"},
+		{db, []string{"--format", "yaml"}, "report: --format must be json or markdown"},
+		{db, []string{"--cluster", "prod"}, `report: no events recorded for cluster "prod" in ` + db + `; it has clusters demo (pass --cluster)`},
+		{empty, nil, `report: no events recorded for cluster "demo" in ` + empty},
+	} {
+		out, err := reportOn(c.db, snapshot, c.args...)
+		if err == nil || !strings.Contains(err.Error(), c.want) || out != "" {
+			t.Errorf("%q: %v, want %q; stdout %q", c.args, err, c.want, out)
+		}
+		if c.db == empty && strings.Contains(err.Error(), "it has clusters") {
+			t.Errorf("an empty database names clusters: %v", err)
+		}
+	}
+}
