@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -184,5 +185,67 @@ func TestPlanIsARead(t *testing.T) {
 	s, _ = newServer(basic, static(in))
 	if w := get(s.Handler(), planURL(excessSA.String(), "")); w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "kbg-") {
 		t.Errorf("signed out: %d %s", w.Code, w.Body)
+	}
+}
+
+// The panel offers the plan for a User or ServiceAccount, read-only too, and
+// not for a group; its dialog says what the server's YAML does, from its
+// comments, and a refusal says why.
+func TestPanelOffersThePlan(t *testing.T) {
+	in := planInputs(t, t0.Add(72*time.Hour), use(excessSA, "get", "pods", "demo"))
+	snap, err := kube.ParseSnapshot([]byte(snapshotYAML + `- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: devs, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: excess}
+  subjects: [{kind: Group, name: devs, apiGroup: rbac.authorization.k8s.io}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Snapshot = snap
+	s, _ := newServer(auth.None{}, static(in))
+	w := get(s.Handler(), planURL(excessSA.String(), "3d"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("plan: %d %s", w.Code, w.Body)
+	}
+	panel, err := filepath.Abs("web/panel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := json.Marshal("file://" + filepath.ToSlash(panel))
+	var got struct {
+		Buttons  map[string]bool
+		Subject  string
+		Plan     string
+		Refused  string
+		ReadOnly bool
+	}
+	runModel(t, map[string]any{"view": in.View(3 * 24 * time.Hour), "yaml": w.Body.String()}, `globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
+const P = await import(`+string(src)+`);
+const text = h => h.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
+const m = M.buildModel(view.view, '3d');
+const drawn = (node, model) => { const panel = {}; P.drawPanel(panel, node, model); return panel.innerHTML.includes('data-plan'); };
+const sa = m.byId.get('demo/excess');
+out({
+  Buttons: Object.fromEntries(m.nodes.map(n => [n.id, drawn(n, m)])),
+  Subject: P.planSubject(sa),
+  Plan: text(P.planHtml(sa, m, { yaml: view.yaml, file: 'kbg-sa-demo.excess.yaml', url: 'blob:x' })),
+  Refused: text(P.planHtml(sa, m, { error: 'ServiceAccount:demo/excess: no plan: the audit log covers 3d, less than the 7d idle threshold.', status: 422 })),
+  ReadOnly: drawn(sa, { ...m, readOnly: true }),
+});`, &got)
+	if !got.Buttons["demo/excess"] || got.Buttons["group/devs"] || !got.ReadOnly {
+		t.Errorf("Generate roles offered on %v, read-only %t", got.Buttons, got.ReadOnly)
+	}
+	if got.Subject != "ServiceAccount:demo/excess" {
+		t.Errorf("subject %q", got.Subject)
+	}
+	for _, want := range []string{"Least-privilege roles for demo/excess", "ServiceAccount · unused means idle 3 days",
+		"Creates 1 role of its own, each with a binding, and takes it out of 1 binding.", "kind: \"Role\"", "Download kbg-sa-demo.excess.yaml"} {
+		if !strings.Contains(got.Plan, want) {
+			t.Errorf("plan dialog lacks %q:\n%s", want, got.Plan)
+		}
+	}
+	if !strings.Contains(got.Refused, "No plan. The audit log covers 3d, less than the 7d idle threshold.") || strings.Contains(got.Refused, "Download") {
+		t.Errorf("refusal dialog:\n%s", got.Refused)
 	}
 }
