@@ -116,6 +116,7 @@ func TestStageCounting(t *testing.T) {
 		{"panic after started is the same request", []*auditv1.Event{ev("3", auditv1.StageResponseStarted), ev("3", auditv1.StagePanic)}, []Outcome{Counted, Duplicate}},
 		{"panic alone counted", []*auditv1.Event{ev("4", auditv1.StagePanic)}, []Outcome{Counted}},
 		{"RequestReceived ignored", []*auditv1.Event{ev("5", auditv1.StageRequestReceived), ev("5", auditv1.StageResponseComplete)}, []Outcome{Ignored, Counted}},
+		{"ResponseStarted delivered twice", []*auditv1.Event{ev("11", auditv1.StageResponseStarted), ev("11", auditv1.StageResponseStarted)}, []Outcome{Counted, Duplicate}},
 		{"interleaved requests", []*auditv1.Event{
 			ev("6", auditv1.StageResponseStarted), ev("7", auditv1.StageResponseStarted),
 			ev("6", auditv1.StageResponseComplete), ev("7", auditv1.StageResponseComplete),
@@ -567,6 +568,21 @@ func TestKeyFieldsAreText(t *testing.T) {
 			"User:bob get /configmaps ns=app name=cm",
 			"User:alice impersonate /users ns= name=bob",
 			"User:alice impersonate authentication.k8s.io/userextras/scope%00 ns= name=v%00",
+		}},
+		"impersonated uid and group": {func(ev *auditv1.Event) { ev.ImpersonatedUser = impersonated("bob", "u\x00id", nil, "o\x00ps") }, []string{
+			"User:bob get /configmaps ns=app name=cm",
+			"User:alice impersonate /users ns= name=bob",
+			"User:alice impersonate /groups ns= name=o%00ps",
+			"User:alice impersonate authentication.k8s.io/uids ns= name=u%00id",
+		}},
+		"impersonation constraint": {func(ev *auditv1.Event) {
+			ev.ImpersonatedUser = impersonated("system:node:n1", "", nil)
+			ev.AuthenticationMetadata = &auditv1.AuthenticationMetadata{ImpersonationConstraint: "impersonate:arbitrary-node\x00"}
+		}, []string{
+			"User:system:node:n1 get /configmaps ns=app name=cm",
+			"User:alice impersonate /users ns= name=system:node:n1",
+			"User:alice impersonate:arbitrary-node%00 authentication.k8s.io/nodes ns= name=n1",
+			"User:alice impersonate-on:arbitrary-node%00:get /configmaps ns=app name=cm",
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {

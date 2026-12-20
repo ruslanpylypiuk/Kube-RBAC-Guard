@@ -43,6 +43,8 @@ func TestDecode(t *testing.T) {
 		{"cut inside user", cut(`"groups":["deploy`), Malformed, time.Time{}, 0, ""},
 		{"not JSON", "kube-apiserver: something else", Malformed, time.Time{}, 0, ""},
 		{"a cut-off line with a marker after the cut", cut(`"note":"BO`) + `...[TRUNCATED]`, Truncated, at, 201, "allow"},
+		{"a cut line without a stage counts as complete", strings.Replace(cut(`"note":"BO`), `"stage":"ResponseComplete",`, "", 1), Truncated, at, 201, "allow"},
+		{"a whole line with a field of the wrong type", strings.Replace(eksCreate, `"level":"RequestResponse"`, `"level":5`, 1), Malformed, time.Time{}, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ev, got := Decode([]byte(tc.line), at)
