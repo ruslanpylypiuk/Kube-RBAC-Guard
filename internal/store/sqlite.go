@@ -425,28 +425,54 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	return out
 }
 
-// joinGaps orders gaps by start and joins those of one kind (quiet or not),
-// class and message that overlap or touch. A gap with an unknown end is kept
-// as it is.
+// joinGaps returns one list for one set of gaps, in whatever order they come.
+// It drops a gap that is already there, joins gaps of one kind (quiet or
+// not), class and message whose start and end are known and that overlap or
+// touch, and orders the result by start, end, class, message and kind. A gap
+// with an unknown start or end is kept as it is.
 func joinGaps(gaps []rbac.Gap) []rbac.Gap {
 	if len(gaps) < 2 {
 		return gaps
 	}
+	// The order is total, so a stable sort is not needed for one result; it
+	// is used because it is faster on the nearly sorted list a window holds.
 	slices.SortStableFunc(gaps, func(a, b rbac.Gap) int {
-		return cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), compareBool(a.Quiet, b.Quiet), a.From.Compare(b.From))
+		if c := cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), compareBool(a.Quiet, b.Quiet)); c != 0 {
+			return c
+		}
+		return compareGaps(a, b)
 	})
-	out := gaps[:1]
-	for _, g := range gaps[1:] {
-		last := &out[len(out)-1]
-		if g.Class == last.Class && g.Msg == last.Msg && g.Quiet == last.Quiet && !last.From.IsZero() && !last.To.IsZero() && !g.From.IsZero() &&
-			!g.To.IsZero() && !g.From.After(last.To) {
-			last.To = latest(last.To, g.To)
+	gaps = slices.CompactFunc(gaps, func(a, b rbac.Gap) bool { return compareGaps(a, b) == 0 })
+	out := gaps[:0]
+	last := -1 // the last gap in out whose start and end are known
+	for _, g := range gaps {
+		if g.From.IsZero() || g.To.IsZero() {
+			out = append(out, g)
 			continue
 		}
+		if last >= 0 {
+			if l := &out[last]; g.Class == l.Class && g.Msg == l.Msg && g.Quiet == l.Quiet && !g.From.After(l.To) {
+				l.To = latest(l.To, g.To)
+				continue
+			}
+		}
 		out = append(out, g)
+		last = len(out) - 1
 	}
-	slices.SortStableFunc(out, func(a, b rbac.Gap) int { return a.From.Compare(b.From) })
+	slices.SortStableFunc(out, compareGaps)
 	return out
+}
+
+// compareGaps orders gaps by start, end, class, message and kind. It returns
+// at the first difference, since cmp.Or would compare every field.
+func compareGaps(a, b rbac.Gap) int {
+	if c := a.From.Compare(b.From); c != 0 {
+		return c
+	}
+	if c := a.To.Compare(b.To); c != 0 {
+		return c
+	}
+	return cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), compareBool(a.Quiet, b.Quiet))
 }
 
 func compareBool(a, b bool) int {
