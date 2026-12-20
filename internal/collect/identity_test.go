@@ -2,8 +2,11 @@ package collect
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,5 +81,29 @@ func TestCollectorStartListsRBACOnly(t *testing.T) {
 	}
 	if len(requests) != 4 {
 		t.Errorf("requests at start %v, want the 4 lists of RBAC", requests)
+	}
+}
+
+// A collector whose RBAC read fails keeps collecting, says why, and records
+// no object names, so the report reads resourceNames grants Unobservable.
+func TestCollectorWithoutRBACKeepsCollecting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	appendFile(t, path, stream(8))
+	st := openStore(t, dir)
+	src := &source.File{Path: path}
+	var logged []string
+	cfg := Config{Cluster: "kind", SourceID: src.ID(), FlushInterval: time.Hour, Identity: kube.Identity,
+		Logf:     func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+		Snapshot: func(context.Context) (rbac.Snapshot, error) { return rbac.Snapshot{}, errors.New("forbidden") }}
+	if err := New(cfg, st).Run(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	_, w := result(t, st)
+	if w.EventsSeen == 0 || len(w.NamedResources) != 0 || w.ClusterUID != "" {
+		t.Errorf("window %+v, want events, no names and no identity", w)
+	}
+	if !slices.Contains(logged, "RBAC snapshot unavailable, object names are recorded only for known patterns: forbidden") {
+		t.Errorf("logged %q", logged)
 	}
 }
