@@ -24,7 +24,7 @@ func BenchmarkFlush(b *testing.B) {
 			Count: 1, FirstSeen: t0, LastSeen: t0, Groups: []string{"system:serviceaccounts", "system:authenticated"}}
 	}
 	window := func(at time.Time) rbac.Window {
-		return rbac.Window{Cluster: "kind", Start: at, End: at, EventsSeen: 1, EventsCounted: 1, Sources: []string{"file:/a"}}
+		return rbac.Window{Cluster: "kind", ClusterUID: "uid-a", Start: at, End: at, EventsSeen: 1, EventsCounted: 1, Sources: []string{"file:/a"}}
 	}
 	for _, n := range []int{400, 5000} {
 		b.Run(fmt.Sprintf("keys=%d", n), func(b *testing.B) {
