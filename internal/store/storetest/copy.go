@@ -82,7 +82,7 @@ func putExceptions(t *testing.T, target string, es ...rbac.Exception) {
 }
 
 // CopyKeepsEverything fills a database with two clusters from random
-// flushes, cursor moves and exceptions, copies one cluster to another
+// flushes, 2,500 more rows, cursor moves and exceptions, copies one cluster to another
 // database, and reads back the same usage, window, cursors and exceptions
 // from both, in the same order. The other cluster stays behind.
 func CopyKeepsEverything(t *testing.T, from, to NewDB) {
@@ -103,6 +103,15 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 			es = append(es, randomException(rng, pick, cluster, fmt.Sprintf("%s-%d", cluster, i)))
 		}
 	}
+	// More rows than one statement of an import writes.
+	many := make([]rbac.Usage, 2500)
+	for i := range many {
+		many[i] = usage("get", 1, t0)
+		many[i].Cluster, many[i].Resource = "prod", fmt.Sprintf("r%04d", i)
+	}
+	if err := s.Flush(ctx, many, rbac.Window{Cluster: "prod", ClusterUID: "uid-0", EventsSeen: 2500}, rbac.Cursor{Source: "webhook"}); err != nil {
+		t.Fatal(err)
+	}
 	cursors, err := s.Cursors(ctx, "prod")
 	if err != nil || len(cursors) < 2 {
 		t.Fatalf("cursors %+v, %v; want two at least", cursors, err)
@@ -116,7 +125,7 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 		t.Fatal(err)
 	}
 	want, got := stateOfCluster(t, src, "prod"), stateOfCluster(t, dst, "prod")
-	if len(want.Usage) < 50 || len(want.Cursors) < 2 || len(want.Exceptions) == 0 || want.Window.ClusterUID == "" {
+	if len(want.Usage) < 2550 || len(want.Cursors) < 2 || len(want.Exceptions) == 0 || want.Window.ClusterUID == "" {
 		t.Fatalf("too little to copy: %d rows, %d cursors, %d exceptions, identity %q",
 			len(want.Usage), len(want.Cursors), len(want.Exceptions), want.Window.ClusterUID)
 	}

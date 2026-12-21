@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
@@ -121,6 +122,11 @@ func ImportCluster(ctx context.Context, target string, x Export, opts ...Option)
 	return importCluster(ctx, s.db, s, s.path, x)
 }
 
+// importChunk is the most usage rows one statement writes. Postgres takes
+// each statement's rows as arrays, and 20,000 rows in one statement raised
+// the copy's peak memory from about 70 MiB to 115.
+const importChunk = 1000
+
 // importCluster locks the cluster as a flush does, refuses a cluster the
 // database holds, and writes the rows. name is the database, for messages.
 func importCluster(ctx context.Context, db *sql.DB, st importStatements, name string, x Export) (err error) {
@@ -153,8 +159,10 @@ func importCluster(ctx context.Context, db *sql.DB, st importStatements, name st
 			return fmt.Errorf("usage for cluster %q imported with the window of %q", u.Cluster, cluster)
 		}
 	}
-	if err := st.writeUsage(ctx, tx, x.Usage); err != nil {
-		return err
+	for chunk := range slices.Chunk(x.Usage, importChunk) {
+		if err := st.writeUsage(ctx, tx, chunk); err != nil {
+			return err
+		}
 	}
 	if err := st.writeWindow(ctx, tx, x.Window); err != nil {
 		return err
