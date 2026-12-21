@@ -150,7 +150,7 @@ func writeOutput(path string, stdout io.Writer, write func(io.Writer) error) err
 
 // otherClusters names the clusters the database has events for, when the
 // one asked for is not among them.
-func otherClusters(ctx context.Context, st *store.SQLite, cluster string) string {
+func otherClusters(ctx context.Context, st store.Reader, cluster string) string {
 	all, err := st.Clusters(ctx)
 	if err != nil || len(all) == 0 || slices.Contains(all, cluster) {
 		return ""

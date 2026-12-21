@@ -77,7 +77,7 @@ func hasLabel(m *dto.Metric, name, value string) bool {
 	return false
 }
 
-func openStore(t *testing.T) *store.SQLite {
+func openStore(t *testing.T) store.Writer {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "kbg.db"))
 	if err != nil {
@@ -130,7 +130,7 @@ func TestFileRunMetricsEqualWindow(t *testing.T) {
 	if err := c.Run(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
-	_, w, err := st.Usage(context.Background(), "kind")
+	w, err := st.Window(context.Background(), "kind")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestWebhookRunMetricsEqualWindow(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	_, win, err := st.Usage(context.Background(), "kind")
+	win, err := st.Window(context.Background(), "kind")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestModeMetricsAppearOnceMeasured(t *testing.T) {
 	}
 }
 
-type brokenStore struct{ *store.SQLite }
+type brokenStore struct{ store.Writer }
 
 func (brokenStore) Flush(context.Context, []rbac.Usage, rbac.Window, rbac.Cursor) error {
 	return errors.New("disk full")

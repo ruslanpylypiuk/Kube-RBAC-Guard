@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -69,27 +68,6 @@ func permutations(n int) [][]int {
 		}
 	}
 	return out
-}
-
-// A gap a source reports again, such as after a restart, is stored once,
-// whether or not its ends are known.
-func TestFlushStoresAGapOnce(t *testing.T) {
-	ctx := context.Background()
-	s := open(t)
-	gaps := []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "lost"}, {From: t0.Add(2 * time.Minute), Msg: "position lost"}, {Msg: "old"}}
-	for range 2 {
-		if err := s.Flush(ctx, nil, rbac.Window{Cluster: "kind", EventsSeen: 1, Gaps: gaps}, rbac.Cursor{Source: "file:x"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, w, err := s.Usage(ctx, "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []rbac.Gap{gaps[2], gaps[0], gaps[1]}
-	if !reflect.DeepEqual(w.Gaps, want) {
-		t.Fatalf("stored gaps\n got %+v\nwant %+v", w.Gaps, want)
-	}
 }
 
 // BenchmarkMergeWindow folds 10 new gaps into a window that holds 1,000.

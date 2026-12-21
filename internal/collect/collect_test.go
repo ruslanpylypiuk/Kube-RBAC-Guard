@@ -73,25 +73,38 @@ func appendFile(t *testing.T, path string, lines []string) {
 	}
 }
 
-func openStore(t *testing.T, dir string) *store.SQLite {
+// dbStore is the collector's handle on a new database, with the path to read
+// it back from.
+type dbStore struct {
+	store.Writer
+	path string
+}
+
+func openStore(t *testing.T, dir string) *dbStore {
 	t.Helper()
-	s, err := store.Open(filepath.Join(dir, "kbg.db"))
+	path := filepath.Join(dir, "kbg.db")
+	s, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	return s
+	return &dbStore{Writer: s, path: path}
 }
 
-func collect(t *testing.T, st Store, src Source, id string) error {
+func collect(t *testing.T, st store.Writer, src Source, id string) error {
 	t.Helper()
 	c := New(Config{Cluster: "kind", SourceID: id, FlushInterval: time.Hour}, st)
 	return c.Run(context.Background(), src)
 }
 
-func result(t *testing.T, st *store.SQLite) ([]rbac.Usage, rbac.Window) {
+func result(t *testing.T, st *dbStore) ([]rbac.Usage, rbac.Window) {
 	t.Helper()
-	us, w, err := st.Usage(context.Background(), "kind")
+	r, err := store.OpenReadOnly(st.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	us, w, err := r.Usage(context.Background(), "kind")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +174,7 @@ func TestRotationCountsEqualUninterruptedRun(t *testing.T) {
 var errCrash = errors.New("crash")
 
 type crashingStore struct {
-	*store.SQLite
+	*dbStore
 	crashed bool
 }
 
@@ -169,7 +182,7 @@ func (s *crashingStore) Flush(ctx context.Context, d []rbac.Usage, w rbac.Window
 	if s.crashed {
 		return errCrash
 	}
-	return s.SQLite.Flush(ctx, d, w, c)
+	return s.dbStore.Flush(ctx, d, w, c)
 }
 
 // crashingSource checkpoints after `flushAt` events and dies after `dieAt`,
@@ -209,7 +222,7 @@ func TestCrashLosesOnlyTheUnflushedBatch(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "audit.log")
 		appendFile(t, path, lines)
-		st := &crashingStore{SQLite: openStore(t, dir)}
+		st := &crashingStore{dbStore: openStore(t, dir)}
 		file := &source.File{Path: path}
 		c := New(Config{Cluster: "kind", SourceID: file.ID(), FlushInterval: time.Hour}, st)
 		crash := &crashingSource{inner: file, collector: c, store: st, flushAt: flushAt, dieAt: flushAt + 2}
@@ -220,7 +233,7 @@ func TestCrashLosesOnlyTheUnflushedBatch(t *testing.T) {
 		if err := collect(t, st, file, file.ID()); err != nil {
 			t.Fatal(err)
 		}
-		gotU, gotW := result(t, st.SQLite)
+		gotU, gotW := result(t, st.dbStore)
 		compare(t, gotU, gotW, wantU, wantW)
 		if t.Failed() {
 			t.Fatalf("flush at event %d", flushAt)
@@ -301,19 +314,19 @@ func TestUsageKeepsTheGroupsOfEveryRequest(t *testing.T) {
 }
 
 type slowStore struct {
-	*store.SQLite
+	*dbStore
 	entered, release chan struct{}
 }
 
 func (s *slowStore) Flush(ctx context.Context, d []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
 	close(s.entered)
 	<-s.release
-	return s.SQLite.Flush(ctx, d, w, c)
+	return s.dbStore.Flush(ctx, d, w, c)
 }
 
 // Liveness reads Err, so it must answer while a slow flush holds the lock.
 func TestErrDoesNotWaitForAFlush(t *testing.T) {
-	st := &slowStore{SQLite: openStore(t, t.TempDir()), entered: make(chan struct{}), release: make(chan struct{})}
+	st := &slowStore{dbStore: openStore(t, t.TempDir()), entered: make(chan struct{}), release: make(chan struct{})}
 	c := New(Config{Cluster: "kind", SourceID: "webhook", FlushInterval: time.Hour}, st)
 	c.normalizer = audit.NewNormalizer("kind", nil, nil, 0)
 	c.usage = map[rbac.AccessKey]*rbac.Usage{}
@@ -361,7 +374,7 @@ func (errBusy) Temporary() bool { return true }
 
 // busyStore refuses its next busy flushes as locked.
 type busyStore struct {
-	*store.SQLite
+	*dbStore
 	busy, calls int
 }
 
@@ -371,7 +384,7 @@ func (s *busyStore) Flush(ctx context.Context, d []rbac.Usage, w rbac.Window, c 
 		s.busy--
 		return errBusy{}
 	}
-	return s.SQLite.Flush(ctx, d, w, c)
+	return s.dbStore.Flush(ctx, d, w, c)
 }
 
 // A database another writer keeps locked for a while is retried: the counts
@@ -382,12 +395,12 @@ func TestBusyStoreIsRetried(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.log")
 	appendFile(t, path, lines)
-	st := &busyStore{SQLite: openStore(t, dir), busy: 2}
+	st := &busyStore{dbStore: openStore(t, dir), busy: 2}
 	file := &source.File{Path: path}
 	if err := collect(t, st, file, file.ID()); err != nil {
 		t.Fatalf("run with a store busy for two flushes: %v", err)
 	}
-	gotU, gotW := result(t, st.SQLite)
+	gotU, gotW := result(t, st.dbStore)
 	compare(t, gotU, gotW, wantU, wantW)
 }
 
@@ -397,7 +410,7 @@ func TestStoreBusyTooLongStops(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.log")
 	appendFile(t, path, stream(4))
-	st := &busyStore{SQLite: openStore(t, dir), busy: 1000}
+	st := &busyStore{dbStore: openStore(t, dir), busy: 1000}
 	file := &source.File{Path: path}
 	c := New(Config{Cluster: "kind", SourceID: file.ID(), FlushInterval: time.Hour}, st)
 	if err := c.Run(context.Background(), file); !errors.As(err, new(errBusy)) {

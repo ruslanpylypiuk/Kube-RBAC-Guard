@@ -1,16 +1,12 @@
-// Package store persists usage, the observation window and source cursors.
-// The schema uses only types and statements that port directly to Postgres.
 package store
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -23,6 +19,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
+// schema uses only types and statements that port directly to Postgres.
 const schema = `
 CREATE TABLE IF NOT EXISTS usage (
 	cluster           TEXT   NOT NULL,
@@ -96,7 +93,9 @@ CREATE TABLE IF NOT EXISTS exceptions (
 // busyTimeout is how long a write waits for another connection's write lock.
 var busyTimeout = 10 * time.Second
 
-type SQLite struct {
+// sqliteStore is a database file. One type serves the three handles, each
+// opened with a connection that allows what its handle does.
+type sqliteStore struct {
 	db *sql.DB
 	// path is the database as Open was given it, for messages.
 	path string
@@ -105,13 +104,13 @@ type SQLite struct {
 	missing map[string]string
 }
 
-// Open opens the database for writing, creating the file, its schema and any
-// missing columns. A new file gets mode 0660, and SQLite gives the -wal and
-// -shm files the database's mode, so a reader running as another member of
-// the file's group can take its read locks in -shm. An existing database and
-// its -wal and -shm are made group-writable too, so a database written by an
-// earlier version becomes readable without a manual chmod.
-func Open(path string) (*SQLite, error) {
+// openSQLite opens the database for writing, creating the file, its schema
+// and any missing columns. A new file gets mode 0660, and SQLite gives the
+// -wal and -shm files the database's mode, so a reader running as another
+// member of the file's group can take its read locks in -shm. An existing
+// database and its -wal and -shm are made group-writable too, so a database
+// written by an earlier version becomes readable without a manual chmod.
+func openSQLite(path string) (*sqliteStore, error) {
 	if err := create(path); err != nil {
 		return nil, err
 	}
@@ -129,7 +128,7 @@ func Open(path string) (*SQLite, error) {
 	for {
 		err = createSchema(db)
 		if err == nil {
-			return &SQLite{db: db, path: path}, nil
+			return &sqliteStore{db: db, path: path}, nil
 		}
 		if !busy(err) || time.Now().After(deadline) {
 			db.Close()
@@ -168,11 +167,9 @@ func create(path string) error {
 	return f.Chmod(0o660)
 }
 
-// OpenReadOnly opens an existing database for reading only. It never creates
-// the file, its schema or columns, and the connection refuses every write.
-// A missing file is an error wrapping fs.ErrNotExist. A database an older
-// collector wrote is read as it is, columns added since at their defaults.
-func OpenReadOnly(path string) (*SQLite, error) {
+// openSQLiteReadOnly opens an existing database with a connection that
+// refuses every write.
+func openSQLiteReadOnly(path string) (*sqliteStore, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
@@ -198,7 +195,7 @@ func OpenReadOnly(path string) (*SQLite, error) {
 			missing[col.table+"."+col.name] = col.zero
 		}
 	}
-	return &SQLite{db: db, missing: missing}, nil
+	return &sqliteStore{db: db, path: path, missing: missing}, nil
 }
 
 // uri escapes path, so a name holding #, ? or % opens that file.
@@ -244,7 +241,7 @@ func migrate(db *sql.DB) error {
 
 // columns lists names for a SELECT from table, each column this database
 // lacks replaced by its default.
-func (s *SQLite) columns(table string, names ...string) string {
+func (s *sqliteStore) columns(table string, names ...string) string {
 	out := slices.Clone(names)
 	for i, n := range out {
 		if zero, ok := s.missing[table+"."+n]; ok {
@@ -260,7 +257,7 @@ func hasColumn(db *sql.DB, table, column string) (bool, error) {
 	return n > 0, err
 }
 
-func (s *SQLite) Close() error { return s.db.Close() }
+func (s *sqliteStore) Close() error { return s.db.Close() }
 
 const usageKeyWhere = `cluster = ? AND subject_kind = ? AND subject_namespace = ? AND subject_name = ? AND verb = ? AND api_group = ?
 	AND resource = ? AND subresource = ? AND namespace = ? AND name = ? AND non_resource_url = ?`
@@ -270,14 +267,11 @@ func keyArgs(k rbac.AccessKey) []any {
 		k.Resource, k.Subresource, k.Namespace, k.Name, k.NonResourceURL}
 }
 
-// Flush adds deltas to the stored counts, merges the window delta and saves
-// the cursor, all in one transaction. w carries counters since the last flush.
-// A flush that found the database locked by another connection for longer
-// than busyTimeout fails with an error whose Temporary method reports true.
-// The first flush that carries a cluster identity claims the window; a flush
-// with another identity fails for good and writes nothing.
-func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
-	err := s.flush(ctx, deltas, w, c)
+// Flush runs the shared flush. One that found the database locked by another
+// connection for longer than busyTimeout fails with an error whose Temporary
+// method reports true.
+func (s *sqliteStore) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
+	err := flush(ctx, s.db, s, s.path, deltas, w, c)
 	if busy(err) {
 		return busyError{err}
 	}
@@ -289,57 +283,43 @@ type busyError struct{ error }
 func (e busyError) Unwrap() error { return e.error }
 func (busyError) Temporary() bool { return true }
 
-func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		}
-	}()
+// lockWindow reads the cluster's window. The transaction is immediate, so it
+// holds the database's write lock already.
+func (s *sqliteStore) lockWindow(ctx context.Context, tx *sql.Tx, cluster string) (rbac.Window, bool, error) {
+	return s.readWindow(ctx, tx, cluster)
+}
 
-	// The transaction holds the write lock, so no other flush claims the
-	// window between this read and the write below.
-	stored, found, err := s.readWindow(ctx, tx, w.Cluster)
-	if err != nil {
-		return err
-	}
-	if w.ClusterUID != "" && stored.ClusterUID != "" && w.ClusterUID != stored.ClusterUID {
-		return fmt.Errorf("cluster %q in %s belongs to another cluster (UID %s); this one is %s: pass --cluster a name of its own",
-			w.Cluster, s.path, stored.ClusterUID, w.ClusterUID)
-	}
-
-	for _, d := range deltas {
-		if d.Cluster != w.Cluster {
-			return fmt.Errorf("usage for cluster %q flushed with window for %q", d.Cluster, w.Cluster)
-		}
-		merged := d
-		var count, first, last int64
+func (s *sqliteStore) readUsage(ctx context.Context, tx *sql.Tx, keys []rbac.AccessKey) (map[rbac.AccessKey]rbac.Usage, error) {
+	out := map[rbac.AccessKey]rbac.Usage{}
+	for _, k := range keys {
+		u := rbac.Usage{AccessKey: k}
+		var first, last int64
 		var groups, common string
-		row := tx.QueryRowContext(ctx, `SELECT count, first_seen, last_seen, groups, common_groups FROM usage WHERE `+usageKeyWhere, keyArgs(d.AccessKey)...)
-		switch err := row.Scan(&count, &first, &last, &groups, &common); {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return err
-		default:
-			var old, oldCommon []string
-			if err := json.Unmarshal([]byte(groups), &old); err != nil {
-				return err
-			}
-			if err := json.Unmarshal([]byte(common), &oldCommon); err != nil {
-				return err
-			}
-			merged.Count += count
-			merged.FirstSeen = earliest(merged.FirstSeen, fromNanos(first))
-			merged.LastSeen = latest(merged.LastSeen, fromNanos(last))
-			merged.Groups = union(old, merged.Groups)
-			merged.CommonGroups = slices.DeleteFunc(slices.Clone(merged.CommonGroups), func(g string) bool { return !slices.Contains(oldCommon, g) })
+		err := tx.QueryRowContext(ctx, `SELECT count, first_seen, last_seen, groups, common_groups FROM usage WHERE `+usageKeyWhere, keyArgs(k)...).
+			Scan(&u.Count, &first, &last, &groups, &common)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
 		}
-		gj, _ := json.Marshal(nonNil(merged.Groups))
-		cj, _ := json.Marshal(nonNil(merged.CommonGroups))
-		args := append(keyArgs(d.AccessKey), merged.Count, toNanos(merged.FirstSeen), toNanos(merged.LastSeen), string(gj), string(cj))
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(groups), &u.Groups); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(common), &u.CommonGroups); err != nil {
+			return nil, err
+		}
+		u.FirstSeen, u.LastSeen = fromNanos(first), fromNanos(last)
+		out[k] = u
+	}
+	return out, nil
+}
+
+func (s *sqliteStore) writeUsage(ctx context.Context, tx *sql.Tx, rows []rbac.Usage) error {
+	for _, u := range rows {
+		gj, _ := json.Marshal(nonNil(u.Groups))
+		cj, _ := json.Marshal(nonNil(u.CommonGroups))
+		args := append(keyArgs(u.AccessKey), u.Count, toNanos(u.FirstSeen), toNanos(u.LastSeen), string(gj), string(cj))
 		if _, err := tx.ExecContext(ctx, `INSERT INTO usage (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,
 			resource, subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups, common_groups)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -350,16 +330,15 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 			return err
 		}
 	}
+	return nil
+}
 
-	merged := w
-	if found {
-		merged = MergeWindow(stored, w)
-	}
-	sources, _ := json.Marshal(nonNil(merged.Sources))
-	named, _ := json.Marshal(nonNilNamed(merged.NamedResources))
-	gaps, _ := json.Marshal(nonNilGaps(merged.Gaps))
-	seen, _ := json.Marshal(nonNilSeen(merged.Seen))
-	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
+func (s *sqliteStore) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window) error {
+	sources, _ := json.Marshal(nonNil(w.Sources))
+	named, _ := json.Marshal(nonNilNamed(w.NamedResources))
+	gaps, _ := json.Marshal(nonNilGaps(w.Gaps))
+	seen, _ := json.Marshal(nonNilSeen(w.Seen))
+	_, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
 		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated, cluster_uid)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -372,140 +351,27 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		events_duplicate = excluded.events_duplicate, events_received = excluded.events_received,
 		events_undecided = excluded.events_undecided, events_unauthenticated = excluded.events_unauthenticated,
 		cluster_uid = excluded.cluster_uid`,
-		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
-		merged.EventsMalformed, string(sources), string(named), string(gaps),
-		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected, merged.WebhookBatches.Throttled,
-		merged.EventsTruncated, string(seen), toNanos(merged.Settled), merged.EventsDuplicate, merged.EventsReceived,
-		merged.EventsUndecided, merged.EventsUnauthenticated, merged.ClusterUID); err != nil {
-		return err
-	}
+		w.Cluster, toNanos(w.Start), toNanos(w.End), w.EventsSeen, w.EventsCounted, w.EventsDenied,
+		w.EventsMalformed, string(sources), string(named), string(gaps),
+		w.WebhookBatches.Received, w.WebhookBatches.Rejected, w.WebhookBatches.Throttled,
+		w.EventsTruncated, string(seen), toNanos(w.Settled), w.EventsDuplicate, w.EventsReceived,
+		w.EventsUndecided, w.EventsUnauthenticated, w.ClusterUID)
+	return err
+}
 
+func (s *sqliteStore) writeCursor(ctx context.Context, tx *sql.Tx, cluster string, c rbac.Cursor) error {
 	pending, _ := json.Marshal(nonNil(c.Pending))
-	if _, err := tx.ExecContext(ctx, `INSERT INTO cursors (cluster, source, position, pending) VALUES (?, ?, ?, ?)
+	_, err := tx.ExecContext(ctx, `INSERT INTO cursors (cluster, source, position, pending) VALUES (?, ?, ?, ?)
 		ON CONFLICT (cluster, source) DO UPDATE SET position = excluded.position, pending = excluded.pending`,
-		w.Cluster, c.Source, c.Position, string(pending)); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// MergeWindow folds a flushed window delta into the stored window. Object-name
-// patterns follow the newest flush, each keeping the later of its two start
-// times, so a pattern the collector stopped recording is never reported as
-// recorded for the whole window. Gaps of one kind, class and message that
-// touch are joined, so a source may report a long silence piece by piece, or
-// report the same piece again after a restart. A window that has no cluster
-// identity takes the delta's; Flush has refused a delta with another one.
-func MergeWindow(stored, delta rbac.Window) rbac.Window {
-	out := stored
-	out.ClusterUID = cmp.Or(stored.ClusterUID, delta.ClusterUID)
-	out.Start = earliest(stored.Start, delta.Start)
-	out.End = latest(stored.End, delta.End)
-	out.EventsSeen += delta.EventsSeen
-	out.EventsCounted += delta.EventsCounted
-	out.EventsDenied += delta.EventsDenied
-	out.EventsMalformed += delta.EventsMalformed
-	out.EventsDuplicate += delta.EventsDuplicate
-	out.EventsReceived += delta.EventsReceived
-	out.EventsUndecided += delta.EventsUndecided
-	out.EventsUnauthenticated += delta.EventsUnauthenticated
-	out.WebhookBatches.Received += delta.WebhookBatches.Received
-	out.WebhookBatches.Rejected += delta.WebhookBatches.Rejected
-	out.WebhookBatches.Throttled += delta.WebhookBatches.Throttled
-	out.EventsTruncated += delta.EventsTruncated
-	out.Settled = latest(stored.Settled, delta.Settled)
-	out.Sources = union(stored.Sources, delta.Sources)
-	out.Gaps = joinGaps(append(slices.Clone(stored.Gaps), delta.Gaps...))
-	out.Seen = maps.Clone(stored.Seen)
-	for class, s := range delta.Seen {
-		if old, ok := out.Seen[class]; ok {
-			s = rbac.Span{First: earliest(old.First, s.First), Last: latest(old.Last, s.Last)}
-		}
-		if out.Seen == nil {
-			out.Seen = map[string]rbac.Span{}
-		}
-		out.Seen[class] = s
-	}
-
-	since := map[[2]string]time.Time{}
-	for _, n := range stored.NamedResources {
-		since[[2]string{n.APIGroup, n.Resource}] = n.Since
-	}
-	out.NamedResources = nil
-	for _, n := range delta.NamedResources {
-		if old, ok := since[[2]string{n.APIGroup, n.Resource}]; ok && old.After(n.Since) {
-			n.Since = old
-		}
-		out.NamedResources = append(out.NamedResources, n)
-	}
-	return out
-}
-
-// joinGaps returns one list for one set of gaps, in whatever order they come.
-// It drops a gap that is already there, joins gaps of one kind (quiet or
-// not), class and message whose start and end are known and that overlap or
-// touch, and orders the result by start, end, class, message and kind. A gap
-// with an unknown start or end is kept as it is.
-func joinGaps(gaps []rbac.Gap) []rbac.Gap {
-	if len(gaps) < 2 {
-		return gaps
-	}
-	// The order is total, so a stable sort is not needed for one result; it
-	// is used because it is faster on the nearly sorted list a window holds.
-	slices.SortStableFunc(gaps, func(a, b rbac.Gap) int {
-		if c := cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), compareBool(a.Quiet, b.Quiet)); c != 0 {
-			return c
-		}
-		return compareGaps(a, b)
-	})
-	gaps = slices.CompactFunc(gaps, func(a, b rbac.Gap) bool { return compareGaps(a, b) == 0 })
-	out := gaps[:0]
-	last := -1 // the last gap in out whose start and end are known
-	for _, g := range gaps {
-		if g.From.IsZero() || g.To.IsZero() {
-			out = append(out, g)
-			continue
-		}
-		if last >= 0 {
-			if l := &out[last]; g.Class == l.Class && g.Msg == l.Msg && g.Quiet == l.Quiet && !g.From.After(l.To) {
-				l.To = latest(l.To, g.To)
-				continue
-			}
-		}
-		out = append(out, g)
-		last = len(out) - 1
-	}
-	slices.SortStableFunc(out, compareGaps)
-	return out
-}
-
-// compareGaps orders gaps by start, end, class, message and kind. It returns
-// at the first difference, since cmp.Or would compare every field.
-func compareGaps(a, b rbac.Gap) int {
-	if c := a.From.Compare(b.From); c != 0 {
-		return c
-	}
-	if c := a.To.Compare(b.To); c != 0 {
-		return c
-	}
-	return cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Msg, b.Msg), compareBool(a.Quiet, b.Quiet))
-}
-
-func compareBool(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case a:
-		return 1
-	}
-	return -1
+		cluster, c.Source, c.Position, string(pending))
+	return err
 }
 
 type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
+func (s *sqliteStore) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
 	w := rbac.Window{Cluster: cluster}
 	var start, end, settled int64
 	var sources, named, gaps, seen string
@@ -521,7 +387,7 @@ func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rba
 		return w, false, nil
 	}
 	if err != nil {
-		return w, false, err
+		return w, false, noSchema(err)
 	}
 	w.Start, w.End, w.Settled = fromNanos(start), fromNanos(end), fromNanos(settled)
 	for _, f := range []struct {
@@ -547,7 +413,7 @@ func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rba
 	return w, true, nil
 }
 
-func (s *SQLite) Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error) {
+func (s *sqliteStore) Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error) {
 	c := rbac.Cursor{Source: source}
 	var pending string
 	err := s.db.QueryRowContext(ctx, `SELECT position, pending FROM cursors WHERE cluster = ? AND source = ?`, cluster, source).
@@ -572,8 +438,7 @@ func decodePending(c *rbac.Cursor, pending string) error {
 	return nil
 }
 
-// Cursors returns every cursor saved for the cluster, ordered by source.
-func (s *SQLite) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
+func (s *sqliteStore) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = ? ORDER BY source`, cluster)
 	if err != nil {
 		return nil, err
@@ -594,9 +459,7 @@ func (s *SQLite) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, er
 	return out, rows.Err()
 }
 
-// MoveCursor saves the cursor of source from as that of source to, which
-// loses any cursor it had, and removes it from from, in one transaction.
-func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
+func (s *sqliteStore) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -623,9 +486,13 @@ func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err 
 	return tx.Commit()
 }
 
-// Usage returns every stored usage row of the cluster, ordered by key, and its
-// window, read in one transaction so they never come from different flushes.
-func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error) {
+func (s *sqliteStore) Window(ctx context.Context, cluster string) (rbac.Window, error) {
+	w, _, err := s.readWindow(ctx, s.db, cluster)
+	return w, err
+}
+
+// Usage reads the window and the rows in one transaction.
+func (s *sqliteStore) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, rbac.Window{Cluster: cluster}, err
@@ -684,30 +551,6 @@ func fromNanos(n int64) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(0, n).UTC()
-}
-
-func earliest(a, b time.Time) time.Time {
-	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
-		return b
-	}
-	return a
-}
-
-func latest(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
-}
-
-func union(a, b []string) []string {
-	out := append(slices.Clone(a), b...)
-	slices.Sort(out)
-	out = slices.Compact(out)
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func nonNil(s []string) []string {

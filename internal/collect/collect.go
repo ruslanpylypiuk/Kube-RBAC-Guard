@@ -1,5 +1,5 @@
 // Package collect runs a Source through the normalizer, aggregates accesses
-// in memory by AccessKey and periodically flushes them to a Store together
+// in memory by AccessKey and periodically flushes them to the store together
 // with the source cursor, in one transaction.
 package collect
 
@@ -18,6 +18,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 type Source interface {
@@ -31,17 +32,6 @@ type Adopter interface {
 	// Adopt picks the cursor to resume from among those saved for the
 	// cluster under other source IDs; false starts without one.
 	Adopt(others []rbac.Cursor) (rbac.Cursor, bool)
-}
-
-type Store interface {
-	// Flush commits in one transaction. An error whose Temporary method
-	// reports true, such as the database locked by another writer, is retried.
-	Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error
-	Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error)
-	Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error)
-	// MoveCursor saves the cursor of source from as that of source to.
-	MoveCursor(ctx context.Context, cluster, from, to string) error
-	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
 }
 
 // Observer is told what the collector does, for metrics. It is called with
@@ -95,7 +85,7 @@ const maxBusyFlushes = 3
 
 type Collector struct {
 	cfg   Config
-	store Store
+	store store.Writer
 
 	mu         sync.Mutex
 	normalizer *audit.Normalizer
@@ -116,7 +106,7 @@ type Collector struct {
 	stop   context.CancelFunc
 }
 
-func New(cfg Config, store Store) *Collector {
+func New(cfg Config, st store.Writer) *Collector {
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = 10 * time.Second
 	}
@@ -129,7 +119,7 @@ func New(cfg Config, store Store) *Collector {
 	if cfg.Observer == nil {
 		cfg.Observer = nopObserver{}
 	}
-	return &Collector{cfg: cfg, store: store, clusterUID: cfg.ClusterUID}
+	return &Collector{cfg: cfg, store: st, clusterUID: cfg.ClusterUID}
 }
 
 // RecordGap notes a stretch of the log the source could not read. A source
@@ -201,7 +191,7 @@ func (c *Collector) Err() error {
 // failed flush stops the run: the source rereads from the saved cursor, or
 // the sender retries every delivery that was not acknowledged.
 func (c *Collector) Run(ctx context.Context, src Source) error {
-	_, stored, err := c.store.Usage(ctx, c.cfg.Cluster)
+	stored, err := c.store.Window(ctx, c.cfg.Cluster)
 	if err != nil {
 		return fmt.Errorf("read stored window: %w", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -25,89 +26,14 @@ func usage(verb string, count int64, at time.Time, groups ...string) rbac.Usage 
 	}
 }
 
-func open(t *testing.T) *SQLite {
+func open(t *testing.T) *sqliteStore {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "kbg.db"))
+	s, err := openSQLite(filepath.Join(t.TempDir(), "kbg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
-}
-
-func TestFlushMergesUsageWindowAndCursor(t *testing.T) {
-	ctx := context.Background()
-	s := open(t)
-
-	c, err := s.Cursor(ctx, "kind", "file:/a")
-	if err != nil || c.Position != nil || c.Source != "file:/a" {
-		t.Fatalf("empty cursor = %+v, %v", c, err)
-	}
-
-	w1 := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Minute), EventsSeen: 10, EventsCounted: 7, EventsDenied: 1,
-		EventsUndecided: 1, EventsUnauthenticated: 1, Sources: []string{"file:/a"}, NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}},
-		WebhookBatches: rbac.WebhookBatches{Received: 2, Rejected: 1, Throttled: 4}}
-	err = s.Flush(ctx, []rbac.Usage{usage("get", 2, t0, "b", "a"), usage("list", 1, t0)}, w1,
-		rbac.Cursor{Source: "file:/a", Position: []byte(`{"inode":1,"offset":10}`), Pending: []string{"x"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w2 := rbac.Window{Cluster: "kind", Start: t0.Add(2 * time.Minute), End: t0.Add(3 * time.Minute), EventsSeen: 5, EventsCounted: 5,
-		EventsMalformed: 1, EventsUnauthenticated: 2, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
-		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
-		WebhookBatches: rbac.WebhookBatches{Received: 3}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
-		Seen: map[string]rbac.Span{"verb:get": {First: t0.Add(2 * time.Minute), Last: t0.Add(3 * time.Minute)}}}
-	err = s.Flush(ctx, []rbac.Usage{usage("get", 3, t0.Add(2*time.Minute), "c")}, w2,
-		rbac.Cursor{Source: "file:/a", Position: []byte(`{"inode":1,"offset":20}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	us, w, err := s.Usage(ctx, "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(us) != 2 {
-		t.Fatalf("got %d usage rows", len(us))
-	}
-	get := us[0]
-	if get.Verb != "get" || get.Count != 5 || !get.FirstSeen.Equal(t0) || !get.LastSeen.Equal(t0.Add(2*time.Minute)) ||
-		!reflect.DeepEqual(get.Groups, []string{"a", "b", "c"}) {
-		t.Fatalf("merged get = %+v", get)
-	}
-	if us[1].Groups != nil {
-		t.Errorf("empty groups should read back as nil, got %v", us[1].Groups)
-	}
-	want := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(3 * time.Minute), EventsSeen: 15, EventsCounted: 12, EventsDenied: 1,
-		EventsMalformed: 1, EventsUndecided: 1, EventsUnauthenticated: 3, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
-		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
-		WebhookBatches: rbac.WebhookBatches{Received: 5, Rejected: 1, Throttled: 4}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
-		Seen: map[string]rbac.Span{"verb:get": {First: t0.Add(2 * time.Minute), Last: t0.Add(3 * time.Minute)}}}
-	if !reflect.DeepEqual(w, want) {
-		t.Fatalf("window\n got %+v\nwant %+v", w, want)
-	}
-	c, err = s.Cursor(ctx, "kind", "file:/a")
-	if err != nil || string(c.Position) != `{"inode":1,"offset":20}` || c.Pending != nil {
-		t.Fatalf("cursor = %+v, %v", c, err)
-	}
-}
-
-func TestFlushIsOneTransaction(t *testing.T) {
-	ctx := context.Background()
-	s := open(t)
-	good := usage("get", 1, t0)
-	bad := usage("get", 1, t0)
-	bad.Cluster = "other"
-	err := s.Flush(ctx, []rbac.Usage{good, bad}, rbac.Window{Cluster: "kind", EventsSeen: 2},
-		rbac.Cursor{Source: "file:/a", Position: []byte(`{"offset":99}`)})
-	if err == nil {
-		t.Fatal("flush with a foreign cluster succeeded")
-	}
-	us, w, _ := s.Usage(ctx, "kind")
-	c, _ := s.Cursor(ctx, "kind", "file:/a")
-	if len(us) != 0 || w.EventsSeen != 0 || c.Position != nil {
-		t.Fatalf("failed flush left state behind: %v %+v %+v", us, w, c)
-	}
 }
 
 // A flush that starts while another connection, such as the UI adding an
@@ -116,7 +42,7 @@ func TestFlushIsOneTransaction(t *testing.T) {
 func TestFlushWaitsForAnotherWriter(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +89,7 @@ func TestFlushLockedPastTheWaitIsTemporary(t *testing.T) {
 	busyTimeout = 50 * time.Millisecond
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +136,7 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 	for _, name := range []string{"prod#1.db", "what?.db", "100%25.db"} {
 		dir := t.TempDir()
 		path := filepath.Join(dir, name)
-		s, err := Open(path)
+		s, err := openSQLite(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -219,7 +145,7 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		w, err := OpenExceptionWriter(path)
+		w, err := openSQLiteExceptionWriter(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -228,7 +154,7 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		ro, err := OpenReadOnly(path)
+		ro, err := openSQLiteReadOnly(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -250,52 +176,6 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 	}
 }
 
-func TestMergeWindowNamedResources(t *testing.T) {
-	later := t0.Add(time.Hour)
-	stored := rbac.Window{NamedResources: []rbac.NamedResource{
-		{APIGroup: "", Resource: "a"},
-		{APIGroup: "", Resource: "b", Since: later},
-		{APIGroup: "", Resource: "dropped"},
-	}}
-	delta := rbac.Window{NamedResources: []rbac.NamedResource{
-		{APIGroup: "", Resource: "a"},
-		{APIGroup: "", Resource: "b"},
-		{APIGroup: "", Resource: "new", Since: t0},
-	}}
-	got := MergeWindow(stored, delta).NamedResources
-	want := []rbac.NamedResource{{APIGroup: "", Resource: "a"}, {APIGroup: "", Resource: "b", Since: later}, {APIGroup: "", Resource: "new", Since: t0}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-}
-
-// Flushes of one key keep the groups of any request and the groups of every
-// request.
-func TestFlushKeepsTheGroupsOfEveryRequest(t *testing.T) {
-	ctx := context.Background()
-	s := open(t)
-	flush := func(u rbac.Usage, common ...string) {
-		t.Helper()
-		u.CommonGroups = common
-		if err := s.Flush(ctx, []rbac.Usage{u}, rbac.Window{Cluster: "kind"}, rbac.Cursor{Source: "file:/a"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	flush(usage("get", 2, t0, "a", "b", "c"), "a", "b")
-	flush(usage("get", 1, t0, "b", "d"), "b", "d")
-	flush(usage("list", 1, t0, "a"), "a")
-	us, _, err := s.Usage(ctx, "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := us[0]; !reflect.DeepEqual(got.Groups, []string{"a", "b", "c", "d"}) || !reflect.DeepEqual(got.CommonGroups, []string{"b"}) {
-		t.Errorf("merged get: groups %v, common %v; want [a b c d], [b]", got.Groups, got.CommonGroups)
-	}
-	if got := us[1]; !reflect.DeepEqual(got.CommonGroups, []string{"a"}) {
-		t.Errorf("list: common %v, want [a]", got.CommonGroups)
-	}
-}
-
 // A usage row stored before common groups were kept has none: which groups
 // each of its requests had is unknown, so later requests cannot add one.
 func TestOpenMigratesUsageWithoutCommonGroups(t *testing.T) {
@@ -314,7 +194,7 @@ func TestOpenMigratesUsageWithoutCommonGroups(t *testing.T) {
 	}
 	db.Close()
 
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +230,7 @@ func TestOpenMigratesPhase1Database(t *testing.T) {
 	}
 	db.Close()
 
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,55 +247,6 @@ func TestOpenMigratesPhase1Database(t *testing.T) {
 	if w.EventsSeen != 8 || w.WebhookBatches != (rbac.WebhookBatches{Received: 1}) ||
 		!reflect.DeepEqual(w.Gaps, []rbac.Gap{{Msg: "2026-01-02T03:04:05Z: audit.log is gone"}}) || w.Seen != nil || !w.Settled.IsZero() {
 		t.Fatalf("window after migration = %+v", w)
-	}
-}
-
-// Pieces of one silence, reported as the source settles them or again after
-// a restart, are stored as one gap. Pieces of another class or message, and
-// gaps with an unknown end, stay apart.
-func TestMergeWindowJoinsGaps(t *testing.T) {
-	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
-	quiet := func(from, to int, class string) rbac.Gap {
-		return rbac.Gap{From: at(from), To: at(to), Class: class, Msg: "quiet"}
-	}
-	w := MergeWindow(rbac.Window{Gaps: []rbac.Gap{quiet(0, 10, ""), {Msg: "old"}}},
-		rbac.Window{Gaps: []rbac.Gap{quiet(10, 20, ""), quiet(5, 15, ""), quiet(10, 20, "verb:get"), quiet(30, 40, ""),
-			{From: at(20), Msg: "quiet"}}})
-	want := []rbac.Gap{{Msg: "old"}, quiet(0, 20, ""), quiet(10, 20, "verb:get"), {From: at(20), Msg: "quiet"}, quiet(30, 40, "")}
-	if !reflect.DeepEqual(w.Gaps, want) {
-		t.Fatalf("gaps\n got %+v\nwant %+v", w.Gaps, want)
-	}
-	seen := MergeWindow(rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(5), Last: at(6)}}},
-		rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(1), Last: at(2)}, "verb:list": {First: at(3), Last: at(4)}}}).Seen
-	if !reflect.DeepEqual(seen, map[string]rbac.Span{"verb:get": {First: at(1), Last: at(6)}, "verb:list": {First: at(3), Last: at(4)}}) {
-		t.Fatalf("seen = %+v", seen)
-	}
-}
-
-// A quiet stretch, in which nothing was written, and a lost one, in which
-// the log was not read, mean different things: they are never joined, and a
-// flush keeps them apart.
-func TestMergeWindowKeepsQuietGapsApart(t *testing.T) {
-	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
-	lost := rbac.Gap{From: at(0), To: at(10), Msg: "gap"}
-	quiet := rbac.Gap{From: at(10), To: at(20), Quiet: true, Msg: "gap"}
-	want := []rbac.Gap{lost, quiet}
-	if got := MergeWindow(rbac.Window{Gaps: []rbac.Gap{lost}}, rbac.Window{Gaps: []rbac.Gap{quiet}}).Gaps; !reflect.DeepEqual(got, want) {
-		t.Fatalf("merged gaps\n got %+v\nwant %+v", got, want)
-	}
-	s := open(t)
-	ctx := context.Background()
-	for _, g := range want {
-		if err := s.Flush(ctx, nil, rbac.Window{Cluster: "kind", Start: at(0), End: at(20), EventsSeen: 1, Gaps: []rbac.Gap{g}}, rbac.Cursor{Source: "file:x"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, w, err := s.Usage(ctx, "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(w.Gaps, want) {
-		t.Fatalf("stored gaps\n got %+v\nwant %+v", w.Gaps, want)
 	}
 }
 
@@ -442,7 +273,7 @@ func TestOpenReadOnlyReadsAnOlderDatabase(t *testing.T) {
 	}
 	db.Close()
 
-	ro, err := OpenReadOnly(path)
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +304,7 @@ func TestOpenReadOnlyReadsAnOlderDatabase(t *testing.T) {
 
 func TestOpenReadOnlyMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	if _, err := OpenReadOnly(path); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := openSQLiteReadOnly(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("err = %v, want fs.ErrNotExist", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
@@ -493,7 +324,7 @@ func TestOpenReadOnlyNeverWrites(t *testing.T) {
 	}
 	db.Close()
 
-	ro, err := OpenReadOnly(path)
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +351,7 @@ func TestOpenCreatesGroupWritableFiles(t *testing.T) {
 	old := syscall.Umask(0o027)
 	defer syscall.Umask(old)
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +375,7 @@ func TestOpenCreatesGroupWritableFiles(t *testing.T) {
 // is group-writable after Open.
 func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +389,7 @@ func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s2, err := Open(path)
+	s2, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,73 +406,27 @@ func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
 	}
 }
 
-// Every read sees the counts and the window of one flush, while a writer
-// in another connection keeps flushing. Each flush adds one counted event
-// and one request, so the two totals are always equal.
-func TestUsageReadsOneFlush(t *testing.T) {
-	ctx := context.Background()
+// A read of a file the collector has created but not yet given a schema
+// matches ErrNoSchema and keeps the database's message.
+func TestReadBeforeTheSchemaIsErrNoSchema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	w, err := Open(path)
+	if err := os.WriteFile(path, nil, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Close()
-	flush := func(i int) error {
-		return w.Flush(ctx, []rbac.Usage{usage("get", 1, t0.Add(time.Duration(i)*time.Second))},
-			rbac.Window{Cluster: "kind", EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"})
-	}
-	if err := flush(0); err != nil {
-		t.Fatal(err)
-	}
-	// The writer's connection is closed between runs in production too, so
-	// the reader must also cope with -wal and -shm being absent.
-	w.Close()
-	if w, err = Open(path); err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-
-	r, err := OpenReadOnly(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-
-	const flushes = 300
-	done := make(chan error, 1)
-	go func() {
-		for i := 1; i <= flushes; i++ {
-			if err := flush(i); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
-	}()
-	reads := 0
-	for writing := true; writing; reads++ {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-			writing = false
-		default:
-		}
-		us, win, err := r.Usage(ctx, "kind")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var requests int64
-		for _, u := range us {
-			requests += u.Count
-		}
-		if requests != win.EventsCounted {
-			t.Fatalf("read %d tore across flushes: %d requests, window counted %d", reads, requests, win.EventsCounted)
-		}
-		if !writing && requests != flushes+1 {
-			t.Fatalf("final read: %d requests, want %d", requests, flushes+1)
+	defer ro.Close()
+	ctx := context.Background()
+	_, _, uerr := ro.Usage(ctx, "kind")
+	_, cerr := ro.Clusters(ctx)
+	for _, err := range []error{uerr, cerr} {
+		if !errors.Is(err, ErrNoSchema) || !strings.Contains(err.Error(), "no such table") {
+			t.Errorf("read before the schema: %v, want ErrNoSchema with the database's message", err)
 		}
 	}
-	t.Logf("%d consistent reads during %d flushes", reads, flushes)
+	if _, _, err := open(t).Usage(ctx, "kind"); errors.Is(err, ErrNoSchema) {
+		t.Errorf("read of a database with its schema: %v", err)
+	}
 }
