@@ -64,7 +64,7 @@ The window is dated by when records were written (`stageTimestamp`), so a watch 
 
 ## Webhook mode
 
-The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read, such as one without an `items` list. The API server retries every non-`2xx` answer the same way, about five attempts over about 80 seconds, and then drops the batch. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.
+The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read, such as one without an `items` list. The API server treats every non-`2xx` answer as a failure: it tries a batch five times over about 90 seconds (81 to 98, with its default `--audit-webhook-initial-backoff` of 10s), and then drops it. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.
 
 1. Create a serving certificate whose subject alternative names include `127.0.0.1`, and store it as a TLS Secret:
 
@@ -113,11 +113,11 @@ The API server posts `audit.k8s.io/v1` EventLists to the collector. The collecto
 
 Why a NodePort on `127.0.0.1`: the API server runs on the host network of each control-plane node, where it cannot resolve Service names. kube-proxy in iptables mode answers NodePorts on loopback (`route_localnet`), so the same kubeconfig works on every server, wherever the collector pod is scheduled. kube-proxy in IPVS or nftables mode does not answer on loopback: point the kubeconfig at the node's own IP instead and add that IP to the certificate.
 
-The API server retries a failed batch for about two minutes, then drops it. A collector that starts more than a minute after its last stored event records a gap, which the report lists under Confidence. Batches the API server drops for other reasons (its buffer overflowing) are visible only in its own `apiserver_audit_error_total` metric.
+The API server retries a failed batch for about 90 seconds, then drops it. A collector that starts more than a minute after its last stored event records a gap, which the report lists under Confidence. Batches the API server drops for other reasons (its buffer overflowing) are visible only in its own `apiserver_audit_error_total` metric.
 
 ### Memory
 
-The collector reads at most `webhook.maxConcurrentBatches` batches at once (default 4), each at most `webhook.maxBodyBytes` (default 2 MiB), and decodes one event at a time, so its memory does not grow with the number of events in a batch. Another batch waits up to 5 seconds for a slot and then gets `429`, which the API server retries like any error; the report lists those refusals under Confidence, because a batch refused on every attempt is dropped. A real batch is far smaller than the cap: on k3s, Metadata-level events average 1.1 KB, so the API server's default batch of 400 events is about 0.5 MiB.
+The collector reads at most `webhook.maxConcurrentBatches` batches at once (default 4), each at most `webhook.maxBodyBytes` (default 2 MiB), and decodes one event at a time, so its memory does not grow with the number of events in a batch. Another batch waits up to 5 seconds for a slot and then gets `429` with `Retry-After: 1`, which has the API server repeat each of its five attempts, for about 4 minutes in all; the report lists those refusals under Confidence, because a batch refused on every attempt is dropped. A real batch is far smaller than the cap: on k3s, Metadata-level events average 1.1 KB, so the API server's default batch of 400 events is about 0.5 MiB.
 
 Measured on 14 Dec 2026 with `go test ./internal/source -run TestWebhookPeakMemoryAtLimits -v`, which sends four 2 MiB batches at once and samples the Go runtime's memory (`/memory/classes/total` minus released) every 100 µs above an idle baseline:
 
@@ -370,7 +370,7 @@ Moving a release from SQLite to Postgres with `helm upgrade` deletes the release
 
 The steps are for webhook and eks mode, whose collector is a Deployment, with release `kbg`, cluster `prod`, and the database and Secrets of steps 1 and 2 of [Postgres](#postgres). The image has no shell, so a pod of its own runs the copy on the release's volume.
 
-1. Check that the release's image has `copy`, and upgrade the release first, still on SQLite, if it has not. Then stop the collector, so the database stops changing. In webhook mode the API server retries the batches it sends meanwhile, for a while, so keep the next step short. In eks mode the collector resumes the log at the copied cursor.
+1. Check that the release's image has `copy`, and upgrade the release first, still on SQLite, if it has not. Then stop the collector, so the database stops changing. In webhook mode the API server retries the batches it sends meanwhile, for about 90 seconds, so keep the next step short. In eks mode the collector resumes the log at the copied cursor.
 
    ```bash
    kubectl -n kuberbacguard exec deployment/kbg-kuberbacguard -- kuberbacguard copy -h >/dev/null && echo has copy

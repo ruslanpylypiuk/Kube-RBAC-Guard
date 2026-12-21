@@ -268,7 +268,7 @@ run_file() {
 
 # settle_retries waits until RETRY_HORIZON seconds after demo_setup. The API
 # server retries a batch it failed to send, here to a webhook nobody served
-# during the mode before, about five times over 80 seconds. A collector that
+# during the mode before, five times over about 90 seconds. A collector that
 # started sooner would receive events from before demo/excess's RoleBinding
 # existed, its window would start before the binding, and the binding's
 # unused grants would read Unobservable, not Unused.

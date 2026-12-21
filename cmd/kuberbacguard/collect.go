@@ -22,10 +22,11 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
-// The API server gives up on a batch about two minutes after forming it (up
-// to 30s of batching, then about 80s of backoff). A webhook collector that
-// starts more than webhookIdleGap after its last stored event may have
-// missed batches, so it records a gap; the margin errs toward reporting one.
+// The API server drops a batch about 90 seconds after it first sent it: five
+// attempts, with 81 to 98s of backoff between them by default. A webhook
+// collector that starts more than webhookIdleGap after its last stored event
+// may have missed batches, so it records a gap; the margin errs toward
+// reporting one.
 const webhookIdleGap = time.Minute
 
 // eksMinInterval keeps one collector to 2 FilterLogEvents requests a second,
