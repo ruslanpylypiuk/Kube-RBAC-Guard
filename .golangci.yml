@@ -58,8 +58,9 @@ linters:
     presets:
       - std-error-handling
     rules:
-      # Tests build fixtures with literal paths and fixed permissions.
-      - path: _test\.go
+      # Tests and the shared store suite build fixtures with literal paths,
+      # fixed permissions and seeded random numbers.
+      - path: (_test\.go|internal/store/storetest/)
         linters:
           - gosec
 

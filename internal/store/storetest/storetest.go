@@ -24,6 +24,10 @@ type NewDB func(tb testing.TB) string
 
 var t0 = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 
+// uid is the cluster identity the tests flush with. Postgres refuses a flush
+// with none.
+const uid = "uid-a"
+
 func usage(verb string, count int64, at time.Time, groups ...string) rbac.Usage {
 	return rbac.Usage{
 		AccessKey: rbac.AccessKey{Cluster: "kind", Subject: rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"},
@@ -73,7 +77,7 @@ func FlushMergesUsageWindowAndCursor(t *testing.T, newDB NewDB) {
 		t.Fatalf("empty cursor = %+v, %v", c, err)
 	}
 
-	w1 := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Minute), EventsSeen: 10, EventsCounted: 7, EventsDenied: 1,
+	w1 := rbac.Window{Cluster: "kind", ClusterUID: uid, Start: t0, End: t0.Add(time.Minute), EventsSeen: 10, EventsCounted: 7, EventsDenied: 1,
 		EventsUndecided: 1, EventsUnauthenticated: 1, Sources: []string{"file:/a"}, NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}},
 		WebhookBatches: rbac.WebhookBatches{Received: 2, Rejected: 1, Throttled: 4}}
 	err = s.Flush(ctx, []rbac.Usage{usage("get", 2, t0, "b", "a"), usage("list", 1, t0)}, w1,
@@ -81,7 +85,7 @@ func FlushMergesUsageWindowAndCursor(t *testing.T, newDB NewDB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w2 := rbac.Window{Cluster: "kind", Start: t0.Add(2 * time.Minute), End: t0.Add(3 * time.Minute), EventsSeen: 5, EventsCounted: 5,
+	w2 := rbac.Window{Cluster: "kind", ClusterUID: uid, Start: t0.Add(2 * time.Minute), End: t0.Add(3 * time.Minute), EventsSeen: 5, EventsCounted: 5,
 		EventsMalformed: 1, EventsUnauthenticated: 2, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
 		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
 		WebhookBatches: rbac.WebhookBatches{Received: 3}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
@@ -104,7 +108,7 @@ func FlushMergesUsageWindowAndCursor(t *testing.T, newDB NewDB) {
 	if us[1].Groups != nil {
 		t.Errorf("empty groups should read back as nil, got %v", us[1].Groups)
 	}
-	want := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(3 * time.Minute), EventsSeen: 15, EventsCounted: 12, EventsDenied: 1,
+	want := rbac.Window{Cluster: "kind", ClusterUID: uid, Start: t0, End: t0.Add(3 * time.Minute), EventsSeen: 15, EventsCounted: 12, EventsDenied: 1,
 		EventsMalformed: 1, EventsUndecided: 1, EventsUnauthenticated: 3, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "g"}},
 		NamedResources: []rbac.NamedResource{{APIGroup: "", Resource: "configmaps"}, {APIGroup: "", Resource: "secrets", Since: t0.Add(time.Minute)}},
 		WebhookBatches: rbac.WebhookBatches{Received: 5, Rejected: 1, Throttled: 4}, EventsTruncated: 2, Settled: t0.Add(2 * time.Minute),
@@ -125,7 +129,7 @@ func FlushIsOneTransaction(t *testing.T, newDB NewDB) {
 	good := usage("get", 1, t0)
 	bad := usage("get", 1, t0)
 	bad.Cluster = "other"
-	err := s.Flush(ctx, []rbac.Usage{good, bad}, rbac.Window{Cluster: "kind", EventsSeen: 2},
+	err := s.Flush(ctx, []rbac.Usage{good, bad}, rbac.Window{Cluster: "kind", ClusterUID: uid, EventsSeen: 2},
 		rbac.Cursor{Source: "file:/a", Position: []byte(`{"offset":99}`)})
 	if err == nil {
 		t.Fatal("flush with a foreign cluster succeeded")
@@ -149,7 +153,7 @@ func FlushKeepsTheGroupsOfEveryRequest(t *testing.T, newDB NewDB) {
 	flush := func(u rbac.Usage, common ...string) {
 		t.Helper()
 		u.CommonGroups = common
-		if err := s.Flush(ctx, []rbac.Usage{u}, rbac.Window{Cluster: "kind"}, rbac.Cursor{Source: "file:/a"}); err != nil {
+		if err := s.Flush(ctx, []rbac.Usage{u}, rbac.Window{Cluster: "kind", ClusterUID: uid}, rbac.Cursor{Source: "file:/a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -177,7 +181,7 @@ func FlushOfAKeyTwice(t *testing.T, newDB NewDB) {
 	stored.CommonGroups = []string{"a", "z"}
 	flush := func(s store.Writer, deltas ...rbac.Usage) {
 		t.Helper()
-		if err := s.Flush(ctx, deltas, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "file:/a"}); err != nil {
+		if err := s.Flush(ctx, deltas, rbac.Window{Cluster: "kind", ClusterUID: uid, EventsSeen: 1}, rbac.Cursor{Source: "file:/a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -205,7 +209,7 @@ func WindowIsTheStoredWindow(t *testing.T, newDB NewDB) {
 	}
 	for i := range 2 {
 		at := t0.Add(time.Duration(i) * time.Minute)
-		if err := s.Flush(ctx, []rbac.Usage{usage("get", 1, at)}, rbac.Window{Cluster: "kind", ClusterUID: "uid-a", Start: at, End: at,
+		if err := s.Flush(ctx, []rbac.Usage{usage("get", 1, at)}, rbac.Window{Cluster: "kind", ClusterUID: uid, Start: at, End: at,
 			EventsSeen: 1, EventsCounted: 1, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: at, To: at.Add(time.Second), Msg: "g"}},
 			Seen: map[string]rbac.Span{"verb:get": {First: at, Last: at}}}, rbac.Cursor{Source: "file:/a"}); err != nil {
 			t.Fatal(err)
@@ -217,6 +221,9 @@ func WindowIsTheStoredWindow(t *testing.T, newDB NewDB) {
 	}
 	if _, want := read(t, target); !reflect.DeepEqual(w, want) || w.EventsSeen != 2 {
 		t.Fatalf("Window\n got %+v\nUsage's window\n %+v", w, want)
+	}
+	if w.End.Location() != time.UTC || !w.End.Equal(t0.Add(time.Minute)) {
+		t.Errorf("Window's end = %v, want %v in UTC", w.End, t0.Add(time.Minute))
 	}
 	if other, err := s.Window(ctx, "other"); err != nil || !reflect.DeepEqual(other, rbac.Window{Cluster: "other"}) {
 		t.Fatalf("window of a cluster with none = %+v, %v", other, err)
@@ -238,7 +245,8 @@ func MergeWindowKeepsQuietGapsApart(t *testing.T, newDB NewDB) {
 	s := open(t, target)
 	ctx := context.Background()
 	for _, g := range want {
-		if err := s.Flush(ctx, nil, rbac.Window{Cluster: "kind", Start: at(0), End: at(20), EventsSeen: 1, Gaps: []rbac.Gap{g}}, rbac.Cursor{Source: "file:x"}); err != nil {
+		if err := s.Flush(ctx, nil, rbac.Window{Cluster: "kind", ClusterUID: uid, Start: at(0), End: at(20), EventsSeen: 1, Gaps: []rbac.Gap{g}},
+			rbac.Cursor{Source: "file:x"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -255,7 +263,7 @@ func FlushStoresAGapOnce(t *testing.T, newDB NewDB) {
 	s := open(t, target)
 	gaps := []rbac.Gap{{From: t0, To: t0.Add(time.Minute), Msg: "lost"}, {From: t0.Add(2 * time.Minute), Msg: "position lost"}, {Msg: "old"}}
 	for range 2 {
-		if err := s.Flush(ctx, nil, rbac.Window{Cluster: "kind", EventsSeen: 1, Gaps: gaps}, rbac.Cursor{Source: "file:x"}); err != nil {
+		if err := s.Flush(ctx, nil, rbac.Window{Cluster: "kind", ClusterUID: uid, EventsSeen: 1, Gaps: gaps}, rbac.Cursor{Source: "file:x"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -266,7 +274,7 @@ func FlushStoresAGapOnce(t *testing.T, newDB NewDB) {
 }
 
 // Every read sees the counts and the window of one flush, while a writer
-// in another connection keeps flushing. Each flush adds one counted event
+// in another connection flushes in a loop. Each flush adds one counted event
 // and one request, so the two totals are always equal.
 func UsageReadsOneFlush(t *testing.T, newDB NewDB) {
 	ctx := context.Background()
@@ -277,8 +285,8 @@ func UsageReadsOneFlush(t *testing.T, newDB NewDB) {
 	}
 	defer w.Close()
 	flush := func(i int) error {
-		return w.Flush(ctx, []rbac.Usage{usage("get", 1, t0.Add(time.Duration(i)*time.Second))},
-			rbac.Window{Cluster: "kind", EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"})
+		return w.Flush(ctx, []rbac.Usage{usage([]string{"get", "list", "watch"}[i%3], 1, t0.Add(time.Duration(i)*time.Second))},
+			rbac.Window{Cluster: "kind", ClusterUID: uid, EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"})
 	}
 	if err := flush(0); err != nil {
 		t.Fatal(err)
@@ -297,27 +305,28 @@ func UsageReadsOneFlush(t *testing.T, newDB NewDB) {
 	}
 	defer r.Close()
 
-	const flushes = 300
-	done := make(chan error, 1)
+	const reads = 1000
+	stop := make(chan struct{})
+	flushed := make(chan int, 1)
+	failed := make(chan error, 1)
 	go func() {
-		for i := 1; i <= flushes; i++ {
+		i := 1
+		for ; ; i++ {
+			select {
+			case <-stop:
+				flushed <- i - 1
+				return
+			default:
+			}
 			if err := flush(i); err != nil {
-				done <- err
+				failed <- err
+				flushed <- i - 1
 				return
 			}
 		}
-		done <- nil
 	}()
-	reads := 0
-	for writing := true; writing; reads++ {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-			writing = false
-		default:
-		}
+	check := func(n int) int64 {
+		t.Helper()
 		us, win, err := r.Usage(ctx, "kind")
 		if err != nil {
 			t.Fatal(err)
@@ -327,13 +336,25 @@ func UsageReadsOneFlush(t *testing.T, newDB NewDB) {
 			requests += u.Count
 		}
 		if requests != win.EventsCounted {
-			t.Fatalf("read %d tore across flushes: %d requests, window counted %d", reads, requests, win.EventsCounted)
+			t.Fatalf("read %d tore across flushes: %d requests, window counted %d", n, requests, win.EventsCounted)
 		}
-		if !writing && requests != flushes+1 {
-			t.Fatalf("final read: %d requests, want %d", requests, flushes+1)
-		}
+		return requests
 	}
-	t.Logf("%d consistent reads during %d flushes", reads, flushes)
+	first := check(0)
+	for n := 1; n < reads; n++ {
+		check(n)
+	}
+	close(stop)
+	n := <-flushed
+	select {
+	case err := <-failed:
+		t.Fatal(err)
+	default:
+	}
+	if got := check(reads); got != int64(n)+1 || got == first {
+		t.Fatalf("final read: %d requests, want %d, and more than the %d of the first read", got, n+1, first)
+	}
+	t.Logf("%d consistent reads during %d flushes", reads, n)
 }
 
 func flushAs(t *testing.T, s store.Writer, uid, offset string) error {
@@ -390,6 +411,9 @@ func FlushRefusesAnotherCluster(t *testing.T, newDB NewDB) {
 func FirstFlushWithAnIdentityClaims(t *testing.T, newDB NewDB) {
 	for _, unclaimed := range []bool{false, true} {
 		target := newDB(t)
+		if unclaimed && store.IsPostgres(target) {
+			continue // Postgres refuses a flush with no identity, so it never holds an unclaimed window
+		}
 		s := open(t, target)
 		if unclaimed {
 			if err := flushAs(t, s, "", "1"); err != nil {
