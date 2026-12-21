@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # ui_check fetches /api/v1/view from a running `kuberbacguard serve` and
 # checks it against a JSON report of the same database. The caller sources
-# hack/lib/demo.sh and sets WORK.
+# hack/lib/demo.sh and sets WORK, and SYSTEM_DEPLOYMENT when the cluster runs
+# no kube-system/traefik (kind: coredns).
 
 # ui_check base-url report.json auth-mode [curl args...]; prints one line per
 # check and returns the number that failed.
@@ -25,10 +26,11 @@ ui_check() {
 	expect "Content-Security-Policy" "$(header Content-Security-Policy)" \
 		"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 	expect "Cache-Control" "$(header Cache-Control)" no-store
-	expect "kube-system/traefik is a Deployment" \
-		"$(jq -c '[.workloads[] | select(.namespace == "kube-system" and .name == "traefik") | .kind] | unique' "$dir/view.json")" '["Deployment"]'
-	expect "traefik's ServiceAccount is a system subject" \
-		"$(jq -c '[.report.subjects[] | select(.subject == {"kind": "ServiceAccount", "name": "traefik", "namespace": "kube-system"}) | .system]' "$dir/view.json")" '[true]'
+	local sys=${SYSTEM_DEPLOYMENT:-traefik}
+	expect "kube-system/$sys is a Deployment" \
+		"$(jq -c --arg n "$sys" '[.workloads[] | select(.namespace == "kube-system" and .name == $n) | .kind] | unique' "$dir/view.json")" '["Deployment"]'
+	expect "$sys's ServiceAccount is a system subject" \
+		"$(jq -c --arg n "$sys" '[.report.subjects[] | select(.subject == {"kind": "ServiceAccount", "name": $n, "namespace": "kube-system"}) | .system]' "$dir/view.json")" '[true]'
 	expect "demo/excess is not a system subject" "$(jq -c "[.report | $excess | .system]" "$dir/view.json")" '[false]'
 	expect "demo/excess reads as in the report" \
 		"$(jq -c ".report | $excess | .bindings" "$dir/view.json" | shasum | cut -c1-12)" \

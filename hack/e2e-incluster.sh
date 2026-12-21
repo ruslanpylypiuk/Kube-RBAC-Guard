@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# In-cluster end-to-end check on the k3d cluster from `make k3s-up`. It builds
-# the image, imports it into k3d and, for each mode, installs the chart, runs
-# the demo/excess scenario in hack/lib/demo.sh, runs `report` inside the
+# In-cluster end-to-end check on the k3d cluster from `make k3s-up`, or with
+# RUNTIME=kind the kind cluster from `make kind-incluster-up`. It builds the
+# image, imports it into the cluster and, for each mode, installs the chart,
+# runs the demo/excess scenario in hack/lib/demo.sh, runs `report` inside the
 # collector pod and asserts the phase 1 pass predicate.
 #
 # file: the DaemonSet tails /var/log/kubernetes/audit.log on the server node.
@@ -20,10 +21,17 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+RUNTIME=${RUNTIME:-k3d}
 CLUSTER=${CLUSTER:-krg-k3s}
-CTX=${CTX:-k3d-$CLUSTER}
+CTX=${CTX:-$RUNTIME-$CLUSTER}
 IMAGE=${IMAGE:-kuberbacguard:e2e}
 MODES=${MODES:-file webhook}
+case $RUNTIME in
+k3d) NODE=k3d-$CLUSTER-server-0 SYSTEM_DEPLOYMENT=${SYSTEM_DEPLOYMENT:-traefik} ;;
+kind) NODE=$CLUSTER-control-plane SYSTEM_DEPLOYMENT=${SYSTEM_DEPLOYMENT:-coredns} ;;
+*) echo "e2e: RUNTIME must be k3d or kind" >&2 && exit 1 ;;
+esac
+export SYSTEM_DEPLOYMENT
 WEBHOOK_DIR=${WEBHOOK_DIR:-$ROOT/.k3s-webhook}
 NS=kuberbacguard
 RELEASE=kbg
@@ -70,7 +78,7 @@ collector_pod() {
 
 wait_log() { # pod, pattern
 	for _ in $(seq 1 60); do
-		k -n "$NS" logs "$1" 2>/dev/null | grep -q "$2" && return 0
+		grep -q "$2" <<<"$(k -n "$NS" logs "$1" 2>/dev/null)" && return 0
 		sleep 1
 	done
 	echo "e2e: $1 never logged '$2'" >&2
@@ -108,12 +116,12 @@ assert_report() { # mode, pod
 }
 
 # container_memory prints a container's current and peak memory from its
-# cgroup on the k3d server node.
+# cgroup on the server node.
 container_memory() { # pod, container
 	local id
 	id=$(k -n "$NS" get pod "$1" -o jsonpath="{.status.containerStatuses[?(@.name==\"$2\")].containerID}")
 	id=${id#*://}
-	docker exec "k3d-$CLUSTER-server-0" sh -c \
+	docker exec "$NODE" sh -c \
 		'd=$(find /sys/fs/cgroup -type d -name "*$1*" | head -1); echo "$(( $(cat "$d/memory.current") / 1048576 )) MiB now, $(( $(cat "$d/memory.peak") / 1048576 )) MiB peak"' \
 		_ "$id" 2>/dev/null || echo unavailable
 }
@@ -236,12 +244,20 @@ run_webhook() {
 	return "$failures"
 }
 
-command -v k3d >/dev/null || { echo "e2e: k3d missing" >&2; exit 1; }
-k3d cluster get "$CLUSTER" >/dev/null 2>&1 || { echo "e2e: cluster $CLUSTER missing, run make k3s-up" >&2; exit 1; }
+command -v "$RUNTIME" >/dev/null || { echo "e2e: $RUNTIME missing" >&2; exit 1; }
+if [[ $RUNTIME == k3d ]]; then
+	k3d cluster get "$CLUSTER" >/dev/null 2>&1 || { echo "e2e: cluster $CLUSTER missing, run make k3s-up" >&2; exit 1; }
+else
+	grep -qx "$CLUSTER" <<<"$(kind get clusters 2>/dev/null)" || { echo "e2e: cluster $CLUSTER missing, run make kind-incluster-up" >&2; exit 1; }
+fi
 step "building $IMAGE"
 docker build -q -t "$IMAGE" "$ROOT" >/dev/null
 step "importing $IMAGE into $CLUSTER"
-k3d image import "$IMAGE" -c "$CLUSTER" >/dev/null 2>&1
+if [[ $RUNTIME == k3d ]]; then
+	k3d image import "$IMAGE" -c "$CLUSTER" >/dev/null 2>&1
+else
+	kind load docker-image "$IMAGE" --name "$CLUSTER" >/dev/null 2>&1
+fi
 
 results=()
 total=0

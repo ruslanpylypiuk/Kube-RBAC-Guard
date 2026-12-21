@@ -75,6 +75,20 @@ kind-down:
 e2e: build
 	CLUSTER=$(CLUSTER) ./hack/e2e.sh
 
+.PHONY: kind-incluster-up e2e-kind-incluster
+
+# The kind counterpart of k3s-up and e2e-k3s-incluster, for a machine without
+# k3d: every mode of hack/e2e-incluster.sh on one control-plane node. Beside
+# other kind clusters the host may need fs.inotify.max_user_instances=512,
+# or kube-proxy fails with "too many open files" (kind's known issues).
+kind-incluster-up:
+	mkdir -p .kind-audit
+	./hack/k3s/webhook-certs.sh .kind-webhook $(WEBHOOK_NODEPORT)
+	kind create cluster --name $(CLUSTER) --config hack/kind/incluster.yaml --wait 120s
+
+e2e-kind-incluster:
+	RUNTIME=kind CLUSTER=$(CLUSTER) CTX=kind-$(CLUSTER) WEBHOOK_DIR=$(CURDIR)/.kind-webhook ./hack/e2e-incluster.sh
+
 .PHONY: test-pg e2e-pg
 
 # Postgres from hack/pg.sh: server binaries on PATH or PG_BIN, else docker.
