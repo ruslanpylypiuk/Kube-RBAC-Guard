@@ -62,7 +62,6 @@ func TestCollectFlags(t *testing.T) {
 func TestCollectRefusesAtStart(t *testing.T) {
 	const pg = "postgres://krg@127.0.0.1:1/krg?sslmode=disable"
 	auditLog := writeFile(t, "audit.log", "")
-	oddLog := writeFile(t, "audit-\xff.log", "")
 	sqlite := filepath.Join(t.TempDir(), "kbg.db")
 	webhook := []string{"--mode", "webhook", "--insecure-http", "--listen", "127.0.0.1:0"}
 	cases := []struct {
@@ -75,7 +74,15 @@ func TestCollectRefusesAtStart(t *testing.T) {
 		{slices.Concat(webhook, []string{"--db", sqlite, "--db-password-file", auditLog, "--no-snapshot"}), "a password file is for a postgres:// database"},
 		{slices.Concat(webhook, []string{"--db", sqlite, "--no-snapshot", "--cluster", "a\x00b"}), `--cluster "a\x00b" holds a NUL`},
 		{slices.Concat(webhook, []string{"--db", sqlite, "--no-snapshot", "--cluster-uid", "u\xff"}), `--cluster-uid "u\xff" holds a NUL`},
-		{[]string{"--db", sqlite, "--no-snapshot", "--mode", "file", "--audit-log", oddLog}, "the source ID \"file:"},
+	}
+	// A log path that is not UTF-8 makes a source ID no store accepts. macOS
+	// refuses such file names, so the case runs where the file system allows one.
+	oddLog := t.TempDir() + string(filepath.Separator) + "audit-\xff.log"
+	if os.WriteFile(oddLog, nil, 0o600) == nil {
+		cases = append(cases, struct {
+			args []string
+			want string
+		}{[]string{"--db", sqlite, "--no-snapshot", "--mode", "file", "--audit-log", oddLog}, "the source ID \"file:"})
 	}
 	for _, tc := range cases {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
