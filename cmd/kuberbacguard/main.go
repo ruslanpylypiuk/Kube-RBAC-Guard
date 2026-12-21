@@ -19,7 +19,7 @@ const usage = `usage: kuberbacguard <command> [flags]
 
 commands:
   collect   read the audit log and record which permissions each subject used
-  report    compare recorded usage with the live RBAC snapshot
+  report    compare recorded usage with the cluster's RBAC
   generate  least-privilege roles and bindings for an identity, and the steps to move it to them
   serve     serve the web UI and its API
   copy      copy one cluster's usage, window, cursors and exceptions to another database

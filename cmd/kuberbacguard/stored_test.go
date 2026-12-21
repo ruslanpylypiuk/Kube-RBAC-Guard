@@ -1,0 +1,322 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store/storetest"
+)
+
+// eachStore runs test on a new database of each store.
+func eachStore(t *testing.T, test func(t *testing.T, db string)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, filepath.Join(t.TempDir(), "kbg.db")) })
+	t.Run("postgres", func(t *testing.T) { test(t, storetest.Postgres(t)) })
+}
+
+// seedStored writes the fixture's usage under a window that ends at end into
+// db, and, unless readAt is zero, the fixture's RBAC as read then.
+func seedStored(t *testing.T, db string, end, readAt time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := os.ReadFile("../../internal/report/testdata/usage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Window rbac.Window  `json:"window"`
+		Usage  []rbac.Usage `json:"usage"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		t.Fatal(err)
+	}
+	in.Window.End, in.Window.ClusterUID = end, "uid-a"
+	w, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.Flush(ctx, in.Usage, in.Window, rbac.Cursor{Source: "webhook"}); err != nil {
+		t.Fatal(err)
+	}
+	if readAt.IsZero() {
+		return
+	}
+	snap, err := kube.ReadSnapshotFile(fixtureSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutSnapshot(ctx, store.Snapshot{Cluster: "fixture", RBAC: snap}, "uid-a", readAt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runJSON runs report, or generate for every identity, on cluster "fixture"
+// of db.
+func runJSON(cmd, db string, args ...string) (string, error) {
+	args = append([]string{"--db", db, "--cluster", "fixture", "--format", "json"}, args...)
+	var out bytes.Buffer
+	var err error
+	if cmd == "generate" {
+		err = runGenerate(context.Background(), append(args, "--all"), &out)
+	} else {
+		err = runReport(context.Background(), args, &out)
+	}
+	return out.String(), err
+}
+
+// runStored is runJSON with --rbac stored, where no kubeconfig leads to a
+// cluster, on a machine whose clock is off by skew.
+func runStored(t *testing.T, cmd, db string, skew time.Duration, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "none"))
+	now = func() time.Time { return time.Now().Add(skew) }
+	defer func() { now = time.Now }()
+	return runJSON(cmd, db, append([]string{"--rbac", "stored"}, args...)...)
+}
+
+// fakeAPI serves the RBAC snapshot and one pod, and counts the requests.
+func fakeAPI(t *testing.T, snap rbac.Snapshot) *httptest.Server {
+	t.Helper()
+	const group = "/apis/rbac.authorization.k8s.io/v1/"
+	lists := map[string]any{
+		group + "roles":               rbacv1.RoleList{Items: snap.Roles},
+		group + "clusterroles":        rbacv1.ClusterRoleList{Items: snap.ClusterRoles},
+		group + "rolebindings":        rbacv1.RoleBindingList{Items: snap.RoleBindings},
+		group + "clusterrolebindings": rbacv1.ClusterRoleBindingList{Items: snap.ClusterRoleBindings},
+		"/api/v1/pods": corev1.PodList{Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "excess-1"},
+			Spec: corev1.PodSpec{ServiceAccountName: "excess"}}}},
+		"/apis/apps/v1/replicasets": struct{}{},
+		"/apis/batch/v1/jobs":       struct{}{},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list, ok := lists[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(list); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// publish runs collect --publish-snapshot against api until it has stored a
+// snapshot in db, and returns that.
+func publish(t *testing.T, db, kubeconfig string) store.StoredSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runCollect(ctx, []string{"--db", db, "--cluster", "fixture", "--cluster-uid", "uid-a", "--mode", "webhook", "--insecure-http",
+			"--listen", "127.0.0.1:0", "--metrics-listen", "", "--kubeconfig", kubeconfig, "--publish-snapshot"})
+	}()
+	r, err := store.OpenReadOnly(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for {
+		s, found, err := r.Snapshot(ctx, "fixture")
+		if err != nil {
+			t.Fatalf("no snapshot stored: %v", err)
+		}
+		if found {
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("collect ended before it stored a snapshot: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// A collector stores the RBAC of its cluster. Once the cluster is gone,
+// report and generate read it from the database and write what they wrote
+// from the API, and with --rbac live they fail.
+func TestStoredRBACNeedsNoCluster(t *testing.T) {
+	snap, err := kube.ReadSnapshotFile(fixtureSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eachStore(t, func(t *testing.T, db string) {
+		seedStored(t, db, time.Now(), time.Time{})
+		api := fakeAPI(t, snap)
+		kubeconfig := writeFile(t, "kubeconfig", strings.Replace(fakeKubeconfig, "https://127.0.0.1:1", api.URL, 1))
+		if s := publish(t, db, kubeconfig); !s.WorkloadsRead || len(s.Workloads) != 1 || s.Workloads[0].ServiceAccount != "excess" {
+			t.Errorf("stored workloads %+v, read %v; want the pod of demo/excess", s.Workloads, s.WorkloadsRead)
+		}
+
+		at := time.Now()
+		now = func() time.Time { return at }
+		defer func() { now = time.Now }()
+		live := map[string]string{}
+		for _, cmd := range []string{"report", "generate"} {
+			if live[cmd], err = runJSON(cmd, db, "--kubeconfig", kubeconfig); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !strings.Contains(live["report"], `"Unused"`) || !strings.Contains(live["generate"], `"dropped"`) {
+			t.Fatal("the fixture has nothing Unused to report, or nothing to drop")
+		}
+
+		api.Close()
+		for cmd, want := range live {
+			if got, err := runJSON(cmd, db, "--rbac", "stored"); err != nil || got != want {
+				t.Errorf("%s --rbac stored: %v; the output differs from the one read from the API", cmd, err)
+			}
+			if _, err := runJSON(cmd, db, "--kubeconfig", kubeconfig); err == nil {
+				t.Errorf("%s --rbac live read the cluster after it was gone", cmd)
+			}
+		}
+	})
+}
+
+// RBAC read from the API longer ago than --max-rbac-age is refused with its
+// age, and prints nothing. The machine's own clock, a day off either way,
+// changes neither the refusal nor what is reported within the limit.
+func TestOldStoredRBACIsRefused(t *testing.T) {
+	eachStore(t, func(t *testing.T, db string) {
+		read := time.Now().Add(-20 * time.Minute)
+		seedStored(t, db, read, read)
+		var reports []report.Report
+		for _, skew := range []time.Duration{0, -24 * time.Hour, 24 * time.Hour} {
+			for _, cmd := range []string{"report", "generate"} {
+				out, err := runStored(t, cmd, db, skew)
+				want := fmt.Sprintf(`%s: read RBAC snapshot: the stored RBAC of cluster "fixture" was last read from the API at %s, 20m ago`, cmd, report.Stamp(read))
+				if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "--max-rbac-age 1h") || out != "" {
+					t.Errorf("%s, clock off by %v: %v, printed %d bytes; want a refusal that starts %q", cmd, skew, err, len(out), want)
+				}
+			}
+			out, err := runStored(t, "report", db, skew, "--max-rbac-age", "1h")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r report.Report
+			if err := json.Unmarshal([]byte(out), &r); err != nil {
+				t.Fatal(err)
+			}
+			r.GeneratedAt = time.Time{}
+			reports = append(reports, r)
+		}
+		if reports[0].Summary.Unused == 0 || len(reports[0].Warnings) > 0 {
+			t.Errorf("within the limit: summary %+v, warnings %q", reports[0].Summary, reports[0].Warnings)
+		}
+		for _, r := range reports[1:] {
+			if !reflect.DeepEqual(r, reports[0]) {
+				t.Errorf("the machine's clock changed the report: summary %+v, warnings %q", r.Summary, r.Warnings)
+			}
+		}
+	})
+}
+
+// A cluster whose collector stored no RBAC, or stored it under a later time
+// than the database has now, is refused.
+func TestStoredRBACOfNoKnownAgeIsRefused(t *testing.T) {
+	eachStore(t, func(t *testing.T, db string) {
+		seedStored(t, db, time.Now(), time.Time{})
+		if _, err := runStored(t, "report", db, 0); err == nil || !strings.Contains(err.Error(), `holds no stored RBAC of cluster "fixture": run its collector with --publish-snapshot`) {
+			t.Errorf("no stored RBAC: %v", err)
+		}
+		seedStored(t, db, time.Now(), time.Now().Add(time.Hour))
+		if _, err := runStored(t, "report", db, 0, "--max-rbac-age", "1000h"); err == nil || !strings.Contains(err.Error(), "after the database's own time, so its age is not known") {
+			t.Errorf("RBAC dated in an hour: %v", err)
+		}
+	})
+}
+
+// RBAC checked 10 seconds ago beside a log that ended a day ago is fresh
+// enough to read and too new for the log: the report is held, also on a
+// machine whose clock stands at the log's end.
+func TestStoredRBACNewerThanTheLogHoldsTheReport(t *testing.T) {
+	eachStore(t, func(t *testing.T, db string) {
+		read := time.Now().Add(-10 * time.Second)
+		end := read.Add(-24 * time.Hour)
+		seedStored(t, db, end, read)
+		why := "The audit log ends at " + report.Stamp(end) + ", 24h before RBAC was read"
+		for _, skew := range []time.Duration{0, -24 * time.Hour} {
+			out, err := runStored(t, "report", db, skew, "--max-rbac-age", "1m")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r report.Report
+			if err := json.Unmarshal([]byte(out), &r); err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Warnings) == 0 || !strings.HasPrefix(r.Warnings[0], why) {
+				t.Errorf("clock off by %v: warnings %q, want first %q", skew, r.Warnings, why)
+			}
+			if count, _ := verdicts(r); count[rbac.Unused]+count[rbac.Redundant] > 0 || len(r.RemovableBindings) > 0 {
+				t.Errorf("clock off by %v: verdicts %v, removable %v; want nothing proposed", skew, count, r.RemovableBindings)
+			}
+			if out, err = runStored(t, "generate", db, skew); err != nil {
+				t.Fatal(err)
+			}
+			var ps report.Plans
+			if err := json.Unmarshal([]byte(out), &ps); err != nil {
+				t.Fatal(err)
+			}
+			if len(ps.Plans) == 0 {
+				t.Errorf("generate, clock off by %v: no plan says why", skew)
+			}
+			for _, p := range ps.Plans {
+				if !strings.HasPrefix(p.Skipped, why) || len(p.Dropped)+len(p.Narrowed) > 0 {
+					t.Errorf("generate, clock off by %v: %s skipped %q, dropped %v, narrowed %v", skew, p.Subject, p.Skipped, p.Dropped, p.Narrowed)
+				}
+			}
+		}
+	})
+}
+
+// Flags that the RBAC's place gives no meaning are refused, not dropped.
+func TestRBACFlags(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "kbg.db")
+	seedStored(t, db, time.Now(), time.Now())
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--rbac", "file"}, "--rbac must be live or stored"},
+		{[]string{"--max-rbac-age", "1h"}, "--max-rbac-age does not apply to --rbac live"},
+		{[]string{"--rbac", "live", "--snapshot-file", fixtureSnapshot}, "--snapshot-file does not apply to --rbac live"},
+		{[]string{"--rbac", "stored", "--snapshot-file", fixtureSnapshot}, "--snapshot-file does not apply to --rbac stored"},
+		{[]string{"--rbac", "stored", "--kubeconfig", "x"}, "--kubeconfig does not apply to --rbac stored"},
+		{[]string{"--rbac", "stored", "--context", "x"}, "--context does not apply to --rbac stored"},
+		{[]string{"--rbac", "stored", "--max-rbac-age", "0s"}, "--max-rbac-age must be positive"},
+	} {
+		args := append([]string{"--db", db, "--cluster", "fixture"}, tc.args...)
+		var out bytes.Buffer
+		if err := runReport(context.Background(), args, &out); err == nil || !strings.Contains(err.Error(), tc.want) || out.Len() > 0 {
+			t.Errorf("report %q: %v, want %q", tc.args, err, tc.want)
+		}
+		if err := runGenerate(context.Background(), append(args, "--all"), &out); err == nil || !strings.Contains(err.Error(), tc.want) || out.Len() > 0 {
+			t.Errorf("generate %q: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+}

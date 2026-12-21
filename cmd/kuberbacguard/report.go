@@ -58,13 +58,15 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 // inputs are the flags that say where report and generate read the usage,
 // the exceptions and the RBAC snapshot from.
 type inputs struct {
-	db, dbPasswordFile, cluster, kubeconfig, kubeContext, snapshotFile *string
-	ignoreExceptions                                                   *bool
-	maxAuditLag                                                        *time.Duration
+	fs                                                                       *flag.FlagSet
+	db, dbPasswordFile, cluster, kubeconfig, kubeContext, snapshotFile, rbac *string
+	ignoreExceptions                                                         *bool
+	maxAuditLag, maxRBACAge                                                  *time.Duration
 }
 
 func inputFlags(fs *flag.FlagSet) inputs {
 	return inputs{
+		fs:               fs,
 		db:               fs.String("db", "kuberbacguard.db", "database written by collect: a SQLite file, or a postgres://user@host/db URL without a password"),
 		dbPasswordFile:   fs.String("db-password-file", "", "file holding the password of a postgres:// --db (default: PGPASSWORD)"),
 		cluster:          fs.String("cluster", "default", "cluster name used by collect"),
@@ -74,7 +76,37 @@ func inputFlags(fs *flag.FlagSet) inputs {
 		ignoreExceptions: fs.Bool("ignore-exceptions", false, "treat permissions that exceptions keep as Unused, as if no exception existed"),
 		maxAuditLag: fs.Duration("max-audit-lag", 15*time.Minute,
 			"propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it"),
+		rbac: fs.String("rbac", "live", "where RBAC is read from: live (the API) or stored (--db, where collect --publish-snapshot keeps it, with no route to the cluster)"),
+		maxRBACAge: fs.Duration("max-rbac-age", 15*time.Minute,
+			"with --rbac stored: refuse RBAC that the collector last read from the API longer ago than this, by the database's clock"),
 	}
+}
+
+// check refuses flags that contradict each other, so none is dropped
+// without a word.
+func (in inputs) check() error {
+	var set []string
+	in.fs.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
+	misplaced := map[string][]string{"live": {"max-rbac-age"}, "stored": {"snapshot-file", "kubeconfig", "context"}}
+	if slices.Contains(set, "rbac") { // --snapshot-file replaces the default only
+		misplaced["live"] = append(misplaced["live"], "snapshot-file")
+	}
+	names, ok := misplaced[*in.rbac]
+	if !ok {
+		return errors.New("--rbac must be live or stored")
+	}
+	for _, n := range names {
+		if slices.Contains(set, n) {
+			return fmt.Errorf("--%s does not apply to --rbac %s", n, *in.rbac)
+		}
+	}
+	if *in.maxAuditLag <= 0 {
+		return errors.New("--max-audit-lag must be positive")
+	}
+	if *in.maxRBACAge <= 0 {
+		return errors.New("--max-rbac-age must be positive")
+	}
+	return nil
 }
 
 type loaded struct {
@@ -88,11 +120,12 @@ type loaded struct {
 }
 
 // load reads the usage and the exceptions in force from the database and
-// the RBAC snapshot from the file or the API; cmd prefixes its errors.
+// the RBAC snapshot from the file, the API or the database; cmd prefixes its
+// errors.
 func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	var l loaded
-	if *in.maxAuditLag <= 0 {
-		return l, usageError{cmd, errors.New("--max-audit-lag must be positive")}
+	if err := in.check(); err != nil {
+		return l, usageError{cmd, err}
 	}
 	st, err := store.OpenReadOnly(*in.db, store.PasswordFile(*in.dbPasswordFile))
 	if err != nil {
@@ -117,23 +150,48 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 		l.exceptions = rbac.ActiveExceptions(all, now())
 	}
 
-	if *in.snapshotFile != "" {
+	var readAt time.Time // stays zero for a file, which has no time it was read at: the report says so instead
+	switch {
+	case *in.snapshotFile != "":
 		l.snap, err = kube.ReadSnapshotFile(*in.snapshotFile)
-	} else {
+	case *in.rbac == "stored":
+		l.snap, readAt, err = in.storedRBAC(ctx, st)
+	default:
 		cs, cerr := kube.Client(*in.kubeconfig, *in.kubeContext)
 		if cerr != nil {
 			return l, fmt.Errorf("%s: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cmd, cerr)
 		}
 		l.snap, err = loadSnapshot(ctx, cs)
+		readAt = now()
 	}
 	if err != nil {
 		return l, fmt.Errorf("%s: read RBAC snapshot: %w", cmd, err)
 	}
-	// a file has no time it was read at: the report says so instead
-	if why := report.AuditLag(l.window, now(), *in.maxAuditLag); *in.snapshotFile == "" && why != "" {
+	if why := report.AuditLag(l.window, readAt, *in.maxAuditLag); why != "" {
 		l.hold = []string{why}
 	}
 	return l, nil
+}
+
+// storedRBAC returns the RBAC the cluster's collector stored, and when it was
+// last read from the API. It refuses one older than --max-rbac-age, since
+// the grants may have changed. The database says how old it is, so this
+// machine's clock does not matter.
+func (in inputs) storedRBAC(ctx context.Context, st store.Reader) (rbac.Snapshot, time.Time, error) {
+	s, found, err := st.Snapshot(ctx, *in.cluster)
+	switch {
+	case err != nil:
+	case !found:
+		err = fmt.Errorf("%s holds no stored RBAC of cluster %q: run its collector with --publish-snapshot, or pass --rbac live", *in.db, *in.cluster)
+	case s.Age < 0:
+		err = fmt.Errorf("the stored RBAC of cluster %q is dated %s, after the database's own time, so its age is not known: the collector dates it again at its next refresh",
+			*in.cluster, report.Stamp(s.CheckedAt))
+	case s.Age > *in.maxRBACAge:
+		err = fmt.Errorf("the stored RBAC of cluster %q was last read from the API at %s, %s ago, so the grants may have changed: "+
+			"check that its collector runs with --publish-snapshot and reaches the API, or pass --max-rbac-age %dh to accept that",
+			*in.cluster, report.Stamp(s.CheckedAt), analyze.Short(s.Age), s.Age/time.Hour+1)
+	}
+	return s.RBAC, s.CheckedAt, err
 }
 
 // writeOutput runs write on the file at path, or on stdout when path is
