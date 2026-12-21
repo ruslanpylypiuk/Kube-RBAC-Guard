@@ -202,6 +202,60 @@ func TestPlanSkipsHiddenIdentitiesAndTakenNames(t *testing.T) {
 	}
 }
 
+// A plan is refused when applying it would rewrite a role others are bound
+// to, and for a group, which makes no request of its own.
+func TestPlanRefusesToChangeOthersAccess(t *testing.T) {
+	name := rbac.PlanName(alice)
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("reader", podsRead), clusterRole(name, podsRead)},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{
+			crb("alice", "reader", userSubject("alice")),
+			crb("ops", "reader", rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "ops"}),
+		},
+		RoleBindings: []rbacv1.RoleBinding{roleBinding("app", "shared", name, userSubject("bob"))},
+	}
+	if p := planFor(t, s, nil, alice); !strings.Contains(p.Skipped, "RoleBinding app/shared binds others to ClusterRole "+name) || len(p.Roles)+len(p.Leave) != 0 {
+		t.Errorf("alice: skipped %q, roles %+v, leave %+v", p.Skipped, p.Roles, p.Leave)
+	}
+	if p := planFor(t, s, nil, rbac.Subject{Kind: rbac.KindGroup, Name: "ops"}); p.Skipped != "only a User or a ServiceAccount makes requests of its own" {
+		t.Errorf("group: skipped %q", p.Skipped)
+	}
+}
+
+// A recorded request no grant allows now is not copied into the new roles,
+// and the plan says how many kinds it leaves out.
+func TestPlanNotesRequestsNoGrantAllowsNow(t *testing.T) {
+	s := rbac.Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{clusterRole("reader", podsRead)},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("alice", "reader", userSubject("alice"))},
+	}
+	pods := use(alice, "get", "", "pods", "app")
+	for _, c := range []struct {
+		usage []rbac.Usage
+		note  string
+	}{
+		{[]rbac.Usage{pods}, ""},
+		{[]rbac.Usage{pods, use(alice, "delete", "", "secrets", "app")}, "1 recorded kind of request matches no grant it holds now"},
+		{[]rbac.Usage{pods, use(alice, "delete", "", "secrets", "app"), use(alice, "create", "", "configmaps", "app")},
+			"2 recorded kinds of request match no grant it holds now"},
+	} {
+		p := planFor(t, s, c.usage, alice)
+		notes := strings.Join(p.Notes, "\n")
+		if c.note == "" && strings.Contains(notes, "matches no grant") || !strings.Contains(notes, c.note) {
+			t.Errorf("%d requests: notes %q, want %q", len(c.usage), p.Notes, c.note)
+		}
+		for _, req := range []rbac.Request{{Verb: "delete", Resource: "secrets", ResourceRequest: true},
+			{Verb: "create", Resource: "configmaps", ResourceRequest: true}} {
+			if roleAllows(roleIn(p, "app"), req) || roleAllows(roleIn(p, ""), req) {
+				t.Errorf("%d requests: the new roles allow %s %s, which alice does not hold", len(c.usage), req.Verb, req.Resource)
+			}
+		}
+		if !roleAllows(roleIn(p, "app"), rbac.Request{Verb: "get", Resource: "pods", ResourceRequest: true}) {
+			t.Errorf("%d requests: the new role in app drops get pods", len(c.usage))
+		}
+	}
+}
+
 // Applying a plan and generating again, while the new objects are younger
 // than the window, changes nothing: the plan's own objects are replaced in
 // place with their rules, not left or kept aside.

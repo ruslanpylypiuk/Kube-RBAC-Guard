@@ -137,6 +137,11 @@ func TestWebhookBusyAnswers429(t *testing.T) {
 // shapes at once stay well inside the chart's 128 MiB limit. The numbers are
 // recorded in docs/deploy.md.
 func TestWebhookPeakMemoryAtLimits(t *testing.T) {
+	if raceBuild {
+		// Race instrumentation doubles some of these peaks and makes the test
+		// 15 times slower; the budget is for the build that ships.
+		t.Skip("measures the memory of a build without -race")
+	}
 	const budget = 96 << 20
 	// The margin leaves room for the per-request auditID prefix below.
 	for _, shape := range batchShapes(defaultMaxBodyBytes - 8<<10) {

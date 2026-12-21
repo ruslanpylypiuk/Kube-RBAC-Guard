@@ -59,6 +59,7 @@ func heldProblems(free, res Result, plans []rbac.Plan, hold []string) []string {
 // Narrow first row and no plan. Every verdict the hold does not change, Used,
 // Excepted and Unobservable with their reasons, reads as it did without it.
 func TestHoldProposesNothing(t *testing.T) {
+	t.Parallel()
 	const seed, cases = 20261220, 500
 	hold := []string{"RBAC was last read at Dec 14 09:58 UTC, and reads have failed since: the grants may have changed"}
 	p := newPipeline(t)

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,6 +34,8 @@ type fakeIssuer struct {
 	srv  *httptest.Server
 	key  *ecdsa.PrivateKey
 	down atomic.Bool
+	// forger, when set, signs ID tokens in place of key, under its key ID.
+	forger atomic.Pointer[ecdsa.PrivateKey]
 
 	mu    sync.Mutex
 	codes map[string]grant
@@ -109,7 +112,11 @@ func (f *fakeIssuer) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims, _ := json.Marshal(g.claims)
-	idToken := oidctest.SignIDToken(f.key, "k1", oidc.ES256, string(claims))
+	key := f.key
+	if k := f.forger.Load(); k != nil {
+		key = k
+	}
+	idToken := oidctest.SignIDToken(key, "k1", oidc.ES256, string(claims))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "expires_in": 300, "id_token": idToken})
 }
@@ -391,6 +398,38 @@ func TestOIDCCallbackAttacks(t *testing.T) {
 	}
 }
 
+// The token's signature, issuer, audience and expiry are what make the
+// sign-in the issuer's: a token failing any of them gets no session.
+func TestOIDCRefusesTokensItCannotVerify(t *testing.T) {
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		claims map[string]any
+		forge  bool
+	}{
+		{name: "for another client", claims: map[string]any{"aud": "other-client"}},
+		{name: "from another issuer", claims: map[string]any{"iss": "https://issuer.example.com"}},
+		{name: "expired", claims: map[string]any{"exp": time.Now().Add(-time.Minute).Unix()}},
+		{name: "signed by another key", forge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOIDC(t, nil)
+			if tc.forge {
+				f.issuer.forger.Store(other)
+			}
+			claims := maps.Clone(alice)
+			maps.Copy(claims, tc.claims)
+			w := f.signIn("/", claims)
+			if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "the ID token is not valid") || cookieFrom(w, sessionCookie) != nil {
+				t.Fatalf("%d %q, session %v", w.Code, w.Body, cookieFrom(w, sessionCookie))
+			}
+		})
+	}
+}
+
 func TestOIDCSessionCookie(t *testing.T) {
 	f := newOIDC(t, nil)
 	s := cookieFrom(f.signIn("/", alice), sessionCookie)
@@ -402,6 +441,11 @@ func TestOIDCSessionCookie(t *testing.T) {
 	tampered := &http.Cookie{Name: sessionCookie, Value: string(b)}
 	if w := f.get("/api/v1/view", tampered); w.Code != http.StatusUnauthorized {
 		t.Errorf("tampered session: %d", w.Code)
+	}
+	for _, v := range []string{"AA", "not base64!"} {
+		if w := f.get("/api/v1/view", &http.Cookie{Name: sessionCookie, Value: v}); w.Code != http.StatusUnauthorized {
+			t.Errorf("session %q: %d", v, w.Code)
+		}
 	}
 	login, _ := f.o.sealer.seal(loginCookie, session{Subject: "x", Expires: f.now.Add(time.Hour).Unix()})
 	if w := f.get("/api/v1/view", &http.Cookie{Name: sessionCookie, Value: login}); w.Code != http.StatusUnauthorized {

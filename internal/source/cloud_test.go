@@ -575,3 +575,37 @@ func TestCloudCursorIsVersioned(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestCloudRefusesWhatItCannotTrust(t *testing.T) {
+	noClock := searchFunc(func(context.Context, int64, int64, string) (Page, error) { return Page{}, nil })
+	for _, tc := range []struct {
+		name   string
+		set    func(*Cloud)
+		cursor []byte
+		want   string
+	}{
+		{name: "negative margin", set: func(c *Cloud) { c.Lateness.Margin = -time.Second }, want: "need 0 <= margin < settle < late"},
+		{name: "settle within the margin", set: func(c *Cloud) { c.Lateness.Settle = c.Lateness.Margin }, want: "need 0 <= margin < settle < late"},
+		{name: "late before settle", set: func(c *Cloud) { c.Lateness.Late = c.Lateness.Settle }, want: "need 0 <= margin < settle < late"},
+		{name: "cut cursor", cursor: []byte(`{"v":`), want: "decode cloud cursor"},
+		{name: "no Date header", set: func(c *Cloud) { c.Search = noClock }, want: "without its clock (Date header)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeLog{now: cloudT0}
+			r := &cloudRun{}
+			c := newCloud(f, r, lateness)
+			if tc.set != nil {
+				tc.set(c)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			err := c.Run(ctx, rbac.Cursor{Position: tc.cursor}, r.emit(f))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if len(r.ids) > 0 || len(r.commits) > 0 {
+				t.Errorf("emitted %v and committed %d times before refusing", r.ids, len(r.commits))
+			}
+		})
+	}
+}

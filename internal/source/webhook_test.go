@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -354,5 +355,109 @@ func TestRecentForgetsOldestFirst(t *testing.T) {
 	r.add("d")
 	if r.has("b") || !r.has("c") || !r.has("d") {
 		t.Fatal("second eviction did not drop b")
+	}
+}
+
+// A pair caught mid-renewal, a certificate that does not parse, keeps the
+// last good one served, and the next good pair is served once it lands.
+func TestWebhookKeepsTheLastGoodCertificate(t *testing.T) {
+	dir := t.TempDir()
+	first := x509.NewCertPool()
+	first.AppendCertsFromPEM(writeSelfSigned(t, dir))
+	var mu sync.Mutex
+	var logged []string
+	w := &Webhook{CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key"),
+		Logf: func(format string, args ...any) {
+			mu.Lock()
+			logged = append(logged, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}}
+	addr := strings.TrimSuffix(strings.TrimPrefix(serve(t, w, &hookRecorder{}, "https"), "https://"), "/")
+	handshake := func(roots *x509.CertPool) error {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	}
+	if err := handshake(first); err != nil {
+		t.Fatalf("first certificate: %v", err)
+	}
+	// Each write moves the files' times on, so a filesystem with whole-second
+	// times still shows them changed.
+	touch := func(after time.Duration) {
+		t.Helper()
+		for _, f := range []string{w.CertFile, w.KeyFile} {
+			if err := os.Chtimes(f, time.Now().Add(after), time.Now().Add(after)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.WriteFile(w.CertFile, []byte("half-written\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	touch(time.Minute)
+	if err := handshake(first); err != nil {
+		t.Fatalf("with a broken certificate file: %v; the previous certificate must still be served", err)
+	}
+	mu.Lock()
+	warned := slices.ContainsFunc(logged, func(s string) bool {
+		return strings.HasPrefix(s, "could not reload the TLS key pair, serving the previous one")
+	})
+	mu.Unlock()
+	if !warned {
+		t.Errorf("no warning of the failed reload in %q", logged)
+	}
+	second := x509.NewCertPool()
+	second.AppendCertsFromPEM(writeSelfSigned(t, dir))
+	touch(2 * time.Minute)
+	if err := handshake(second); err != nil {
+		t.Fatalf("after the renewal landed: %v", err)
+	}
+}
+
+// Run refuses to start without a commit, a loadable key pair or its port,
+// rather than receive batches it cannot keep.
+func TestWebhookRunRefusesWhatItCannotServe(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	commit := func(context.Context) error { return nil }
+	dir := t.TempDir()
+	for name, c := range map[string]struct {
+		w    *Webhook
+		want string
+	}{
+		"no commit":   {&Webhook{Listen: "127.0.0.1:0"}, "webhook: Commit is required"},
+		"no key pair": {&Webhook{Listen: "127.0.0.1:0", Commit: commit, CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key")}, "webhook: load TLS key pair: open "},
+		"port in use": {&Webhook{Listen: busy.Addr().String(), Commit: commit}, "address already in use"},
+	} {
+		// A Run that wrongly starts serving returns nil at the deadline.
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := c.w.Run(ctx, rbac.Cursor{}, func(*auditv1.Event, rbac.Cursor) error { return nil })
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+// The API server sends an empty batch with items null; it is acknowledged
+// and adds nothing.
+func TestWebhookAcknowledgesAnEmptyBatch(t *testing.T) {
+	rec := &hookRecorder{}
+	url := serve(t, &Webhook{}, rec, "http")
+	for _, body := range []string{
+		`{"kind":"EventList","apiVersion":"audit.k8s.io/v1","metadata":{},"items":null}`,
+		`{"kind":"EventList","apiVersion":"audit.k8s.io/v1","metadata":{},"items":[]}`,
+	} {
+		if code := post(t, http.DefaultClient, url, []byte(body)); code != http.StatusOK {
+			t.Errorf("%s: %d", body, code)
+		}
+	}
+	if len(rec.events) != 0 || fmt.Sprint(rec.batches) != "[true true]" {
+		t.Errorf("events %d, batches %v", len(rec.events), rec.batches)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -164,6 +165,44 @@ func TestCloudWatchErrors(t *testing.T) {
 		if errors.As(err, &retry) != tc.retryable || !strings.Contains(err.Error(), tc.errType) {
 			t.Errorf("%d %s: err %v, retryable %v", tc.status, tc.errType, err, errors.As(err, &retry))
 		}
+	}
+}
+
+// CloudWatch may answer without an event ID. The ID made in its place must
+// be the same on every search, or overlapping searches count a request twice,
+// and must differ between streams, or one stream's request hides another's.
+func TestCloudWatchNamesRecordsWithoutAnID(t *testing.T) {
+	now := cloudT0.Add(time.Hour)
+	same := rec("", cloudT0, time.Second, "get")
+	recs := []Record{same, same, rec("kept", cloudT0.Add(time.Minute), time.Second, "list")}
+	cw := newCloudWatch(t, &fakeCloudWatch{log: &fakeLog{now: now, records: recs}})
+	ids := func() []string {
+		page, err := cw.Search(context.Background(), cloudT0.UnixMilli(), now.UnixMilli(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, r := range page.Records {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+	first, again := ids(), ids()
+	if len(first) != 3 || first[0] == "" || first[0] == first[1] || len(first[0]) != 24 || first[2] != "kept" {
+		t.Fatalf("ids %q: want two distinct made-up IDs for the two streams and the given one kept", first)
+	}
+	if !slices.Equal(first, again) {
+		t.Fatalf("ids changed between searches: %q, then %q", first, again)
+	}
+}
+
+func TestCloudWatchCanceledSearchIsNotRetried(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := newCloudWatch(t, &fakeCloudWatch{log: &fakeLog{now: cloudT0}}).Search(ctx, 0, 1, "")
+	var retry *RetryableError
+	if !errors.Is(err, context.Canceled) || errors.As(err, &retry) {
+		t.Fatalf("err = %v, want the context's error and no retry", err)
 	}
 }
 

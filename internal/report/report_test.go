@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -363,6 +364,74 @@ func TestConfidenceStatesCoverage(t *testing.T) {
 	w.Gaps = nil
 	if full := Build(analyze.Result{Window: w}, start).Confidence[0]; strings.Contains(full, "covers") {
 		t.Errorf("a window with no gap states its coverage: %q", full)
+	}
+}
+
+// Each cause of lost data gets its own line, since what it hid may read
+// Unused; a window that lost nothing, or lost it outside the window, gets
+// none.
+func TestDataLossNamesEachCause(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(h int) time.Time { return start.Add(time.Duration(h) * time.Hour) }
+	gaps := func(gs ...rbac.Gap) func(*rbac.Window) { return func(w *rbac.Window) { w.Gaps = gs } }
+	var seven []rbac.Gap
+	for h := range 7 {
+		seven = append(seven, rbac.Gap{From: at(2 * h), To: at(2*h + 1), Msg: "audit.log was replaced"})
+	}
+	for _, c := range []struct {
+		name string
+		edit func(*rbac.Window)
+		want string // empty: no line
+	}{
+		{"nothing lost", func(*rbac.Window) {}, ""},
+		{"no object names", func(w *rbac.Window) { w.NamedResources = nil }, "Object names were not recorded, so every grant with resourceNames is Unobservable."},
+		{"an unread stretch", gaps(rbac.Gap{From: at(2), To: at(3), Msg: "audit.log was replaced"}),
+			"could not read 1 part of the log; activity in those gaps is missing and may show as Unused: Dec 1 02:00 to 03:00 UTC: audit.log was replaced"},
+		{"unread from a time on", gaps(rbac.Gap{From: at(40), Msg: "the collector stopped"}), "may show as Unused: from Dec 2 16:00 UTC: the collector stopped"},
+		{"unread at no known time", gaps(rbac.Gap{Msg: "saved positions were dropped"}), "may show as Unused: saved positions were dropped"},
+		{"seven unread stretches", gaps(seven...), "could not read 7 parts of the log"},
+		{"an unread stretch after the window", gaps(rbac.Gap{From: at(50), To: at(60), Msg: "later"}), ""},
+		{"one kind of request missing", gaps(rbac.Gap{From: at(5), To: at(9), Class: "verb:get", Msg: "no get requests"}),
+			"1 stretch of the log lacks one kind of request while others arrived; permissions of that kind read Unobservable: Dec 1 05:00 to 09:00 UTC (get): no get requests"},
+		{"one truncated line", func(w *rbac.Window) { w.EventsTruncated = 1 }, "1 log line was cut short by the log service"},
+		{"truncated lines", func(w *rbac.Window) { w.EventsTruncated = 3 }, "3 log lines were cut short by the log service"},
+		{"late records unread", func(w *rbac.Window) { w.Settled = at(47) },
+			"Records dated after Dec 2 23:00 UTC that reached the log late are not read yet; requests in them may show as Unused until they are."},
+		{"late records read to the end", func(w *rbac.Window) { w.Settled = w.End }, ""},
+		{"malformed lines and events", func(w *rbac.Window) { w.Sources, w.EventsMalformed = []string{"file", "webhook"}, 1 },
+			"1 log line or webhook event was not a valid audit event and was skipped."},
+	} {
+		w := rbac.Window{Start: at(0), End: at(48), NamedResources: []rbac.NamedResource{{}}}
+		c.edit(&w)
+		got := DataLoss(w)
+		switch {
+		case c.want == "" && len(got) != 0:
+			t.Errorf("%s: %q, want no line", c.name, got)
+		case c.want != "" && (len(got) != 1 || !strings.Contains(got[0], c.want)):
+			t.Errorf("%s: %q, want one line with %q", c.name, got, c.want)
+		}
+	}
+	if got := DataLoss(rbac.Window{Start: at(0), End: at(48), NamedResources: []rbac.NamedResource{{}}, Gaps: seven}); !strings.HasSuffix(got[0], "UTC: audit.log was replaced; and 2 more") {
+		t.Errorf("seven gaps list five and the rest as a count: %q", got[0])
+	}
+}
+
+// Requests no binding accounts for suggest a snapshot of another cluster;
+// the warning counts the subjects and names the first five.
+func TestUnboundSubjectsAreCountedAndNamed(t *testing.T) {
+	var subjects []rbac.Subject
+	for i := range 7 {
+		subjects = append(subjects, rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: fmt.Sprint("app-", i)})
+	}
+	want := "7 subjects made allowed requests but no binding in the RBAC snapshot names them or a group they were seen in: " +
+		"ServiceAccount:demo/app-0, ServiceAccount:demo/app-1, ServiceAccount:demo/app-2, ServiceAccount:demo/app-3, ServiceAccount:demo/app-4, and 2 more. " +
+		"Check that the snapshot is of the cluster the audit log came from."
+	r := Build(analyze.Result{Window: rbac.Window{Cluster: "c", EventsSeen: 7, EventsCounted: 7}, Unbound: subjects}, time.Time{})
+	if !slices.Contains(r.Warnings, want) {
+		t.Errorf("warnings %q, want %q", r.Warnings, want)
+	}
+	if r := Build(analyze.Result{Window: rbac.Window{Cluster: "c", EventsSeen: 7, EventsCounted: 7}}, time.Time{}); len(r.Warnings) != 0 {
+		t.Errorf("every request accounted for, yet warnings %q", r.Warnings)
 	}
 }
 

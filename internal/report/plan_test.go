@@ -218,3 +218,43 @@ func jsonPatch(subjects []rbacv1.Subject, patch []byte) ([]rbacv1.Subject, error
 	}
 	return out, nil
 }
+
+// The steps follow what the plan holds: no apply when it creates nothing, no
+// patch when it leaves nothing, a cluster-wide check when every binding it
+// touches is cluster-wide, and none at all when it was skipped.
+func TestStepsFollowWhatThePlanHolds(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	id := rbac.Subject{Kind: rbac.KindUser, Name: "alice"}
+	crb := rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: "admins"}
+	leave := []rbac.Leave{{Binding: crb, Role: rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: "admin"},
+		Entries: []rbac.Entry{{Index: 0, Subject: userBinding("alice")}}, Delete: true}}
+	roles := []rbac.PlannedRole{{Rules: []rbac.PlannedRule{{Rule: rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"pods"}}, Verdict: rbac.Used}}}}
+	for _, c := range []struct {
+		name string
+		plan rbac.Plan
+		want [][]string // the first two arguments of each step's commands
+	}{
+		{"creates only", rbac.Plan{Subject: id, Name: "p", Roles: roles}, [][]string{{"apply -f"}, {"get clusterrolebindings,rolebindings"}}},
+		{"leaves only, cluster-wide", rbac.Plan{Subject: id, Name: "p", Leave: leave},
+			[][]string{{"patch clusterrolebinding/admins"}, {"auth can-i"}, {"patch clusterrolebinding/admins"}, {"delete clusterrolebinding/admins"}}},
+		{"skipped", rbac.Plan{Subject: id, Name: "p", Roles: roles, Leave: leave, Skipped: "only a User or a ServiceAccount makes requests of its own"}, nil},
+	} {
+		var got [][]string
+		for _, s := range steps(c.plan, "plan.yaml") {
+			var cmds []string
+			for _, line := range s.Commands {
+				args := run(t, line)
+				cmds = append(cmds, strings.Join(args[:2], " "))
+				if args[0] == "auth" && slices.Contains(args, "-n") {
+					t.Errorf("%s: a cluster-wide plan checks one namespace: %q", c.name, args)
+				}
+			}
+			got = append(got, cmds)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: steps %q, want %q", c.name, got, c.want)
+		}
+	}
+}

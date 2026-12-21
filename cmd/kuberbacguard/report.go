@@ -47,15 +47,12 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 		report.FromFile(&r)
 	}
 
-	w, done, err := output(*out, stdout)
-	if err != nil {
-		return err
-	}
-	defer done()
-	if *format == "json" {
-		return report.WriteJSON(w, r)
-	}
-	return report.WriteMarkdown(w, r)
+	return writeOutput(*out, stdout, func(w io.Writer) error {
+		if *format == "json" {
+			return report.WriteJSON(w, r)
+		}
+		return report.WriteMarkdown(w, r)
+	})
 }
 
 // inputs are the flags that say where report and generate read the usage,
@@ -138,17 +135,17 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	return l, nil
 }
 
-// output is the file at path, or stdout when path is empty, and what
-// closes it.
-func output(path string, stdout io.Writer) (io.Writer, func(), error) {
+// writeOutput runs write on the file at path, or on stdout when path is
+// empty. A file that fails to close may be cut short, so that fails too.
+func writeOutput(path string, stdout io.Writer, write func(io.Writer) error) error {
 	if path == "" {
-		return stdout, func() {}, nil
+		return write(stdout)
 	}
 	f, err := os.Create(path) //nolint:gosec // G304: the path is an operator-supplied flag
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	return f, func() { f.Close() }, nil
+	return errors.Join(write(f), f.Close())
 }
 
 // otherClusters names the clusters the database has events for, when the

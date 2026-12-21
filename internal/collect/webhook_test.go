@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -49,7 +51,7 @@ func startWebhook(t *testing.T, st Store, opts ...func(*source.Webhook)) *webhoo
 		o(w)
 	}
 	c := New(Config{Cluster: "kind", SourceID: w.ID(), FlushInterval: time.Hour}, st)
-	w.Commit, w.Batch = c.Flush, c.RecordBatch
+	w.Commit, w.Batch, w.Throttled = c.Flush, c.RecordBatch, c.RecordThrottled
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &webhookRun{url: "http://" + ln.Addr().String() + "/", stop: cancel, done: make(chan error, 1)}
 	go func() { r.done <- c.Run(ctx, w) }()
@@ -220,6 +222,38 @@ func TestWebhookRejectedBatchesAreRecorded(t *testing.T) {
 	_, w := result(t, st)
 	if w.WebhookBatches != (rbac.WebhookBatches{Received: 1, Rejected: 1}) || w.EventsSeen != int64(len(valid)) {
 		t.Fatalf("window = %+v", w)
+	}
+}
+
+// A delivery refused with 429 while a slow sender holds the only slot is
+// recorded, so the report can warn that a batch refused every time is lost.
+func TestWebhookThrottledDeliveriesAreRecorded(t *testing.T) {
+	st := openStore(t, t.TempDir())
+	run := startWebhook(t, st, func(w *source.Webhook) { w.MaxConcurrent, w.BusyWait = 1, 20*time.Millisecond })
+	body := eventList(stream(2))
+	slow, err := net.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(run.url, "http://"), "/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Close()
+	fmt.Fprintf(slow, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body[:10])
+	code := 0
+	for deadline := time.Now().Add(5 * time.Second); code != http.StatusTooManyRequests && time.Now().Before(deadline); {
+		code = run.post(t, body) // until the slow sender holds the slot
+	}
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("a delivery while the only slot is held = %d", code)
+	}
+	if _, err := slow.Write(body[10:]); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := io.ReadAll(slow); err != nil || !strings.HasPrefix(string(reply), "HTTP/1.1 200") {
+		t.Fatalf("the slow delivery: %.40q, %v", reply, err)
+	}
+	run.finish(t)
+	_, w := result(t, st)
+	if w.WebhookBatches.Throttled < 1 || w.WebhookBatches.Received < 1 || w.EventsSeen != 2 {
+		t.Fatalf("window %+v, want a throttled delivery and the slow batch's 2 events", w.WebhookBatches)
 	}
 }
 

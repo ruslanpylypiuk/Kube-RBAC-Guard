@@ -172,6 +172,57 @@ func TestExpandGrantsSubjects(t *testing.T) {
 	}
 }
 
+// The authorizer honours a Role only through a RoleBinding, and only
+// subjects and role kinds it knows; anything else grants nothing, or the
+// report would call a permission no one holds Unused.
+func TestExpandGrantsOnlyWhatTheAuthorizerHonours(t *testing.T) {
+	alice := rbacv1.Subject{Kind: rbacv1.UserKind, Name: "alice"}
+	s := Snapshot{
+		// A hand-written snapshot file can hold a Role without a namespace.
+		Roles: []rbacv1.Role{{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "a"}, Rules: []rbacv1.PolicyRule{ruleSecrets}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "r"}, Rules: []rbacv1.PolicyRule{ruleSecrets}}},
+		ClusterRoles: []rbacv1.ClusterRole{{ObjectMeta: metav1.ObjectMeta{Name: "r"}, Rules: []rbacv1.PolicyRule{rulePodsRead}}},
+		RoleBindings: []rbacv1.RoleBinding{
+			{ObjectMeta: metav1.ObjectMeta{Name: "unknown-role-kind", Namespace: "a"}, Subjects: []rbacv1.Subject{alice},
+				RoleRef: rbacv1.RoleRef{Kind: "Policy", Name: "r"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "mixed-subjects", Namespace: "a"},
+				Subjects: []rbacv1.Subject{{Kind: "Pod", Name: "web"}, alice}, RoleRef: rbacv1.RoleRef{Kind: KindRole, Name: "r"}},
+		},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{{ObjectMeta: metav1.ObjectMeta{Name: "role-from-cluster-binding"},
+			Subjects: []rbacv1.Subject{alice}, RoleRef: rbacv1.RoleRef{Kind: KindRole, Name: "r"}}},
+	}
+	var got []string
+	for _, g := range ExpandGrants(s) {
+		got = append(got, g.Binding.Name+" "+g.Subject.String())
+	}
+	if want := []string{"mixed-subjects User:alice"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("grants %q, want %q", got, want)
+	}
+}
+
+// Aggregated ClusterRoles that select each other end the trace instead of
+// looping, and a selector the API cannot parse selects nothing.
+func TestTraceAggregationCycleAndBadSelector(t *testing.T) {
+	selector := func(k string) *rbacv1.AggregationRule {
+		return &rbacv1.AggregationRule{ClusterRoleSelectors: []metav1.LabelSelector{{MatchLabels: map[string]string{k: "true"}}}}
+	}
+	bad := &rbacv1.AggregationRule{ClusterRoleSelectors: []metav1.LabelSelector{{
+		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "to-a", Operator: "Near"}}}}}
+	crs := []rbacv1.ClusterRole{
+		{ObjectMeta: metav1.ObjectMeta{Name: "a", Labels: map[string]string{"to-b": "true"}}, AggregationRule: selector("to-a"), Rules: []rbacv1.PolicyRule{rulePodsRead}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "b", Labels: map[string]string{"to-a": "true"}}, AggregationRule: selector("to-b"), Rules: []rbacv1.PolicyRule{rulePodsRead}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "leaf", Labels: map[string]string{"to-b": "true"}}, Rules: []rbacv1.PolicyRule{rulePodsRead}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "unparsed"}, AggregationRule: bad, Rules: []rbacv1.PolicyRule{rulePodsRead}},
+	}
+	leaf := []RuleRef{{Role: ObjectRef{Kind: KindClusterRole, Name: "leaf"}, RuleIndex: 0}}
+	got := TraceAggregation(crs)
+	for parent, want := range map[string][]RuleRef{"a": leaf, "b": leaf, "unparsed": nil} {
+		if ref := (RuleRef{Role: ObjectRef{Kind: KindClusterRole, Name: parent}}); !reflect.DeepEqual(got[ref], want) {
+			t.Errorf("%s rule 0 traced to %v, want %v", parent, got[ref], want)
+		}
+	}
+}
+
 func TestTraceAggregation(t *testing.T) {
 	r1 := rulePodsRead
 	r2 := ruleDeploys

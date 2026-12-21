@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -288,6 +289,21 @@ func TestExceptionWritesAreGuarded(t *testing.T) {
 	}
 	if got := listed(t, sm.Handler()); len(got) != 0 {
 		t.Errorf("no database lists %+v", got)
+	}
+	old := collected(t)
+	raw, err := sql.Open("sqlite", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`DROP TABLE exceptions`)
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	so, _, _ := exceptionServer(t, auth.None{}, old)
+	if w := send(so.Handler(), "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(w.Body.String(), "no exceptions table yet") || strings.Contains(w.Body.String(), "were saved") {
+		t.Errorf("database without the table: %d %s", w.Code, w.Body)
 	}
 }
 
