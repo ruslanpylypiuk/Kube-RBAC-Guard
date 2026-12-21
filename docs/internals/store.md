@@ -1,0 +1,197 @@
+# The store
+
+The store keeps four things: usage counts, one observation window per cluster, one cursor per audit source, and exceptions. It has two implementations, SQLite and Postgres, behind one boundary.
+
+Three properties matter for trust, and this page explains how the code holds each one.
+
+- Counts, the window, and the cursor are written together or not at all.
+- Two writers of one cluster cannot lose each other's counts.
+- Both stores merge data in exactly the same way.
+
+The code is in [`internal/store`](../../internal/store).
+
+## Three handles
+
+[`store.go`](../../internal/store/store.go) defines one interface per capability.
+
+| Handle | Opened by | Can do | Opened with |
+|---|---|---|---|
+| `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor | `store.Open`, which creates the database, the schema, and any missing columns |
+| `Reader` | `report`, `generate`, `serve` | Read usage with its window, list clusters, read exceptions | `store.OpenReadOnly`, which never creates or changes anything |
+| `ExceptionWriter` | `serve`, when someone adds or removes an exception | `Put` and `Delete` an exception | `store.OpenExceptionWriter`, which never creates anything |
+
+The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, or a cursor.
+
+On SQLite the connection enforces the read-only handle as well: `openSQLiteReadOnly` opens the file with `mode=ro` and `query_only(1)`. On Postgres the code opens an ordinary connection for each handle, so the database role you give each command decides what that connection may do. [Security model](security.md#database-credentials) covers the roles.
+
+## Schema
+
+[`schema.go`](../../internal/store/schema.go) holds one schema text. SQLite takes it as written, and `postgresDDL` renders it for Postgres.
+
+| Table | Primary key | Holds |
+|---|---|---|
+| `usage` | Every key column: cluster, subject kind, subject namespace, subject name, verb, API group, resource, subresource, namespace, name, and non-resource URL | `count`, `first_seen`, `last_seen`, `groups`, `common_groups` |
+| `windows` | `cluster` | Start and end, event counters, sources, named resources, gaps, webhook batch counters, `seen`, `settled_at`, `cluster_uid` |
+| `cursors` | `(cluster, source)` | `position` as bytes, and `pending` |
+| `exceptions` | `id` | Cluster, target (subject, binding, role, scope), end time, reason, author, creation time |
+
+A usage row is one `rbac.Usage`: one subject, one request shape, and how often and when it was seen. There is no row per request. The table grows with the number of distinct request shapes, not with traffic.
+
+Two columns of `usage` hold group lists.
+
+- `groups` is every group the subject was in on any request of that key.
+- `common_groups` is the groups the subject was in on every request of that key.
+
+The second list exists for the `Redundant` verdict. A grant to a group can stand in for another grant only if the subject was in that group every single time ([Redundant](verdicts.md#redundant)).
+
+Times are Unix nanoseconds in a `BIGINT`. Lists and maps are JSON text.
+
+### What differs on Postgres
+
+| Difference | Why |
+|---|---|
+| Every `TEXT` column is `COLLATE "C"` | Rows then sort by byte, as SQLite sorts them. Both stores return usage, clusters, cursors, and exceptions in the same order, so reports from either are identical |
+| `usage` is keyed by `(cluster, key_hash)` | A usage key can be longer than a Postgres index entry allows, because a non-resource URL has no length limit. `keyHash` is the SHA-256 of the key's fields, each prefixed by its length, so two keys share a hash only when they are equal. Every key column is still stored |
+| `BLOB` becomes `BYTEA` | Type names only |
+| A `meta` table holds `min_version` | A future binary can raise it to fence out older binaries that could not read its data. `check` refuses a database whose `min_version` is above the binary's `storeVersion` |
+
+### Keys are text
+
+Postgres text cannot hold a NUL byte or bytes that are not valid UTF-8. SQLite can. A request path can contain both, because the API server percent-decodes the path before RBAC matches it, and any signed-in user may request such a path.
+
+If the two stores held different bytes for one key, they would no longer agree. If Postgres refused the row, the flush would fail, the collector would restart, and it would read the same event again without end.
+
+So the rule sits where keys are made, before either store sees them. `audit.Text` in [`internal/audit/normalize.go`](../../internal/audit/normalize.go) leaves valid text unchanged and replaces each NUL and each invalid byte with `%XX`. The normalizer applies it to every string of every key and to every group. No event is dropped for its bytes.
+
+The other side of that rule is in the analysis. A grant whose own subject, namespace, or rule holds such bytes can never match an escaped key, so `textReason` makes it `Unobservable`.
+
+## Flush
+
+`Collector.Flush` hands the store three things: the usage deltas since the last flush, a window delta, and the cursor. `flush` in [`flush.go`](../../internal/store/flush.go) runs these steps in one transaction, the same for both stores.
+
+1. Begin, and lock the cluster. Read its stored window.
+2. Refuse the flush if the stored window belongs to another cluster ([cluster identity](window.md#cluster-identity)).
+3. Read the stored rows of the delta's keys.
+4. Merge each delta into its stored row with `MergeUsage`, and write the rows.
+5. Merge the window delta into the stored window with `MergeWindow`, and write it.
+6. Write the cursor.
+7. Commit.
+
+One transaction is what makes a restart exact. The cursor says "everything before this position is counted". If counts could commit without the cursor, a restart would count those requests twice. If the cursor could commit without the counts, the requests would be skipped and never counted. The second case is the dangerous one, and the single transaction rules out both.
+
+A store supplies only statements, through the `statements` interface: lock and read the window, read usage rows, write usage rows, write the window, write the cursor. It merges nothing. The merge functions and the order of the steps are shared code, so the two stores cannot drift apart in what a flush means.
+
+## Merge rules
+
+[`merge.go`](../../internal/store/merge.go) has two pure functions.
+
+`MergeUsage` folds a delta into the stored row of the same key.
+
+| Field | Rule |
+|---|---|
+| `Count` | Sum |
+| `FirstSeen` | Earliest |
+| `LastSeen` | Latest |
+| `Groups` | Union |
+| `CommonGroups` | Intersection |
+
+`MergeWindow` folds a window delta into the stored window.
+
+| Field | Rule |
+|---|---|
+| `ClusterUID` | Kept. An empty one takes the delta's |
+| `Start` | Earliest |
+| `End`, `Settled` | Latest |
+| Event and batch counters | Sum |
+| `Sources` | Union |
+| `Seen` | Per class, the earliest first and the latest last |
+| `Gaps` | `joinGaps` |
+| `NamedResources` | `mergePatterns` |
+
+Every rule is a sum, a minimum, a maximum, a union, or an intersection. Those operations give the same result in any order. That is the property that lets several writers flush without coordinating: whichever flush lands first, the stored rows end up the same. `TestMergeWindowInAnyOrder` in `merge_test.go` checks it with random deltas.
+
+Two of the rules need more than one line.
+
+`joinGaps` drops a gap that is already stored, and joins gaps of the same kind, class, and message that overlap or touch. A source can therefore report a long silence piece by piece, or report the same piece again after a restart, and the window still holds one gap. A gap with an unknown start or end is kept as it is. The result has one order whatever order the gaps came in.
+
+`mergePatterns` never drops an object-name pattern. A pattern's `Since` becomes the latest `Since` either side gives it, and no earlier than the `End` of a side that lacks it. A writer that lacks a pattern stored its requests without names up to its own end, so names cannot be vouched for before then. [Several writers of one cluster](window.md#several-writers-of-one-cluster) has the full reasoning.
+
+## Concurrency
+
+The merge rules make the order of flushes irrelevant. They do not help if two flushes read the same stored row before either writes. Both would add their delta to the old count, and the second write would erase the first. A lost count is a request that looks unused.
+
+Each store therefore runs the flushes of one cluster one at a time.
+
+### SQLite
+
+`openSQLite` in [`sqlite.go`](../../internal/store/sqlite.go) opens one connection with three settings.
+
+| Setting | Effect |
+|---|---|
+| `_txlock=immediate` | A transaction takes the database's write lock when it begins, before it reads. Two flushes cannot both read first |
+| `busy_timeout` of 10 seconds | A flush that finds the lock taken waits up to 10 seconds for it |
+| `journal_mode(WAL)` | Readers do not block the writer, and the writer does not block readers |
+
+A flush that still finds the database locked after the timeout returns a temporary error. Creating the schema is a special case: two collectors that start on a new file at the same moment get `SQLITE_BUSY` at once, which `busy_timeout` does not cover, so `openSQLite` runs the schema step again until the timeout has passed.
+
+A new database file gets mode `0660`, and an existing one is made group-writable. A reader that runs as another user in the file's group, such as the UI container, needs write access to the `-shm` file to take read locks.
+
+### Postgres
+
+`pgStore.lockWindow` in [`postgres.go`](../../internal/store/postgres.go) takes a row lock on the cluster's `windows` row with `SELECT ... FOR UPDATE`. The lock and the window read are one statement. Postgres reads a row again after waiting for its lock, so the window a flush reads is never older than the previous flush's commit.
+
+A cluster's first flush finds no row. It inserts an empty one with `ON CONFLICT (cluster) DO NOTHING` and locks again. Two first flushes that race both end up waiting on the same row.
+
+Flushes of one cluster therefore run one at a time, and flushes of different clusters never wait for each other.
+
+The lock wait is bounded by `SET LOCAL lock_timeout`, set inside the transaction. It is a `SET LOCAL` and not a session setting so that it still works behind a connection pooler in transaction mode, where a session does not belong to one client.
+
+Usage is read and written by `key_hash` in one statement each (`readUsage` with `= ANY`, `writeUsage` with `unnest` and `ON CONFLICT`), so the number of statements in a flush does not grow with the number of keys.
+
+Creating or migrating the schema runs in one transaction under an advisory lock (`migrationLock`), because many collectors can start at once.
+
+### Reads
+
+`Reader.Usage` must return rows and a window that belong together. Rows from one flush with the window of the next would describe a window that vouches for requests the rows do not contain.
+
+- SQLite reads both in one transaction.
+- Postgres reads both in one `REPEATABLE READ, READ ONLY` transaction (`pgStore.Usage`).
+
+## Errors
+
+`Collector.Flush` in [`internal/collect/collect.go`](../../internal/collect/collect.go) treats a failed flush in one of two ways.
+
+| Error | What the store returns | What the collector does |
+|---|---|---|
+| The database was locked for longer than the timeout. On Postgres also a serialization failure, a deadlock, or a lost connection | An error whose `Temporary` method returns true | Keeps the counts for the next flush. After three busy flushes in a row (`maxBusyFlushes`) it stops |
+| The connection failed before `COMMIT` was sent (Postgres) | The store runs the flush once more on a new connection first | As above if the second try fails |
+| `COMMIT` failed, or its answer was lost | `commitError`, never retried | Stops |
+| Another cluster's identity, a value Postgres cannot store, any other error | A permanent error | Stops |
+
+A failed commit is never retried because its outcome is unknown. The flush may have landed. Running it again could count everything twice, and the collector cannot know. So it stops. The restart reads the cursor from the store, and the cursor tells it whether the commit landed.
+
+Stopping is the safe failure. After the first permanent error, no later flush commits (`Collector.Err`), `/healthz` fails, and the run ends. In webhook mode every unacknowledged batch gets `500` and is retried against the restarted process. In file and EKS mode the restart reads again from the stored cursor.
+
+## Schema changes
+
+Migrations only add tables and columns with defaults (`added` in `schema.go`), and every statement names its columns. Two things follow.
+
+- A collector one version behind keeps working on a newer schema. A fleet can be upgraded one cluster at a time.
+- `OpenReadOnly` never migrates. It reads a database written by an older collector and substitutes the default for each column the database lacks (`selectList`). You can point a new `report` at an old database without changing the file.
+
+Only the collector creates or migrates a schema. A reader that finds no schema yet gets `ErrNoSchema`.
+
+## Tests that hold these properties
+
+[`internal/store/storetest`](../../internal/store/storetest) is one conformance suite that runs every behaviour test against both stores (`internal/store/suite_test.go`).
+
+| Test | Property |
+|---|---|
+| `FlushIsOneTransaction` | A flush that fails stores no part of itself |
+| `ConcurrentFlushesLoseNothing` | Parallel flushes of one cluster add up exactly |
+| `FirstFlushesOfOneClusterRace` | Racing first flushes of a new cluster both land |
+| `FlushRefusesAnotherCluster` | A flush with another cluster's identity writes nothing |
+| `UsageReadsOneFlush` | A read never mixes rows and a window from different flushes |
+| `StoresAgree` | Random flush sequences applied to both stores leave equal usage, windows, cursors, cluster lists, and exceptions |
+
+The Postgres half runs when `KRG_TEST_POSTGRES` is set. [Contributing](../contributing.md#postgres-tests) shows how.
