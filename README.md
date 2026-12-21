@@ -442,6 +442,12 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 
 &nbsp;
 
+### How it is built
+
+KubeRBACGuard is written with the help of AI coding tools, such as Claude and Antigravity. A human designs the architecture. Every change is reviewed by hand and by LLM-as-a-judge review before it merges.
+
+&nbsp;
+
 ### Acknowledgments
 
 The RBAC rule matcher is adapted from [Kubernetes](https://github.com/kubernetes/kubernetes) (Apache-2.0), with attribution in the source, so matching behaves exactly like the API server.
