@@ -203,7 +203,7 @@ func runCollect(ctx context.Context, args []string) error {
 	if err := c.Run(ctx, src); err != nil {
 		return err
 	}
-	_, w, err := st.Usage(context.WithoutCancel(ctx), *cluster)
+	w, err := st.Window(context.WithoutCancel(ctx), *cluster)
 	if err != nil {
 		return err
 	}

@@ -41,7 +41,7 @@ type Store interface {
 	Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error)
 	// MoveCursor saves the cursor of source from as that of source to.
 	MoveCursor(ctx context.Context, cluster, from, to string) error
-	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
+	Window(ctx context.Context, cluster string) (rbac.Window, error)
 }
 
 // Observer is told what the collector does, for metrics. It is called with
@@ -201,7 +201,7 @@ func (c *Collector) Err() error {
 // failed flush stops the run: the source rereads from the saved cursor, or
 // the sender retries every delivery that was not acknowledged.
 func (c *Collector) Run(ctx context.Context, src Source) error {
-	_, stored, err := c.store.Usage(ctx, c.cfg.Cluster)
+	stored, err := c.store.Window(ctx, c.cfg.Cluster)
 	if err != nil {
 		return fmt.Errorf("read stored window: %w", err)
 	}

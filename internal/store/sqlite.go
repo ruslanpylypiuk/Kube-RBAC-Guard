@@ -493,6 +493,13 @@ func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err 
 	return tx.Commit()
 }
 
+// Window returns the cluster's stored window, one with only its cluster set
+// when it has none.
+func (s *SQLite) Window(ctx context.Context, cluster string) (rbac.Window, error) {
+	w, _, err := s.readWindow(ctx, s.db, cluster)
+	return w, err
+}
+
 // Usage returns every stored usage row of the cluster, ordered by key, and its
 // window, read in one transaction so they never come from different flushes.
 func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error) {
