@@ -184,23 +184,34 @@ check "UI extraContainers join the pod and the Service can target them" \
 	test "$(yqs 'select(.kind == "DaemonSet") | [.spec.template.spec.containers[].name] | join(",")' <<<"$sidecar")/$(yq 'select(.kind == "Service" and .metadata.name == "kbg-kuberbacguard-ui") | .spec.ports[0].targetPort' <<<"$sidecar")" = collect,ui,oauth2-proxy/proxy
 
 # Postgres: no PVC, the password only as a mounted Secret, file mode refused.
-# The UI runs as its own Deployment.
+# Webhook replicas above 1 need it, and roll with a PodDisruptionBudget and a
+# spread over nodes. The UI runs as its own Deployment.
 pg=(--set database.url=postgres://krg@db.example.com:5432/krg --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca)
-ha=(--set mode=webhook --set webhook.tls.secretName=s "${pg[@]}")
-check "helm lint with Postgres in webhook and eks" bash -c "helm lint --quiet '$CHART' ${ha[*]} ${basic_ui[*]} >/dev/null &&
+ha=(--set mode=webhook --set webhook.tls.secretName=s --set webhook.replicas=2 "${pg[@]}")
+check "helm lint with Postgres in webhook HA and eks" bash -c "helm lint --quiet '$CHART' ${ha[*]} ${basic_ui[*]} >/dev/null &&
 	helm lint --quiet '$CHART' --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 ${pg[*]} >/dev/null"
 pg_ha=$(helm template kbg "$CHART" "${ha[@]}" "${basic_ui[@]}")
-pg_eks=$(helm template kbg "$CHART" --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 "${pg[@]}" --set ui.enabled=true)
+pg_eks=$(helm template kbg "$CHART" --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 --set webhook.replicas=3 "${pg[@]}" --set ui.enabled=true)
 pg_one=$(helm template kbg "$CHART" --set mode=webhook --set webhook.insecureHTTP=true "${pg[@]}")
 check "a URL renders no PVC" test "$(for out in "$pg_ha" "$pg_eks" "$pg_one"; do yq -N '.kind' <<<"$out"; done | grep -c PersistentVolumeClaim)" = 0
-check "webhook on Postgres with the UI renders two Deployments and the three Services" \
-	test "$(yq -N '.kind' <<<"$pg_ha" | sort | tr '\n' ' ')" = "ClusterRole ClusterRoleBinding Deployment Deployment Service Service Service ServiceAccount "
+check "webhook HA renders two Deployments, a PDB and the three Services" \
+	test "$(yq -N '.kind' <<<"$pg_ha" | sort | tr '\n' ' ')" = "ClusterRole ClusterRoleBinding Deployment Deployment PodDisruptionBudget Service Service Service ServiceAccount "
 deploy() { yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\")" <<<"$2"; }
 collector_ha=$(deploy kbg-kuberbacguard "$pg_ha")
-check "a webhook collector on Postgres rolls, starting the new pod first" \
-	test "$(deploy kbg-kuberbacguard "$pg_one" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy]')" = '[1,{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}]'
+check "webhook HA runs two collectors, rolling one pod at a time" \
+	test "$(yq -o=json -I=0 '[.spec.replicas, .spec.strategy]' <<<"$collector_ha")" = '[2,{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}]'
+check "webhook HA spreads the collectors over nodes" \
+	test "$(yq -o=json -I=0 '.spec.template.spec.topologySpreadConstraints' <<<"$collector_ha")" = \
+	'[{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway","labelSelector":{"matchLabels":{"app.kubernetes.io/name":"kuberbacguard","app.kubernetes.io/instance":"kbg"}}}]'
+check "the PodDisruptionBudget lets one collector go at a time" \
+	test "$(yq -o=json -I=0 'select(.kind == "PodDisruptionBudget") | .spec' <<<"$pg_ha")" = \
+	'{"maxUnavailable":1,"selector":{"matchLabels":{"app.kubernetes.io/name":"kuberbacguard","app.kubernetes.io/instance":"kbg"}}}'
+check "one webhook collector on Postgres rolls, with no PDB or spread" \
+	test "$(deploy kbg-kuberbacguard "$pg_one" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy.type, (.spec.template.spec | has("topologySpreadConstraints"))]')/$(yq -N '.kind' <<<"$pg_one" | grep -c PodDisruptionBudget)" = '[1,"RollingUpdate",false]/0'
 check "eks with a URL stays one replica with Recreate" \
-	test "$(deploy kbg-kuberbacguard "$pg_eks" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy.type]')" = '[1,"Recreate"]'
+	test "$(deploy kbg-kuberbacguard "$pg_eks" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy.type]')/$(yq -N '.kind' <<<"$pg_eks" | grep -c PodDisruptionBudget)" = '[1,"Recreate"]/0'
+check "webhook.replicas above 1 without a URL is refused" \
+	bash -c "helm template kbg '$CHART' --set mode=webhook --set webhook.insecureHTTP=true --set webhook.replicas=2 2>&1 | grep -q 'needs database.url'"
 check "mode=file with a URL is refused, naming webhook mode" \
 	bash -c "helm template kbg '$CHART' --set mode=file --set database.url=postgres://krg@db/krg 2>&1 | grep -q 'Collect into Postgres with mode=webhook'"
 check "a URL that is not postgres:// is refused" \

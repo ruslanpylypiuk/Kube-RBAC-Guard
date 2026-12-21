@@ -1,14 +1,16 @@
 {{- if has .Values.mode (list "webhook" "eks") }}
 {{- $m := index .Values .Values.mode }}
 {{- $rolling := and (eq .Values.mode "webhook") (ne .Values.database.url "") }}
+{{- $replicas := ternary (int .Values.webhook.replicas) 1 $rolling }}
 {{- if not .Values.database.url }}
 # A single replica: SQLite has one writer. High availability needs a shared
 # store (phase 5). Recreate keeps two pods from opening the database at once;
 # the API server retries webhook batches sent while the pod restarts, and in
 # eks mode the cursor resumes the log where the last flush left it.
 {{- else if $rolling }}
-# A webhook collector on the Postgres database. A rollout starts the new pod
-# before it stops the old one, which the database's row lock allows.
+# Webhook collectors sharing the Postgres database: the API server sends each
+# batch to one of them. A rollout starts a new pod before it stops an old one,
+# which the database's row lock on the cluster allows.
 {{- else }}
 # One reader of the log: a second would count every record twice. Recreate
 # stops the old pod first; the cursor resumes the log where it left it.
@@ -20,7 +22,7 @@ metadata:
   labels:
     {{- include "kuberbacguard.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ $replicas }}
   strategy:
     {{- if $rolling }}
     type: RollingUpdate
@@ -74,5 +76,15 @@ spec:
       {{- with $m.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if gt $replicas 1 }}
+      # Soft, so a cluster with fewer schedulable nodes still runs every replica.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "kuberbacguard.selectorLabels" . | nindent 14 }}
       {{- end }}
 {{- end }}

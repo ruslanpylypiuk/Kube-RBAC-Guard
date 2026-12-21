@@ -22,7 +22,7 @@ modes=(
 	"--set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls"
 	"--set mode=webhook --set webhook.insecureHTTP=true"
 	"--set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2"
-	"--set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls ${pg[*]}"
+	"--set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls --set webhook.replicas=2 ${pg[*]}"
 	"--set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 ${pg[*]}"
 )
 uis=("" "${basic_ui[*]}" "${oidc_ui[*]}" "${proxy_ui[*]}" "--set ui.enabled=true")

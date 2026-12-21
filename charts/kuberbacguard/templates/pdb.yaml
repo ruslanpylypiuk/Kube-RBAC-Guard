@@ -1,0 +1,14 @@
+{{- if and (eq .Values.mode "webhook") .Values.database.url (gt (int .Values.webhook.replicas) 1) }}
+# A voluntary eviction, such as a node drain, stops one collector at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kuberbacguard.fullname" . }}
+  labels:
+    {{- include "kuberbacguard.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "kuberbacguard.selectorLabels" . | nindent 6 }}
+{{- end }}

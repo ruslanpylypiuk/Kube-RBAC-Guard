@@ -72,6 +72,9 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- fail "mode=file cannot write database.url: the collector on every control-plane node would share one cursor. Collect into Postgres with mode=webhook (docs/deploy.md#webhook-mode)" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (eq .Values.mode "webhook") (gt (int .Values.webhook.replicas) 1) (not $url) -}}
+{{- fail "webhook.replicas above 1 needs database.url: SQLite on one ReadWriteOnce volume takes one writer" -}}
+{{- end -}}
 {{- $ports := dict "metrics.port" .Values.metrics.port -}}
 {{- if eq .Values.mode "webhook" -}}{{- $_ := set $ports "webhook.port" .Values.webhook.port -}}{{- end -}}
 {{- $uiPorts := ternary (dict) $ports (not (empty $url)) -}}
