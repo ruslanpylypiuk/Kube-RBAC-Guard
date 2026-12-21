@@ -105,11 +105,11 @@ type sqliteStore struct {
 }
 
 // openSQLite opens the database for writing, creating the file, its schema
-// and any missing columns. A new file gets mode 0660, and SQLite gives the -wal and
-// -shm files the database's mode, so a reader running as another member of
-// the file's group can take its read locks in -shm. An existing database and
-// its -wal and -shm are made group-writable too, so a database written by an
-// earlier version becomes readable without a manual chmod.
+// and any missing columns. A new file gets mode 0660, and SQLite gives the
+// -wal and -shm files the database's mode, so a reader running as another
+// member of the file's group can take its read locks in -shm. An existing
+// database and its -wal and -shm are made group-writable too, so a database
+// written by an earlier version becomes readable without a manual chmod.
 func openSQLite(path string) (*sqliteStore, error) {
 	if err := create(path); err != nil {
 		return nil, err
