@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 // record is an allowed request of alice, received at received and written to
@@ -95,5 +97,33 @@ func TestSilenceIsRecordedAsAQuietGap(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// windowReads is a store that counts its Window reads.
+type windowReads struct {
+	store.Writer
+	reads int
+}
+
+func (s *windowReads) Window(ctx context.Context, cluster string) (rbac.Window, error) {
+	s.reads++
+	return s.Writer.Window(ctx, cluster)
+}
+
+// A run without silence reads the window once, at start.
+func TestWindowIsReadOnceWithoutSilence(t *testing.T) {
+	st := &windowReads{Writer: openStore(t, t.TempDir())}
+	var src replay
+	for i := range 10000 {
+		at := base.Add(time.Duration(i) * time.Second)
+		src = append(src, record(fmt.Sprintf("r%d", i), "get", at, at))
+	}
+	c := New(Config{Cluster: "kind", SourceID: "file:x", FlushInterval: time.Hour, QuietGap: 10 * time.Minute}, st)
+	if err := c.Run(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if st.reads != 1 {
+		t.Errorf("%d window reads in a run without silence, want 1, at start", st.reads)
 	}
 }
