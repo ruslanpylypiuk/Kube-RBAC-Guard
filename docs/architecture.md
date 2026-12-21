@@ -1,164 +1,235 @@
-# KubeRBACGuard architecture
+# Architecture
 
-## Goal
+KubeRBACGuard reads the Kubernetes audit log, counts the requests each subject made, and compares those counts with the RBAC rules that allowed them. A permission with no recorded use is a candidate for removal.
 
-Record which RBAC permissions each Kubernetes subject actually uses, from the API server audit log, and report granted-but-unused permissions as removal candidates. This document describes phases 1, 2 and the server of 2b as built (the pipeline, in-cluster collection from the log file or the audit webhook, and the read-only web UI's server) and the seams that later phases plug into. The design rationale and the adversarial review record live in [plan.md](plan.md).
+The worst mistake the tool can make is a false `Unused`. It would tell you to remove a permission that something still needs. Most of the design exists to prevent that. When the tool cannot show that a permission went unused, it reports `Unobservable` and proposes nothing. [Verdicts](internals/verdicts.md) lists every rule behind that.
 
-## System context
+This page describes the parts and how they connect. The [internals pages](README.md#internals) describe each part in depth. To install and run the tool, read the [deployment guide](deploy.md). The design history and the review record are in [plan.md](plan.md).
+
+## One binary, four jobs
+
+`kuberbacguard` is one binary. `cmd/kuberbacguard/main.go` dispatches its commands.
+
+| Command | Job | Store handle | What it reads from the cluster |
+|---|---|---|---|
+| `collect` | Reads an audit source and writes counts | `store.Writer` | Lists RBAC objects, to learn which object names to record and which cluster it is in. `--no-snapshot` turns that off |
+| `report` | Writes the report as JSON or Markdown | `store.Reader` | Lists RBAC objects, or reads them from `--snapshot-file` |
+| `generate` | Writes least-privilege roles and the steps to switch to them | `store.Reader` | The same as `report` |
+| `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs |
+
+The fifth command, `version`, prints the build version.
+
+Only `collect` writes usage. The other commands open the store through handles that cannot change a count. [The store](internals/store.md#three-handles) explains the split.
+
+The tool never writes to the cluster. Every Kubernetes call is a `list` (`internal/kube/snapshot.go`, `internal/kube/workloads.go`).
+
+## Components
 
 ```mermaid
 flowchart LR
-  subgraph cluster[Kubernetes cluster]
-    api[kube-apiserver] -- audit events --> log[(audit.log)]
-    api -- RBAC objects --> rbacapi[RBAC API]
+  subgraph cluster["Kubernetes cluster"]
+    api["kube-apiserver"]
+    log[("audit log file")]
+    rbacapi["RBAC objects"]
   end
-  log -- tail, cursor --> collect[kuberbacguard collect]
-  api -- webhook EventList, 200 after commit --> collect
-  rbacapi -. resourceNames hints, every 5m .-> collect
-  collect -- Flush: counts + window + cursor, one tx --> db[(SQLite)]
-  db --> report[kuberbacguard report]
-  rbacapi -- snapshot --> report
-  report --> out[JSON / Markdown]
-  collect -- /metrics, /healthz --> prom[Prometheus]
-  db -- read-only --> serve[kuberbacguard serve]
-  rbacapi -- snapshot, pods, ReplicaSets, Jobs --> serve
-  serve -- page, /api/v1/view --> browser[browser]
+  cwl[("CloudWatch Logs")]
+
+  subgraph collectcmd["kuberbacguard collect"]
+    src["internal/source<br/>File, Webhook, or Cloud"]
+    col["internal/collect<br/>Collector"]
+    norm["internal/audit<br/>Normalizer"]
+  end
+
+  db[("internal/store<br/>SQLite file or Postgres")]
+
+  subgraph readcmd["kuberbacguard report, generate, serve"]
+    kube["internal/kube<br/>snapshot loader"]
+    an["internal/analyze<br/>Analyze, Generate"]
+    rep["internal/report"]
+    uisrv["internal/ui and internal/auth"]
+  end
+
+  out["JSON, Markdown, plan YAML"]
+  browser["browser"]
+  prom["Prometheus"]
+
+  api -- "writes" --> log
+  api -- "EKS control plane logging" --> cwl
+  log -- "tail" --> src
+  api -- "webhook batches" --> src
+  cwl -- "FilterLogEvents" --> src
+  src -- "event and cursor" --> col
+  col -- "event" --> norm
+  norm -- "access keys" --> col
+  rbacapi -. "name patterns and cluster UID" .-> col
+  col -- "Flush, one transaction" --> db
+  col -- "metrics" --> prom
+  db -- "usage and window" --> an
+  rbacapi -- "list" --> kube
+  kube -- "snapshot" --> an
+  an -- "findings" --> rep
+  an -- "findings" --> uisrv
+  rep --> out
+  uisrv -- "view" --> browser
+  uisrv -- "exceptions" --> db
 ```
 
-The tool is read-only toward the cluster. It needs only `list` on `roles`, `clusterroles`, `rolebindings` and `clusterrolebindings`, and read access to the audit log. The UI also lists `pods`, `replicasets` and `jobs`.
-
-## Module map
-
-Every package depends only on `rbac`, the domain core, except that `collect` and `source` use the pure `audit` package (`source` only for `audit.RequestID`), `analyze` looks permissions up in the pure `risk` catalogue, and `ui` assembles the view from `store`, `kube`, `analyze` and `report` behind an `auth` mode. Otherwise only `cmd/kuberbacguard` wires packages together.
-
-```mermaid
-flowchart TB
-  cmd[cmd/kuberbacguard<br/>flags, wiring] --> collect & source & store & kube & analyze & report & metrics & ui
-  ui[internal/ui<br/>view cache, headers,<br/>embedded front end] --> auth[internal/auth<br/>none, basic, oidc, proxy]
-  ui --> store & kube & analyze & report
-  collect[internal/collect<br/>aggregation loop, flush timer] --> audit[internal/audit<br/>normalize: event to AccessKeys]
-  source[internal/source<br/>file tail, rotation-safe<br/>webhook, ack after commit] --> rbac
-  source --> audit
-  metrics[internal/metrics<br/>Prometheus, /healthz]
-  store[internal/store<br/>SQLite, one-tx Flush] --> rbac
-  kube[internal/kube<br/>snapshot loader] --> rbac
-  analyze[internal/analyze<br/>grants x usage to Findings<br/>tables.go: data tables] --> rbac
-  analyze --> risk[internal/risk<br/>catalogue of dangerous<br/>permissions] --> rbac
-  report[internal/report<br/>JSON, Markdown] --> analyze
-  collect --> rbac
-  audit --> rbac[internal/rbac<br/>types, vendored RuleAllows,<br/>grant expansion, aggregation]
-```
+Each package has one job. The packages marked pure do no input or output, which is why they can be tested with plain values and fuzzed.
 
 | Package | Owns | Pure |
 |---|---|---|
-| `rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Cursor`, `Grant`, `Finding`, `Verdict`), the vendored API server matcher, grant expansion, aggregated ClusterRole tracing | yes |
-| `audit` | Audit event to `AccessKey`s: stage dedupe, allow-only, impersonation split, implied checks, query stripping, subject parsing | yes |
-| `analyze` | `Analyze(Snapshot, []Usage, Window, Options) Result`, plus the data tables: unobservable verbs and resources, implied checks, subject exclusions; the lists of dangerous permissions and the safe action for each (`risks.go`) | yes |
-| `risk` | The catalogue of dangerous permissions, and which of its entries a permission reaches or a request exercised | yes |
-| `report` | Rendering a `Result` | yes |
-| `collect` | The in-memory aggregate between flushes, the flush schedule, and the commit a push source waits on | shell |
-| `source` | Reading a log, or receiving webhook batches, and producing `(event, cursor)` | shell |
-| `metrics` | Prometheus counters fed through `collect.Observer`, `/healthz` | shell |
-| `store` | Persisted counts, windows and cursors | shell |
-| `kube` | Reading RBAC objects from the API or a file; resolving pods to their top-owner workloads (`ResolveWorkloads` is pure) | shell |
-| `ui` | `serve`: the view (report with system subjects flagged, workloads), built once per refresh and cached gzipped; security headers; the embedded front end | shell |
-| `auth` | The UI's sign-in modes: loopback-only `none`, bcrypt `basic` with a verified-credential cache, `oidc` with PKCE and sealed cookies, `proxy` with trusted sources | shell |
+| `internal/rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Gap`, `Cursor`, `Grant`, `Finding`, `Verdict`), the rule matcher vendored from the API server (`match.go`), grant expansion (`grants.go`), and aggregated ClusterRole tracing (`aggregate.go`) | yes |
+| `internal/audit` | Turning one audit event into access keys: stage pairing, the allow decision, impersonation, implied checks, and text escaping (`normalize.go`). Decoding a log line that was cut short (`decode.go`) | yes |
+| `internal/source` | Reading a log file, receiving webhook batches, or searching CloudWatch Logs, and producing `(event, cursor)` pairs | no |
+| `internal/collect` | The in-memory counts between flushes, the observation window delta, the flush schedule, and the commit a webhook waits for | no |
+| `internal/store` | Persisted counts, windows, cursors, and exceptions, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
+| `internal/kube` | Listing RBAC objects from the API or reading them from a file. Listing pods and resolving each to its top owner | no |
+| `internal/analyze` | `Analyze` and `Generate`, and the tables that say what the audit log cannot show (`tables.go`) | yes |
+| `internal/risk` | The catalogue of dangerous permissions | yes |
+| `internal/report` | Building and rendering the report and the plan | yes |
+| `internal/ui` | The `serve` command: the cached view, the exceptions API, the plan API, security headers, and the embedded front end | no |
+| `internal/auth` | The sign-in modes of the UI: `none`, `basic`, `oidc`, and `proxy` | no |
+| `internal/metrics` | Prometheus metrics and `/healthz` for `collect` | no |
+
+Only `cmd/kuberbacguard` wires packages together. `analyze` depends on `rbac`, `audit` (for `audit.Text`), and `risk`, and on nothing that reads a file or a network.
+
+The analysis is pure for a reason. A verdict is a function of four values: the RBAC snapshot, the usage rows, the window, and the options. You can reproduce any verdict from a saved database and a saved snapshot, and the test suite can check the function with fixed inputs.
+
+## From audit event to verdict
+
+```mermaid
+flowchart TB
+  ev["Audit event<br/>log line, webhook item, or log record"]
+  src["Source decodes it and emits the event with its cursor"]
+  bad["Counted as malformed"]
+  emit["Collector.emit dates the window<br/>and records a quiet gap after a long silence"]
+  norm{"Normalizer: counted stage,<br/>not seen before, decision allow?"}
+  skip["Window counters only:<br/>duplicate, denied, undecided, unauthenticated"]
+  agg["One count per access key, in memory"]
+  flush["Flush: one transaction<br/>merge usage, merge window, save cursor"]
+  db[("Store")]
+  read["Reader.Usage: rows and window from one point in time"]
+  snap["RBAC snapshot"]
+  grants["rbac.ExpandGrants: one grant per subject, binding, and rule"]
+  match["RuleAllows matches each usage row to the grants that allowed it"]
+  used{"Count above zero?"}
+  reason{"Any reason the log<br/>could have missed a use?"}
+  exc{"Covered by an exception?"}
+  hold{"Is the analysis held?"}
+  vUsed["Used"]
+  vUnobs["Unobservable"]
+  vExc["Excepted"]
+  vUnused["Unused"]
+
+  ev --> src
+  src -- "does not decode" --> bad
+  src --> emit
+  emit --> norm
+  norm -- "no" --> skip
+  norm -- "yes" --> agg
+  agg --> flush
+  skip --> flush
+  bad --> flush
+  flush --> db
+  db --> read
+  read --> match
+  snap --> grants
+  grants --> match
+  match --> used
+  used -- "yes" --> vUsed
+  used -- "no" --> reason
+  reason -- "yes" --> vUnobs
+  reason -- "no" --> exc
+  exc -- "yes" --> vExc
+  exc -- "no" --> hold
+  hold -- "yes" --> vUnobs
+  hold -- "no" --> vUnused
+```
+
+The diagram follows one event. These are the steps in words, with the code that does each.
+
+1. A source reads the event and hands it to the collector with a cursor, the position just after the event (`collect.Source` in `internal/collect/collect.go`). A line that does not decode is handed over as a nil event and counted as malformed. It still moves the cursor.
+2. `Collector.emit` widens the window to the time the record was written, and records a quiet gap when the log was silent for too long. [The observation window](internals/window.md) explains both.
+3. `audit.Normalizer.Normalize` decides whether the event credits anyone. It pairs the stages of one request so that a request is counted once. It counts a request only when the authorizer's decision annotation says `allow`. It returns one access key per permission the request exercised.
+4. The collector adds each access key to an in-memory map, one `rbac.Usage` per key.
+5. Every `--flush-interval` (10 seconds by default), `Collector.Flush` writes the counts, the window delta, and the cursor in one transaction (`flush` in `internal/store/flush.go`). Either all three are stored or none is.
+6. A reader calls `Reader.Usage`, which returns the usage rows and the window as one flush left them.
+7. `rbac.ExpandGrants` turns the RBAC snapshot into grants. A grant is one rule that one binding gives one subject.
+8. `analyze.newPass` matches every usage row of a subject against that subject's grants with `rbac.RuleAllows`, the same function the API server's RBAC authorizer uses.
+9. `permissions` in `internal/analyze/analyze.go` gives each permission of each grant a verdict, in the order the diagram shows.
+
+`Redundant` is a fifth verdict. It applies to a whole grant after step 9, and only to a grant that reads `Used`. [Verdicts](internals/verdicts.md#redundant) describes it.
 
 ## State ownership
 
-Each piece of state has one owner. This is what makes restarts exact.
+Each piece of state has one owner. That is what makes a restart exact.
 
 | State | Owner | Lifetime |
 |---|---|---|
-| Aggregated counts not yet flushed | `collect.Collector` | until the next `Flush` |
-| Persisted counts and the observation window | `Store` | the window |
-| Resume position | `Store`, written in the same transaction as the counts it covers | the window |
-| Which resources keep object names | `collect`, refreshed from the snapshot | process |
-| RBAC state | the cluster, read fresh by `report` | never cached |
-| Webhook batches not yet acknowledged | the API server, which retries any batch not answered `200` | until acknowledged or its retries run out (about two minutes) |
-| Recently delivered `(request, stage)` pairs | `source.Webhook`, a bounded set | process |
-| The first store error | `collect.Collector`; no flush commits after it and the run stops | process |
-| The UI's view, as gzipped JSON | `ui.Server`, rebuilt by one computation at a time; a failed rebuild keeps the last good view | `--refresh` (10 seconds while empty or failing) |
-| Verified basic credentials, by SHA-256 | `auth.Basic` | 5 minutes |
-| Signed-in UI sessions | the browser: an AES-GCM sealed cookie with subject, email and expiry | `--session-ttl` |
+| Counts not yet flushed | `collect.Collector` | Until the next `Flush` |
+| Stored counts, the window, cursors, and exceptions | The store | Until you delete the database |
+| The position to resume from | The store. It is written in the same transaction as the counts it covers | Until the next flush |
+| Stages of requests still in flight | `audit.Normalizer`, saved in the cursor's `Pending` list at each flush | Until the request completes, or the bounded set evicts it |
+| Which resources keep object names | `collect.Collector`, saved in the window's `NamedResources` | The window |
+| RBAC state | The cluster. `report` and `generate` read it once per run, and `serve` reads it every `--refresh` | Never stored |
+| Webhook batches not yet acknowledged | The API server, which retries a batch that was not answered `200` | Until acknowledged, or its retries run out |
+| Recently delivered `(request, stage)` pairs | `source.Webhook`, a bounded set in memory | The process |
+| The first store error | `collect.Collector`. No flush commits after it, and the run stops | The process |
+| The UI's views, as gzipped JSON | `ui.Server`. A failed read keeps the last good inputs | `--refresh` |
 
-A source never persists its own position. It only reports the cursor after each event. Because counts and cursor commit together, a crash rereads exactly the unflushed tail.
+A source never saves its own position. It reports a cursor with each event, and the collector saves the latest cursor with the counts. A crash therefore loses only what was not flushed, and the restart reads exactly that part again. [Audit sources and cursors](internals/sources.md) describes what each source puts in its cursor.
 
-The webhook has no position to save, because the sender keeps what was not acknowledged. Its handler emits a batch's events, then calls `Collector.Flush` and answers `200` only if that flush, which started after the emits, committed. Flush holds the collector's lock for the whole transaction, so concurrent batches share a commit. A failed flush is permanent for the process: every waiting and later batch gets `500`, the run stops, Kubernetes restarts the pod, and the API server's retries land in a fresh collector, so nothing acknowledged was lost and nothing failed was counted. A request is identified by `audit.RequestID`: its auditID plus requestReceivedTimestamp, user, impersonated user, verb and requestURI, because the API server takes auditID verbatim from a client's `Audit-ID` header and distinct requests can share one. The normalizer pairs a request's stages by this identity in both modes. A redelivered event whose `(request, stage)` is still in the delivered set is dropped; it is acknowledged only after a flush, which also commits the original. The set lives in memory, so a batch committed just before a crash and redelivered after it counts twice. That only raises a count; it cannot create an `Unused`.
+## Deployment shapes
 
-## Seams
+The source and the store are independent choices, with one exception: file mode writes SQLite only.
 
-The two interfaces in `internal/collect` are the extension points. Everything later is a new implementation of one of them, not a change to the pipeline.
+| Audit source | `--mode` | How the collector gets events | Collectors per cluster |
+|---|---|---|---|
+| Log file on a control-plane node | `file` | Tails the file and follows its rotation | One. It supports one API server |
+| Audit webhook | `webhook` | The API server posts batches to it over HTTPS | One with SQLite. Several with Postgres |
+| EKS | `eks` | Searches the cluster's CloudWatch Logs group | One |
+
+| Store | `--db` | Use it when |
+|---|---|---|
+| SQLite | A file path | One cluster, one collector. This is the default |
+| Postgres | `postgres://user@host/db` | Several webhook replicas write one cluster, or collectors of several clusters share one database |
+
+A few rules follow from the code.
+
+- File mode refuses Postgres. `runCollect` in `cmd/kuberbacguard/collect.go` returns an error for `--mode file` with a `postgres://` target. The source ID of a log file is `file:` plus its path, so collectors on several control-plane nodes would share one cursor row. Use webhook mode for a control plane with several API servers. It receives every server's events in one place.
+- Several webhook collectors can write one cluster. Every flush locks the cluster's row first, so no count is lost. [The store](internals/store.md#concurrency) describes the lock, and [the observation window](internals/window.md#several-writers-of-one-cluster) describes what the writers share.
+- Several clusters can share one database. Every row carries the cluster's name, and the window carries the cluster's UID, so a flush from another cluster under the same name is refused. See [cluster identity](internals/window.md#cluster-identity).
+- An EKS log has one collector. The store does not enforce that. A second collector on the same log would count every record twice. That raises counts and cannot create an `Unused`.
+
+The Helm chart in `charts/kuberbacguard` installs the SQLite shape. It runs `collect` as a DaemonSet in file mode, or as a single-replica Deployment in webhook and EKS mode, with the database on a ReadWriteOnce volume (`templates/_helpers.tpl` passes `--db=/data/kuberbacguard.db`). To write Postgres, you run the binary with a `postgres://` target yourself.
+
+The [deployment guide](deploy.md) covers installation, the webhook kubeconfig, the EKS IAM policy, the web UI, and metrics.
+
+## Extension points
+
+A new audit source implements one interface from `internal/collect/collect.go`.
 
 ```go
 type Source interface {
-    Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.Event, cursor rbac.Cursor) error) error
-}
-type Store interface {
-    Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error // one transaction
-    Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error)
-    Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
+	// Run emits events in order. cursor is the position after ev. Resume starts after from.
+	Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.Event, cursor rbac.Cursor) error) error
 }
 ```
 
-| Later need | Implementation | Cursor |
-|---|---|---|
-| Webhook audit backend (phase 2, built) | `source.Webhook`: HTTPS receiver of `EventList` batches, acknowledged after `Flush` commits | none (push). Redeliveries dedupe by `(request, stage)` |
-| EKS (phase 3, built) | `source.Cloud`, a two-pass reader for logs that arrive late, over `source.CloudWatch` (`FilterLogEvents`) | head and late positions `{t, ids}`, the saved lateness and the silence detector, versioned |
-| AKS (later) | storage-account blobs of `kube-audit`, read by offset | blob names and byte offsets |
-| GKE (later) | Cloud Logging `entries.list` and a `LogEntry` to Event mapper | receive time and insert ID |
-| Multi-cluster (phase 6, planned) | `store.Postgres`: the same columns, with a hashed usage key | unchanged |
-| Central service (later, cut from phase 6) | `store.Remote`: `Flush` over HTTP to a server that wraps `store.Postgres` | unchanged |
-| Another dangerous permission | an entry in `risk/catalogue.go`, and its row in the table of `docs/plan.md` | n/a |
+The pipeline after `emit` does not change for a new source. The cursor is opaque bytes to everything but the source that wrote it.
 
-## Topology: two shapes considered
+A new store implements the three interfaces in `internal/store/store.go`: `Writer`, `Reader`, and `ExceptionWriter`. A SQL store supplies only statements. The merge rules and the order of a flush live in shared code (`flush.go` and `merge.go`), so two stores cannot merge differently.
 
-**Shape A, one binary in two modes (chosen).** `collect` runs next to the log and owns a store. `report` runs anywhere that can read the store and the API. On a multi-server control plane (k3s HA, kubeadm HA), each API server writes its own log, so one collector per server runs with a distinct source ID into the same store. Each request hits exactly one API server, so counts add up correctly.
+| To add | Change |
+|---|---|
+| A request the log cannot show | A row in `unobservableVerbs`, `unobservableResources`, `carriedResources`, or `platformRows` in `internal/analyze/tables.go` |
+| A dangerous permission | An entry in `internal/risk/catalogue.go` |
+| A control-plane identity to hide by default | A row in `exclusions` in `internal/analyze/tables.go` |
 
-**Shape B, agents and a central service.** Thin per-cluster agents ship deltas to a central server that owns storage, analysis, an API and a UI.
+## Why one binary and not agents with a central service
 
-A is chosen because it has the fewest moving parts that work today, and B is A plus `store.Remote`. The agent is the same collector with a different `Store`. No module changes owner, and the cursor still commits with its counts, now on the server. Going to B is a deployment change, not a rewrite.
+Two shapes were considered.
 
-## Deployment shapes per cluster type
+In the first, `collect` runs next to the audit source and owns a store, and `report` runs anywhere that can read the store and the cluster's RBAC. In the second, thin agents in each cluster send counts to a central service that owns storage, analysis, and the UI.
 
-| Cluster | Collector runs as | Log access |
-|---|---|---|
-| kind, k3d (local) | host process | bind-mounted audit directory (`.kind-audit/`, `.k3s-audit/`) |
-| k3s, kubeadm, one API server | DaemonSet on control-plane nodes (Helm chart, `mode: file`) | `hostPath` `/var/log/kubernetes`, read-only |
-| Any self-managed, including several API servers | single-replica Deployment and NodePort Service (Helm chart, `mode: webhook`) | API server `--audit-webhook-config-file` pointing at `https://127.0.0.1:<nodePort>/` |
-| EKS | single-replica Deployment (Helm chart, `mode: eks`), or a process on a laptop | CloudWatch Logs with `logs:FilterLogEvents` on the cluster's log group, through IRSA, Pod Identity or a profile |
-| AKS, GKE (later) | the same, per cloud | cloud log API with read-only IAM |
-
-Installation, the webhook kubeconfig, the EKS IAM policy and metrics are in [deploy.md](deploy.md).
-
-## Local testing on k3s
-
-Yes. k3s runs the standard API server with the same RBAC authorizer and audit backend, so the tool works unchanged. k3s is Linux-only, so on macOS it runs in Docker through k3d. Verified on 14 Dec 2026 with k3d v5.9.0 and k3s v1.35.5+k3s1: `make e2e-k3s` passes the same pass predicate as kind (11 of 11 checks).
-
-```bash
-make k3s-up             # k3d cluster krg-k3s: audit log in .k3s-audit/, and the audit webhook
-                        # posting to 127.0.0.1:30443 with certificates from .k3s-webhook/
-make e2e-k3s            # phase 1: the collector as a host process
-make e2e-k3s-incluster  # phase 2: the chart in file mode (with a collector restart) and webhook mode
-make k3s-down
-```
-
-`make e2e-k3s-incluster` builds the image, loads it with `k3d image import`, and for each mode installs the chart, runs the demo/excess scenario, runs `report` inside the collector pod and asserts the same pass predicate as phase 1. In file mode it stops the collector pod mid-run and issues the watch while no collector runs, so `watch pods` Used proves the restarted pod resumed from its cursor. Verified on 14 Dec 2026 with k3d v5.9.0 and k3s v1.35.5+k3s1: both modes pass.
-
-On a Linux host or VM with plain k3s, set the same flags in `/etc/rancher/k3s/config.yaml`:
-
-```yaml
-kube-apiserver-arg:
-  - audit-policy-file=/etc/rancher/k3s/audit-policy.yaml
-  - audit-log-path=/var/log/kubernetes/audit.log
-  - audit-log-maxsize=100
-  - audit-log-maxbackup=3
-```
-
-What differs on k3s:
-
-- k3s has its own control-plane users (`system:k3s-controller`, `k3s-cloud-controller-manager`, `kube-apiserver`). These are in the default exclusion table.
-- k3s bundles CoreDNS, Traefik, local-path-provisioner and metrics-server as ServiceAccounts in `kube-system`, which the default exclusions already hide. `--include-system` shows them.
-- k3s ships a `system:monitoring` group binding. It appears in reports like any other group grant.
-
-kind remains the CI default because `helm/kind-action` is one step. k3s is the closer match to the Geniusee `g-tooling` cluster, so use it before testing there.
+The first shape is the one built. It has the fewest moving parts, and it does not block the second. A central service would be one more implementation of the store interfaces. The collector, the cursor, and the rule that counts and cursor commit together would stay as they are.
