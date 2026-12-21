@@ -208,6 +208,9 @@ check "the PodDisruptionBudget lets one collector go at a time" \
 	'{"maxUnavailable":1,"selector":{"matchLabels":{"app.kubernetes.io/name":"kuberbacguard","app.kubernetes.io/instance":"kbg"}}}'
 check "one webhook collector on Postgres rolls, with no PDB or spread" \
 	test "$(deploy kbg-kuberbacguard "$pg_one" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy.type, (.spec.template.spec | has("topologySpreadConstraints"))]')/$(yq -N '.kind' <<<"$pg_one" | grep -c PodDisruptionBudget)" = '[1,"RollingUpdate",false]/0'
+collector_sleep() { deploy kbg-kuberbacguard "$1" | yq -o=json -I=0 '.spec.template.spec.containers[] | select(.name == "collect") | .lifecycle.preStop.sleep'; }
+check "webhook collectors on Postgres serve 5s after deletion, eks's does not" \
+	test "$(collector_sleep "$pg_ha")/$(collector_sleep "$pg_one")/$(collector_sleep "$pg_eks")" = '{"seconds":5}/{"seconds":5}/null'
 check "eks with a URL stays one replica with Recreate" \
 	test "$(deploy kbg-kuberbacguard "$pg_eks" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy.type]')/$(yq -N '.kind' <<<"$pg_eks" | grep -c PodDisruptionBudget)" = '[1,"Recreate"]/0'
 check "webhook.replicas above 1 without a URL is refused" \

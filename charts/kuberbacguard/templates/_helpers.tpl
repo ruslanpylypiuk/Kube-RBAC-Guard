@@ -307,6 +307,14 @@ inject. */}}
   readinessProbe:
     httpGet: {path: /healthz, port: metrics}
     periodSeconds: 5
+  {{- if and (eq .Values.mode "webhook") .Values.database.url }}
+  # On SIGTERM the webhook closes its listener at once, while kube-proxy may
+  # still send new connections here. Serving 5s more lets them reach the
+  # other collectors instead; a batch refused on its last retry is lost.
+  lifecycle:
+    preStop:
+      sleep: {seconds: 5}
+  {{- end }}
   securityContext:
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
