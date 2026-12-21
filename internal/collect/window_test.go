@@ -2,6 +2,8 @@ package collect
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 // record is an allowed request of alice, received at received and written to
@@ -95,5 +98,114 @@ func TestSilenceIsRecordedAsAQuietGap(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// windowReads is a store that counts its Window reads and, once fail is
+// set, fails them.
+type windowReads struct {
+	store.Writer
+	reads int
+	fail  bool
+}
+
+func (s *windowReads) Window(ctx context.Context, cluster string) (rbac.Window, error) {
+	s.reads++
+	if s.fail {
+		return rbac.Window{}, errors.New("window unavailable")
+	}
+	return s.Writer.Window(ctx, cluster)
+}
+
+// meanwhile emits first, runs between and emits then. between stands for
+// what happens elsewhere while the collector gets nothing.
+type meanwhile struct {
+	first, then replay
+	between     func() error
+}
+
+func (m meanwhile) Run(ctx context.Context, from rbac.Cursor, emit func(*auditv1.Event, rbac.Cursor) error) error {
+	if err := m.first.Run(ctx, from, emit); err != nil {
+		return err
+	}
+	if err := m.between(); err != nil {
+		return err
+	}
+	return m.then.Run(ctx, from, emit)
+}
+
+// Two writers of one cluster, such as webhook replicas: one gets nothing for
+// twelve minutes while the other flushes records. The silence is measured
+// from the later of its own last record and the stored window's end.
+func TestQuietGapIsMeasuredFromTheClustersWindow(t *testing.T) {
+	at := base.Add
+	// every returns the other writer's records, one each 30s up to last.
+	every := func(last time.Duration) replay {
+		var out replay
+		for d := 30 * time.Second; d <= last; d += 30 * time.Second {
+			out = append(out, record(fmt.Sprintf("b%d", d/time.Second), "get", at(d), at(d)))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name     string
+		other    replay
+		failRead bool
+		want     *rbac.Gap
+	}{
+		{"no other writer", nil, false, &rbac.Gap{From: at(0), To: at(12 * time.Minute)}},
+		{"the other writer was busy", every(11*time.Minute + 30*time.Second), false, nil},
+		{"the other writer went silent too", every(time.Minute), false, &rbac.Gap{From: at(time.Minute), To: at(12 * time.Minute)}},
+		{"the window cannot be read", every(11*time.Minute + 30*time.Second), true, &rbac.Gap{From: at(0), To: at(12 * time.Minute)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openStore(t, t.TempDir())
+			st := &windowReads{Writer: db}
+			src := meanwhile{
+				first: replay{record("a0", "get", at(0), at(0))},
+				then:  replay{record("a12", "get", at(12*time.Minute), at(12*time.Minute))},
+				between: func() error {
+					st.fail = tc.failRead
+					if tc.other == nil {
+						return nil
+					}
+					return collect(t, db, tc.other, "file:b")
+				},
+			}
+			c := New(Config{Cluster: "kind", SourceID: "file:a", FlushInterval: time.Hour, QuietGap: 10 * time.Minute}, st)
+			if err := c.Run(context.Background(), src); err != nil {
+				t.Fatal(err)
+			}
+			_, w := result(t, db)
+			var quiet []rbac.Gap
+			for _, g := range w.Gaps {
+				if g.Quiet {
+					quiet = append(quiet, g)
+				}
+			}
+			switch {
+			case tc.want == nil && len(quiet) > 0:
+				t.Errorf("quiet gaps %+v, want none: the cluster's window has a record every 30s", quiet)
+			case tc.want != nil && (len(quiet) != 1 || !quiet[0].From.Equal(tc.want.From) || !quiet[0].To.Equal(tc.want.To)):
+				t.Errorf("quiet gaps %+v, want one from %s to %s", quiet, tc.want.From, tc.want.To)
+			}
+		})
+	}
+}
+
+// A run without silence reads the window once, at start.
+func TestWindowIsReadOnceWithoutSilence(t *testing.T) {
+	st := &windowReads{Writer: openStore(t, t.TempDir())}
+	var src replay
+	for i := range 10000 {
+		at := base.Add(time.Duration(i) * time.Second)
+		src = append(src, record(fmt.Sprintf("r%d", i), "get", at, at))
+	}
+	c := New(Config{Cluster: "kind", SourceID: "file:x", FlushInterval: time.Hour, QuietGap: 10 * time.Minute}, st)
+	if err := c.Run(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if st.reads != 1 {
+		t.Errorf("%d window reads in a run without silence, want 1, at start", st.reads)
 	}
 }
