@@ -1,0 +1,169 @@
+# Report, generated roles, and the web UI
+
+Three commands turn stored usage into something you can act on. `report` writes findings. `generate` writes replacement roles for one identity and the steps to switch to them. `serve` shows both in a browser.
+
+All three read the same inputs and call the same analysis, so they cannot disagree about a verdict. This page explains what each adds on top. For flags and examples, read the [README](../../README.md#workflows) and the [deployment guide](../deploy.md#web-ui).
+
+## Shared inputs
+
+`report` and `generate` load their inputs with `inputs.load` in [`cmd/kuberbacguard/report.go`](../../cmd/kuberbacguard/report.go). The UI does the same in `Loader.Fetch` in [`internal/ui/ui.go`](../../internal/ui/ui.go).
+
+1. Open the store read-only and read the usage rows and the window in one read ([Reads](store.md#reads)).
+2. Stop if the window has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).
+3. Read the exceptions and drop the ones that lapsed.
+4. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), or parse them from `--snapshot-file`.
+5. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
+
+RBAC is read fresh every time and never stored. A verdict is only as current as the snapshot it was computed from, and a cached snapshot is how a tool ends up proposing to remove a grant that was added yesterday.
+
+## Report
+
+`runReport` calls `analyze.Analyze` and hands the result to `report.Build` in [`internal/report/report.go`](../../internal/report/report.go). `Build` computes nothing about usage. It arranges findings by subject, binding, role, and rule, and adds the text that tells you how far to trust them.
+
+| Part of the report | Source | Purpose |
+|---|---|---|
+| `Warnings` | Hold reasons first, then `Uncredited`, then `unboundWarning` | Things that make the whole report doubtful. They come before any finding |
+| `Confidence` | `confidence` and `DataLoss` | What the window covers and what the collector missed |
+| `Summary` | A count per verdict | The totals |
+| `Risks` | `risks` in [`internal/analyze/risks.go`](../../internal/analyze/risks.go) | Dangerous permissions, most dangerous first |
+| `RemovableBindings` | `removals` | Bindings, or subjects of bindings, whose every grant is `Unused` |
+| `DanglingBindings` | `rbac.DanglingBindings` | Bindings to a role that does not exist |
+| `Subjects` | The findings | Every grant with its verdict, reasons, and proposed edit |
+
+Two of the warnings are checks on the inputs and not on usage.
+
+- `unboundWarning` fires when subjects made allowed requests and no binding in the snapshot names them or a group they were seen in. That usually means the snapshot and the audit log come from different clusters.
+- `Uncredited` fires when more than half of the requests carried no authorizer decision.
+
+### Dangerous permissions
+
+The catalogue in [`internal/risk/catalogue.go`](../../internal/risk/catalogue.go) lists permissions that let a compromised subject become another identity, read credentials, run code, or reach the host. `risk.Reached` says which entries a permission reaches, and how severe each is for the scope of its binding.
+
+The risk lists are computed from the verdicts and change none. They exist to order the work: an unused permission that can read every Secret matters more than an unused `get` on ConfigMaps.
+
+| List | Holds |
+|---|---|
+| `Remove` | Dangerous permissions that read `Unused` |
+| `Narrow` | Wildcards that reach a danger never used through them |
+| `Review` | Dangers whose use the log cannot show, and every danger held by everyone, such as through `system:authenticated` |
+| `Kept` | Dangerous permissions that an exception keeps |
+
+The `Kept` list is there so that an exception never hides a dangerous permission. It stays visible, with the exception's ID.
+
+### Formats
+
+`--format json` writes the `Report` struct (`WriteJSON`). `--format markdown` renders the same struct for people. JSON is the stable interface for scripts.
+
+## Generated roles
+
+A report proposes edits to roles that exist. Those roles are often shared, and editing a shared role affects every subject bound to it. `generate` takes the other route. It gives one identity roles of its own that hold what it needs, and then takes it out of the shared bindings.
+
+The planning is `analyze.Generate` and `pass.plan` in [`internal/analyze/generate.go`](../../internal/analyze/generate.go). It folds the same analysis pass as `Analyze`.
+
+### What the new roles hold
+
+`plan` builds a ClusterRole for cluster-wide needs and a Role per namespace. Each holds three kinds of rule.
+
+| Kind | From | Code |
+|---|---|---|
+| Used | Each request shape the identity made that a binding it leaves allowed | `planner.used` |
+| Unobservable | Every part of its grants the log cannot show, and every request its seen requests imply | `planner.blind` |
+| Excepted | Every permission an exception keeps | `planner.blind` |
+
+The new roles never hold a wildcard the identity did not need in full, and never anything it does not hold now. Unobservable parts are copied as narrowly as their reason allows: a `*` verb that is unobservable only because it includes `escalate` contributes `escalate`, not `*`.
+
+### What stays as it is
+
+Some bindings are not replaced. The plan lists each under `keep`, with the reason.
+
+- A binding that reaches the identity through a group. Group membership belongs to the identity provider, not to RBAC, so the tool cannot take one member out.
+- A binding that Kubernetes manages.
+- A binding the window cannot vouch for, such as one created inside the window. Generate again after a whole window has passed.
+
+### When there is no plan
+
+`plan` returns a skipped plan with a reason in these cases.
+
+- The analysis is held.
+- The subject is a Group. Only a User or a ServiceAccount makes requests of its own.
+- The subject is a hidden control-plane identity.
+- The log went unread for more than half of the window.
+- No binding names the subject, and no request of it was recorded.
+- A binding already has the plan's name and binds someone else or another role, or binds others to the plan's role (`conflict`). Applying the plan would change access for someone else.
+
+For `--subject`, a skipped plan is an error. For `--all`, `takingAway` keeps the plans that drop or narrow something and the skipped ones that say why.
+
+### The steps
+
+`steps` in [`internal/report/plan.go`](../../internal/report/plan.go) orders the change so that the identity never holds less than it needs while you switch.
+
+1. Apply the new roles and bindings. They grant nothing the identity does not already hold, so this step is safe by construction.
+2. Check that the bindings exist.
+3. Take the identity out of the bindings it leaves. Each command is a JSON patch that first tests the subject entry at its index, so a binding that changed since the snapshot is refused and not edited blind.
+4. Check what the identity can do now with `kubectl auth can-i --list --as`.
+5. If something it needs is refused, put it back. The plan carries the reverse patch for each binding.
+6. Delete the bindings that now bind no one.
+
+Every created object carries the label `kuberbacguard.io/plan=<plan name>`, so each command selects exactly the plan's objects.
+
+`WritePlansYAML` writes the diff and the steps as comments at the head of the YAML. Names in RBAC objects are data from the cluster, so the writer double-quotes every value and escapes every control character. A name cannot end a comment line, start a new YAML document, or become a field. A command that would contain a control character is replaced by a note to do that step by hand.
+
+## Web UI
+
+`serve` runs `ui.Server`. It is a read-only view of the same analysis, plus one kind of write: exceptions.
+
+### One read, several views
+
+A view is the report plus the workloads behind each ServiceAccount, for one idle preset. `Server` reads the inputs once per `--refresh` (5 minutes by default) and derives every view from that one read.
+
+- Views are cached as gzipped JSON, one per preset (`Server.view`).
+- Concurrent requests for the same thing share one computation (`singleflight`).
+- A refresh runs in the background while the previous views are still served. Once a read has succeeded, no request waits for another.
+- A read that finds nothing changed keeps the views and their entity tags, so a browser gets `304` (`inputs.sum`).
+
+### Stale data is held, not hidden
+
+The UI is long-running, so its inputs can go stale in a way a one-shot `report` cannot. Two rules handle that.
+
+- A read that fails keeps the last good inputs and retries every 10 seconds. The view carries a warning.
+- Once the last good RBAC read is `--max-rbac-age` old (15 minutes by default), a request waits for a fresh read. If that read fails too, the view is held: every would-be `Unused` reads `Unobservable`, and the page proposes nothing (`Server.held`).
+
+The UI never shows removal candidates computed from grants it could not confirm recently. `serve` refuses to start with `--refresh` longer than `--max-rbac-age`, because every view would then be held between refreshes.
+
+### Idle presets
+
+The page offers 3, 7, and 30 days. A preset narrows the window to that much covered time before its end ([How readers narrow the window](window.md#how-readers-narrow-the-window)). The list is fixed (`idleList`), so the cache holds at most one view per preset and a client cannot make the server compute views without bound.
+
+### Routes
+
+| Route | Does |
+|---|---|
+| `GET /api/v1/view?idle=` | The view for a preset |
+| `GET /api/v1/plan?subject=&idle=` | A generated plan as a YAML download ([`plan.go`](../../internal/ui/plan.go)). `409` when held or when nothing was counted, `422` when the plan is skipped |
+| `GET /api/v1/exceptions` | Active exceptions |
+| `POST /api/v1/exceptions` | Adds one exception, or a batch |
+| `DELETE /api/v1/exceptions/{id}` and `DELETE /api/v1/exceptions` | Removes one, or several |
+| `GET /` | The front end, embedded in the binary |
+
+A separate listener, `--health-listen`, serves `/healthz` without authentication, so a kubelet probe needs no credentials and the UI port needs no exemption.
+
+### Writing an exception
+
+An exception is the only thing a browser can change. `writer` in [`internal/ui/exceptions.go`](../../internal/ui/exceptions.go) guards every write with three checks, in order.
+
+1. The server is not in `--read-only` mode. Otherwise the answer is `405`.
+2. The request has a signed-in user. Otherwise `401`.
+3. The `Origin` header matches the request's own host. Otherwise `403`. A browser sets `Origin` on every `POST` and `DELETE`, and a page on another site cannot set it to this one. That is the defence against cross-site request forgery.
+
+`createException` then validates the body before it writes anything.
+
+- The body is JSON, at most 8 KiB per exception and 500 exceptions per batch, with no unknown fields.
+- The target is well formed and the reason is one line of at most 200 characters (`Target.Validate`, `ValidReason`).
+- An exception for everything a subject holds must have an end date. It cannot last forever.
+- Some grant in the cluster has that target now (`granted`). An exception for access nobody holds yet would silently cover it on the day someone grants it.
+
+The author is the signed-in user's name, and each write is logged with the ID, the author, the target, and the end date. The write goes through `store.ExceptionWriter`, which cannot touch usage ([Three handles](store.md#three-handles)).
+
+### Sign-in
+
+`serve --auth` selects one of four modes from [`internal/auth`](../../internal/auth). [Security model](security.md#web-ui) describes what each one checks, and the deployment guide has the setup for each.
