@@ -9,8 +9,6 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"slices"
-	"strings"
 	"time"
 
 	"modernc.org/sqlite" // also registers the "sqlite" database/sql driver
@@ -18,77 +16,6 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
-
-// schema uses only types and statements that port directly to Postgres.
-const schema = `
-CREATE TABLE IF NOT EXISTS usage (
-	cluster           TEXT   NOT NULL,
-	subject_kind      TEXT   NOT NULL,
-	subject_namespace TEXT   NOT NULL,
-	subject_name      TEXT   NOT NULL,
-	verb              TEXT   NOT NULL,
-	api_group         TEXT   NOT NULL,
-	resource          TEXT   NOT NULL,
-	subresource       TEXT   NOT NULL,
-	namespace         TEXT   NOT NULL,
-	name              TEXT   NOT NULL,
-	non_resource_url  TEXT   NOT NULL,
-	count             BIGINT NOT NULL,
-	first_seen        BIGINT NOT NULL,
-	last_seen         BIGINT NOT NULL,
-	groups            TEXT   NOT NULL,
-	common_groups     TEXT   NOT NULL DEFAULT '[]',
-	PRIMARY KEY (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,
-	             resource, subresource, namespace, name, non_resource_url)
-);
-CREATE TABLE IF NOT EXISTS windows (
-	cluster          TEXT   NOT NULL PRIMARY KEY,
-	start_at         BIGINT NOT NULL,
-	end_at           BIGINT NOT NULL,
-	events_seen      BIGINT NOT NULL,
-	events_counted   BIGINT NOT NULL,
-	events_denied    BIGINT NOT NULL,
-	events_malformed BIGINT NOT NULL,
-	sources          TEXT   NOT NULL,
-	named_resources  TEXT   NOT NULL,
-	gaps             TEXT   NOT NULL,
-	webhook_batches_received BIGINT NOT NULL DEFAULT 0,
-	webhook_batches_rejected BIGINT NOT NULL DEFAULT 0,
-	webhook_batches_throttled BIGINT NOT NULL DEFAULT 0,
-	events_truncated BIGINT NOT NULL DEFAULT 0,
-	seen             TEXT   NOT NULL DEFAULT '{}',
-	settled_at       BIGINT NOT NULL DEFAULT 0,
-	events_duplicate BIGINT NOT NULL DEFAULT 0,
-	events_received  BIGINT NOT NULL DEFAULT 0,
-	events_undecided BIGINT NOT NULL DEFAULT 0,
-	events_unauthenticated BIGINT NOT NULL DEFAULT 0,
-	cluster_uid      TEXT   NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS cursors (
-	cluster  TEXT NOT NULL,
-	source   TEXT NOT NULL,
-	position BLOB,
-	pending  TEXT NOT NULL,
-	PRIMARY KEY (cluster, source)
-);
-CREATE TABLE IF NOT EXISTS exceptions (
-	id                TEXT   NOT NULL PRIMARY KEY,
-	cluster           TEXT   NOT NULL,
-	subject_kind      TEXT   NOT NULL,
-	subject_namespace TEXT   NOT NULL,
-	subject_name      TEXT   NOT NULL,
-	binding_kind      TEXT   NOT NULL,
-	binding_namespace TEXT   NOT NULL,
-	binding_name      TEXT   NOT NULL,
-	role_kind         TEXT   NOT NULL,
-	role_namespace    TEXT   NOT NULL,
-	role_name         TEXT   NOT NULL,
-	scope             TEXT   NOT NULL,
-	until_at          BIGINT,
-	reason            TEXT   NOT NULL,
-	created_by        TEXT   NOT NULL,
-	created_at        BIGINT NOT NULL
-);`
 
 // busyTimeout is how long a write waits for another connection's write lock.
 var busyTimeout = 10 * time.Second
@@ -203,25 +130,6 @@ func uri(path, query string) string {
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + query
 }
 
-// added lists the columns later phases introduced, with their definition and
-// the value a row stored before them has. A usage row stored before
-// common_groups has none, so no Group binding stands in for another grant on
-// its key.
-var added = []struct{ table, name, def, zero string }{
-	{"windows", "webhook_batches_received", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "webhook_batches_rejected", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "webhook_batches_throttled", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "events_truncated", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "seen", "TEXT NOT NULL DEFAULT '{}'", "'{}'"},
-	{"windows", "settled_at", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "events_duplicate", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "events_received", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "events_undecided", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"windows", "events_unauthenticated", "BIGINT NOT NULL DEFAULT 0", "0"},
-	{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'", "'[]'"},
-	{"windows", "cluster_uid", "TEXT NOT NULL DEFAULT ''", "''"},
-}
-
 // migrate adds the columns later phases introduced to a database created
 // before them.
 func migrate(db *sql.DB) error {
@@ -242,13 +150,7 @@ func migrate(db *sql.DB) error {
 // columns lists names for a SELECT from table, each column this database
 // lacks replaced by its default.
 func (s *sqliteStore) columns(table string, names ...string) string {
-	out := slices.Clone(names)
-	for i, n := range out {
-		if zero, ok := s.missing[table+"."+n]; ok {
-			out[i] = zero + " AS " + n
-		}
-	}
-	return strings.Join(out, ", ")
+	return selectList(s.missing, table, names...)
 }
 
 func hasColumn(db *sql.DB, table, column string) (bool, error) {
@@ -334,10 +236,6 @@ func (s *sqliteStore) writeUsage(ctx context.Context, tx *sql.Tx, rows []rbac.Us
 }
 
 func (s *sqliteStore) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window) error {
-	sources, _ := json.Marshal(nonNil(w.Sources))
-	named, _ := json.Marshal(nonNilNamed(w.NamedResources))
-	gaps, _ := json.Marshal(nonNilGaps(w.Gaps))
-	seen, _ := json.Marshal(nonNilSeen(w.Seen))
 	_, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
 		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated, cluster_uid)
@@ -351,11 +249,7 @@ func (s *sqliteStore) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window
 		events_duplicate = excluded.events_duplicate, events_received = excluded.events_received,
 		events_undecided = excluded.events_undecided, events_unauthenticated = excluded.events_unauthenticated,
 		cluster_uid = excluded.cluster_uid`,
-		w.Cluster, toNanos(w.Start), toNanos(w.End), w.EventsSeen, w.EventsCounted, w.EventsDenied,
-		w.EventsMalformed, string(sources), string(named), string(gaps),
-		w.WebhookBatches.Received, w.WebhookBatches.Rejected, w.WebhookBatches.Throttled,
-		w.EventsTruncated, string(seen), toNanos(w.Settled), w.EventsDuplicate, w.EventsReceived,
-		w.EventsUndecided, w.EventsUnauthenticated, w.ClusterUID)
+		windowValues(w)...)
 	return err
 }
 
@@ -373,42 +267,16 @@ type queryer interface {
 
 func (s *sqliteStore) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
 	w := rbac.Window{Cluster: cluster}
-	var start, end, settled int64
-	var sources, named, gaps, seen string
-	cols := s.columns("windows", "start_at", "end_at", "events_seen", "events_counted", "events_denied", "events_malformed",
-		"sources", "named_resources", "gaps", "webhook_batches_received", "webhook_batches_rejected", "webhook_batches_throttled",
-		"events_truncated", "seen", "settled_at", "events_duplicate", "events_received", "events_undecided", "events_unauthenticated",
-		"cluster_uid")
-	err := q.QueryRowContext(ctx, `SELECT `+cols+` FROM windows WHERE cluster = ?`, cluster).
-		Scan(&start, &end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &sources, &named, &gaps,
-			&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &seen, &settled,
-			&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided, &w.EventsUnauthenticated, &w.ClusterUID)
+	var r windowRow
+	err := q.QueryRowContext(ctx, `SELECT `+s.columns("windows", windowColumns...)+` FROM windows WHERE cluster = ?`, cluster).Scan(r.dest(&w)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
 	if err != nil {
 		return w, false, noSchema(err)
 	}
-	w.Start, w.End, w.Settled = fromNanos(start), fromNanos(end), fromNanos(settled)
-	for _, f := range []struct {
-		src string
-		dst any
-	}{{sources, &w.Sources}, {named, &w.NamedResources}, {gaps, &w.Gaps}, {seen, &w.Seen}} {
-		if err := json.Unmarshal([]byte(f.src), f.dst); err != nil {
-			return w, false, err
-		}
-	}
-	if len(w.Sources) == 0 {
-		w.Sources = nil
-	}
-	if len(w.NamedResources) == 0 {
-		w.NamedResources = nil
-	}
-	if len(w.Gaps) == 0 {
-		w.Gaps = nil
-	}
-	if len(w.Seen) == 0 {
-		w.Seen = nil
+	if err := r.decode(&w); err != nil {
+		return w, false, err
 	}
 	return w, true, nil
 }
@@ -426,16 +294,6 @@ func (s *sqliteStore) Cursor(ctx context.Context, cluster, source string) (rbac.
 	}
 	err = decodePending(&c, pending)
 	return c, err
-}
-
-func decodePending(c *rbac.Cursor, pending string) error {
-	if err := json.Unmarshal([]byte(pending), &c.Pending); err != nil {
-		return err
-	}
-	if len(c.Pending) == 0 {
-		c.Pending = nil
-	}
-	return nil
 }
 
 func (s *sqliteStore) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
@@ -502,10 +360,8 @@ func (s *sqliteStore) Usage(ctx context.Context, cluster string) ([]rbac.Usage, 
 	if err != nil {
 		return nil, w, err
 	}
-	cols := s.columns("usage", "subject_kind", "subject_namespace", "subject_name", "verb", "api_group", "resource",
-		"subresource", "namespace", "name", "non_resource_url", "count", "first_seen", "last_seen", "groups", "common_groups")
-	//nolint:gosec // G202: cols holds only constant column names and defaults
-	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM usage WHERE cluster = ?
+	//nolint:gosec // G202: the select list holds only constant column names and defaults
+	rows, err := tx.QueryContext(ctx, `SELECT `+s.columns("usage", usageColumns...)+` FROM usage WHERE cluster = ?
 		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
 	if err != nil {
 		return nil, w, err
@@ -514,71 +370,16 @@ func (s *sqliteStore) Usage(ctx context.Context, cluster string) ([]rbac.Usage, 
 	var out []rbac.Usage
 	for rows.Next() {
 		u := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: cluster}}
-		var kind, groups, common string
-		var first, last int64
-		if err := rows.Scan(&kind, &u.Subject.Namespace, &u.Subject.Name, &u.Verb, &u.APIGroup, &u.Resource,
-			&u.Subresource, &u.Namespace, &u.Name, &u.NonResourceURL, &u.Count, &first, &last, &groups, &common); err != nil {
+		var r usageRow
+		if err := rows.Scan(r.dest(&u)...); err != nil {
 			return nil, w, err
 		}
-		u.Subject.Kind = rbac.SubjectKind(kind)
-		u.FirstSeen, u.LastSeen = fromNanos(first), fromNanos(last)
-		if err := json.Unmarshal([]byte(groups), &u.Groups); err != nil {
+		if err := r.decode(&u); err != nil {
 			return nil, w, err
-		}
-		if err := json.Unmarshal([]byte(common), &u.CommonGroups); err != nil {
-			return nil, w, err
-		}
-		if len(u.Groups) == 0 {
-			u.Groups = nil
-		}
-		if len(u.CommonGroups) == 0 {
-			u.CommonGroups = nil
 		}
 		out = append(out, u)
 	}
 	return out, w, rows.Err()
-}
-
-func toNanos(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
-	}
-	return t.UnixNano()
-}
-
-func fromNanos(n int64) time.Time {
-	if n == 0 {
-		return time.Time{}
-	}
-	return time.Unix(0, n).UTC()
-}
-
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}
-
-func nonNilGaps(s []rbac.Gap) []rbac.Gap {
-	if s == nil {
-		return []rbac.Gap{}
-	}
-	return s
-}
-
-func nonNilSeen(m map[string]rbac.Span) map[string]rbac.Span {
-	if m == nil {
-		return map[string]rbac.Span{}
-	}
-	return m
-}
-
-func nonNilNamed(s []rbac.NamedResource) []rbac.NamedResource {
-	if s == nil {
-		return []rbac.NamedResource{}
-	}
-	return s
 }
 
 // groupWritable adds group read and write to the database files that exist.
