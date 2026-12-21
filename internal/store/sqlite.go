@@ -175,15 +175,10 @@ func keyArgs(k rbac.AccessKey) []any {
 func (s *sqliteStore) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
 	err := flush(ctx, s.db, s, s.path, deltas, w, c)
 	if busy(err) {
-		return busyError{err}
+		return temporaryError{err}
 	}
 	return err
 }
-
-type busyError struct{ error }
-
-func (e busyError) Unwrap() error { return e.error }
-func (busyError) Temporary() bool { return true }
 
 // lockWindow reads the cluster's window. The transaction is immediate, so it
 // holds the database's write lock already.

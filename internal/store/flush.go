@@ -86,5 +86,23 @@ func flush(ctx context.Context, db *sql.DB, st statements, name string, deltas [
 	if err := st.writeCursor(ctx, tx, w.Cluster, c); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return commitError{err}
+	}
+	return nil
 }
+
+// commitError is a COMMIT that failed or whose answer was lost. The flush may
+// have landed, so it is never run again: the collector stops, and its restart
+// reads the saved cursor.
+type commitError struct{ error }
+
+func (e commitError) Unwrap() error { return e.error }
+
+// temporaryError is a flush that wrote nothing and may succeed when tried
+// again, such as one that found the database locked by another writer for
+// too long.
+type temporaryError struct{ error }
+
+func (e temporaryError) Unwrap() error { return e.error }
+func (temporaryError) Temporary() bool { return true }
