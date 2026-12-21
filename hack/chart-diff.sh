@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Renders the chart at the merge base of REF (default origin/main) and in the
 # working tree, for the default values of every mode with and without the UI,
-# and fails when the bytes differ. Both sides render with the working tree's
-# Chart.yaml, so a release that changes the chart's version changes both alike.
+# and fails when they differ in anything but comment lines that start at column
+# 0. A cluster never sees those, and no value can hold one: the lines of a block
+# scalar in a manifest are indented. An indented # line is compared, since it
+# may be part of a value. Both sides render with the working tree's Chart.yaml,
+# so a release that changes the chart's version changes both alike.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,6 +13,8 @@ REF=${1:-origin/main}
 base=$(git -C "$ROOT" merge-base "$REF" HEAD)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+without_comments() { sed '/^#/d' "$1"; }
 
 git -C "$ROOT" archive "$base" charts/kuberbacguard | tar -x -C "$work"
 cp "$ROOT/charts/kuberbacguard/Chart.yaml" "$work/charts/kuberbacguard/Chart.yaml"
@@ -28,7 +33,7 @@ for m in "${modes[@]}"; do
 		helm template kbg "$work/charts/kuberbacguard" --namespace kuberbacguard ${m#*:} --set ui.enabled=$ui >"$work/base.yaml"
 		# shellcheck disable=SC2086
 		helm template kbg "$ROOT/charts/kuberbacguard" --namespace kuberbacguard ${m#*:} --set ui.enabled=$ui >"$work/head.yaml"
-		if cmp -s "$work/base.yaml" "$work/head.yaml"; then
+		if cmp -s <(without_comments "$work/base.yaml") <(without_comments "$work/head.yaml"); then
 			echo "  PASS  $name renders as at ${base:0:12}"
 		else
 			echo "  FAIL  $name renders differently from ${base:0:12}:"

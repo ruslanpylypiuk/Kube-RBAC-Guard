@@ -239,7 +239,7 @@ func DataLoss(w rbac.Window) []string {
 		out = append(out, fmt.Sprintf("Records dated after %s that reached the log late are not read yet; requests in them may show as Unused until they are.", Stamp(w.Settled)))
 	}
 	if n := w.WebhookBatches.Rejected; n > 0 {
-		out = append(out, fmt.Sprintf("%s rejected as malformed or too large. The API server retries a rejected batch for about 80 seconds and then drops it, so their events are missing and may show as Unused.",
+		out = append(out, fmt.Sprintf("%s rejected as malformed or too large. The API server retries a rejected batch for about 90 seconds and then drops it, so their events are missing and may show as Unused.",
 			count(n, "distinct webhook batch was", "distinct webhook batches were")))
 	}
 	if n := w.WebhookBatches.Throttled; n > 0 {
@@ -247,7 +247,7 @@ func DataLoss(w rbac.Window) []string {
 		if n == 1 {
 			deliveries = "delivery was"
 		}
-		out = append(out, fmt.Sprintf("%d webhook %s refused with 429 because the collector was busy (each attempt counts). The API server retries them for about 80 seconds; a batch refused on every attempt is dropped, so some events may be missing and may show as Unused.", n, deliveries))
+		out = append(out, fmt.Sprintf("%d webhook %s refused with 429 because the collector was busy (each attempt counts). The API server retries them for about 4 minutes; a batch refused on every attempt is dropped, so some events may be missing and may show as Unused.", n, deliveries))
 	}
 	if n := w.EventsMalformed; n > 0 {
 		out = append(out, readUnits(n, w.Sources)+".")

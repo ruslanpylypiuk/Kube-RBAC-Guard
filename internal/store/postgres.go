@@ -622,32 +622,19 @@ func (s *pgStore) exceptions(ctx context.Context, q querier, cluster string) ([]
 	return scanExceptions(rows)
 }
 
-func (s *pgStore) Put(ctx context.Context, e rbac.Exception) (err error) {
-	target, err := exceptionTarget(e)
-	if err != nil {
-		return err
+func (s *pgStore) Put(ctx context.Context, es ...rbac.Exception) error {
+	err := putExceptions(ctx, s.db, s, es)
+	if undefinedTable(err) {
+		return ErrNoExceptionsTable
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		}
-		if undefinedTable(err) {
-			err = ErrNoExceptionsTable
-		}
-	}()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = $1 AND subject_kind = $2 AND subject_namespace = $3
+	return err
+}
+
+func (s *pgStore) deleteTarget(ctx context.Context, tx *sql.Tx, target []any) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = $1 AND subject_kind = $2 AND subject_namespace = $3
 		AND subject_name = $4 AND binding_kind = $5 AND binding_namespace = $6 AND binding_name = $7 AND role_kind = $8
-		AND role_namespace = $9 AND role_name = $10 AND scope = $11`, target...); err != nil {
-		return err
-	}
-	if err := s.insertException(ctx, tx, e, target); err != nil {
-		return err
-	}
-	return tx.Commit()
+		AND role_namespace = $9 AND role_name = $10 AND scope = $11`, target...)
+	return err
 }
 
 func (s *pgStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error {

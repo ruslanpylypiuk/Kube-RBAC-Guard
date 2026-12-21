@@ -287,8 +287,8 @@ func ClassOf(verb string) string {
 
 // WebhookBatches counts webhook deliveries. Received batches were committed
 // with their events. Rejected counts distinct batches answered 400 or 413:
-// the API server retries those like any error, about five times over about
-// 80 seconds, and then drops them, so their events are missing. Retries of
+// the API server tries those like any failed batch, five times over about
+// 90 seconds, and then drops them, so their events are missing. Retries of
 // a rejected batch the collector still remembers are not counted again.
 // Throttled counts deliveries answered 429 because the collector was busy,
 // one per attempt; the API server retries them too, so only a batch refused

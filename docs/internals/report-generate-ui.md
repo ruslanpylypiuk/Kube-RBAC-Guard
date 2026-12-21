@@ -162,7 +162,7 @@ An exception is the only thing a browser can change. `writer` in [`internal/ui/e
 - An exception for everything a subject holds must have an end date. It cannot last forever.
 - Some grant in the cluster has that target now (`granted`). An exception for access nobody holds yet would silently cover it on the day someone grants it.
 
-The author is the signed-in user's name, and each write is logged with the ID, the author, the target, and the end date. The write goes through `store.ExceptionWriter`, which cannot touch usage ([Three handles](store.md#three-handles)).
+The author is the signed-in user's name, and each write is logged with the ID, the author, the target, and the end date. The write goes through `store.ExceptionWriter`, which cannot touch usage ([Three handles](store.md#three-handles)). A batch is one transaction: if any part of it fails, none of it is stored.
 
 ### Sign-in
 

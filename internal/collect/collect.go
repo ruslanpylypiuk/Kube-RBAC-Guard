@@ -37,7 +37,8 @@ type Adopter interface {
 // Observer is told what the collector does, for metrics. It is called with
 // the collector's lock held and must not block.
 type Observer interface {
-	// Event gets counted, denied, skipped or malformed for every event read.
+	// Event gets counted, denied, skipped, unauthenticated or malformed for
+	// every event read.
 	Event(result string)
 	Flushed(took time.Duration, err error)
 	PendingKeys(n int)

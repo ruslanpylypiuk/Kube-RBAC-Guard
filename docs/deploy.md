@@ -1,6 +1,6 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead, which lets webhook mode run several replicas.
+The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead: webhook mode can then run several replicas, the UI runs as a Deployment of its own, and `report` runs from anywhere that reaches the database, with [a login that only reads](#a-login-for-each-component).
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
@@ -64,7 +64,7 @@ The window is dated by when records were written (`stageTimestamp`), so a watch 
 
 ## Webhook mode
 
-The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read, such as one without an `items` list. The API server retries every non-`2xx` answer the same way, about five attempts over about 80 seconds, and then drops the batch. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.
+The API server posts `audit.k8s.io/v1` EventLists to the collector. The collector answers `200` only after the batch's counts are committed, `500` if the commit failed, and `400` or `413` for a batch it cannot read, such as one without an `items` list. The API server treats every non-`2xx` answer as a failure: it tries a batch five times over about 90 seconds (81 to 98, with its default `--audit-webhook-initial-backoff` of 10s), and then drops it. A batch that can never be read is therefore lost after its retries; the report lists how many distinct batches were rejected (retries of one batch count once). Redelivered events are counted once.
 
 1. Create a serving certificate whose subject alternative names include `127.0.0.1`, and store it as a TLS Secret:
 
@@ -113,11 +113,11 @@ The API server posts `audit.k8s.io/v1` EventLists to the collector. The collecto
 
 Why a NodePort on `127.0.0.1`: the API server runs on the host network of each control-plane node, where it cannot resolve Service names. kube-proxy in iptables mode answers NodePorts on loopback (`route_localnet`), so the same kubeconfig works on every server, wherever the collector pod is scheduled. kube-proxy in IPVS or nftables mode does not answer on loopback: point the kubeconfig at the node's own IP instead and add that IP to the certificate.
 
-The API server retries a failed batch for about two minutes, then drops it. A collector that starts more than a minute after its last stored event records a gap, which the report lists under Confidence. Batches the API server drops for other reasons (its buffer overflowing) are visible only in its own `apiserver_audit_error_total` metric.
+The API server retries a failed batch for about 90 seconds, then drops it. A collector that starts more than a minute after its last stored event records a gap, which the report lists under Confidence. Batches the API server drops for other reasons (its buffer overflowing) are visible only in its own `apiserver_audit_error_total` metric.
 
 ### Memory
 
-The collector reads at most `webhook.maxConcurrentBatches` batches at once (default 4), each at most `webhook.maxBodyBytes` (default 2 MiB), and decodes one event at a time, so its memory does not grow with the number of events in a batch. Another batch waits up to 5 seconds for a slot and then gets `429`, which the API server retries like any error; the report lists those refusals under Confidence, because a batch refused on every attempt is dropped. A real batch is far smaller than the cap: on k3s, Metadata-level events average 1.1 KB, so the API server's default batch of 400 events is about 0.5 MiB.
+The collector reads at most `webhook.maxConcurrentBatches` batches at once (default 4), each at most `webhook.maxBodyBytes` (default 2 MiB), and decodes one event at a time, so its memory does not grow with the number of events in a batch. Another batch waits up to 5 seconds for a slot and then gets `429` with `Retry-After: 1`, which has the API server repeat each of its five attempts, for about 4 minutes in all; the report lists those refusals under Confidence, because a batch refused on every attempt is dropped. A real batch is far smaller than the cap: on k3s, Metadata-level events average 1.1 KB, so the API server's default batch of 400 events is about 0.5 MiB.
 
 Measured on 14 Dec 2026 with `go test ./internal/source -run TestWebhookPeakMemoryAtLimits -v`, which sends four 2 MiB batches at once and samples the Go runtime's memory (`/memory/classes/total` minus released) every 100 µs above an idle baseline:
 
@@ -360,9 +360,44 @@ The collectors still list ClusterRoles, which give them the cluster's [identity]
 
 Each collector holds one connection. The UI opens a pool of at most four connections for each view it builds (once per `ui.refresh`) and each read of the exception list, one for each exception write, and closes each when done, so it holds none between reads. The store keeps no session state, and a flush's lock and timeout live in its transaction, so PgBouncer in transaction mode can sit in front of a database many clusters share (by design; not run in this repo's tests). One database is one trust domain: every collector login can write every cluster's rows.
 
-The UI in this chart uses the collector's login, which can write counts, as it can write the SQLite file today. A login of its own, with `SELECT` on every table and `INSERT` and `DELETE` on `exceptions` alone, comes with the central page.
+The UI in this chart uses the collector's login, which can write counts, as it can write the SQLite file today. A chart value for [a login of its own](#a-login-for-each-component) comes with the central page.
 
 Moving a release from SQLite to Postgres with `helm upgrade` deletes the release's PersistentVolumeClaim and the SQLite database on it. [Copy the cluster to Postgres](#from-sqlite-to-postgres) first, or the collector starts a new window there.
+
+### A login for each component
+
+The login of step 1 owns the database and can do everything. A `report`, `generate` or `serve` you run yourself needs less. Start the collector once, so the tables exist, then run this in its database as an administrator:
+
+```sql
+CREATE ROLE krg_report LOGIN PASSWORD '...';
+CREATE ROLE krg_ui LOGIN PASSWORD '...';
+GRANT CONNECT ON DATABASE kuberbacguard TO krg_report, krg_ui;
+GRANT USAGE ON SCHEMA public TO krg_report, krg_ui;
+GRANT SELECT ON usage, windows, exceptions, meta TO krg_report, krg_ui;
+GRANT INSERT, DELETE ON exceptions TO krg_ui;
+```
+
+| Login | Runs | Can |
+|---|---|---|
+| `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns after an upgrade, and read and write every row |
+| `krg_report` | `report`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
+| `krg_ui` | `serve` | Read, and add and remove exceptions. It cannot change a count or a window |
+
+Keep `meta` in the list. It holds the oldest version that may open the database, and a login without `SELECT` on it skips that check.
+
+When several clusters write one database, each collector can have a login that does not own the tables:
+
+```sql
+CREATE ROLE krg_collector LOGIN PASSWORD '...';
+GRANT CONNECT ON DATABASE kuberbacguard TO krg_collector;
+GRANT USAGE, CREATE ON SCHEMA public TO krg_collector;
+GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors TO krg_collector;
+GRANT SELECT, INSERT ON meta TO krg_collector;
+```
+
+It can still write every cluster's counts, but no exception. Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`.
+
+CI runs this SQL on Postgres 18 and checks what each login can and cannot do. [One role per command](internals/security.md#one-role-per-command) says why the logins are split.
 
 ### From SQLite to Postgres
 
@@ -370,7 +405,7 @@ Moving a release from SQLite to Postgres with `helm upgrade` deletes the release
 
 The steps are for webhook and eks mode, whose collector is a Deployment, with release `kbg`, cluster `prod`, and the database and Secrets of steps 1 and 2 of [Postgres](#postgres). The image has no shell, so a pod of its own runs the copy on the release's volume.
 
-1. Check that the release's image has `copy`, and upgrade the release first, still on SQLite, if it has not. Then stop the collector, so the database stops changing. In webhook mode the API server retries the batches it sends meanwhile, for a while, so keep the next step short. In eks mode the collector resumes the log at the copied cursor.
+1. Check that the release's image has `copy`, and upgrade the release first, still on SQLite, if it has not. Then stop the collector, so the database stops changing. In webhook mode the API server retries the batches it sends meanwhile, for about 90 seconds, so keep the next step short. In eks mode the collector resumes the log at the copied cursor.
 
    ```bash
    kubectl -n kuberbacguard exec deployment/kbg-kuberbacguard -- kuberbacguard copy -h >/dev/null && echo has copy
@@ -480,7 +515,7 @@ DELETE /api/v1/exceptions/{id}
 DELETE /api/v1/exceptions?id=A&id=B   204, or 404 only when none of them was found
 ```
 
-A list is checked whole before any of it is kept: an item that would be refused alone refuses the list, named by its position (`exception 3: ...`), and so does a target listed twice. The writes after that are not one transaction; if one fails, the error says how many were saved.
+A list is checked whole before any of it is kept: an item that would be refused alone refuses the list, named by its position (`exception 3: ...`), and so does a target listed twice. The writes are one transaction, so a list the database fails to take is not kept in part.
 
 Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). An exception must name access the cluster grants now: a subject with no binding, or a binding and role that do not bind it, answers `400`, so nobody can except an identity before someone grants it something. One for every finding of a subject must lapse, after `7d` or `30d`. Dangerous permissions an exception keeps stay in the Dangerous list, under Excepted, with who excepted them and until when. Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB per exception. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
 

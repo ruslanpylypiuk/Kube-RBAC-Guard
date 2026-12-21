@@ -1,7 +1,7 @@
 {{- if eq .Values.mode "file" }}
 # One collector per control-plane node, reading that node's audit log. The
 # database is one ReadWriteOnce volume, so file mode supports a single API
-# server; several need a shared store (phase 5).
+# server; several need webhook mode, since file mode cannot write Postgres.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

@@ -28,8 +28,9 @@ import (
 // (--audit-webhook-config-file): audit.k8s.io/v1 EventLists POSTed over
 // HTTP(S). A batch is answered 200 only after Commit reports its events
 // stored, so a batch is never acknowledged and then lost. The API server
-// retries every non-2xx answer, 400 and 413 included, about five times over
-// about 80 seconds, then drops the batch.
+// tries a batch five times over about 90 seconds, whatever the non-2xx
+// answer, 400 and 413 included, then drops it. The Retry-After of a 429 has
+// it repeat each try, for about 4 minutes in all.
 type Webhook struct {
 	// Listen is the address to serve on, unless Listener is set.
 	Listen   string

@@ -24,7 +24,8 @@ image:
 chart-check:
 	./hack/chart-check.sh
 
-# Default values render what they render at the merge base with BASE.
+# Default values render what they render at the merge base with BASE, comment
+# lines at column 0 aside.
 BASE ?= origin/main
 chart-diff:
 	./hack/chart-diff.sh $(BASE)

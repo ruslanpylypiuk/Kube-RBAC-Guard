@@ -143,12 +143,17 @@ func openSQLiteExceptionWriter(path string) (*sqliteStore, error) {
 	return &sqliteStore{db: db, path: path}, nil
 }
 
-func (s *sqliteStore) Put(ctx context.Context, e rbac.Exception) (err error) {
-	target, err := exceptionTarget(e)
-	if err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+// exceptionStatements are a store's SQL for a put. target is what
+// exceptionTarget returned.
+type exceptionStatements interface {
+	deleteTarget(ctx context.Context, tx *sql.Tx, target []any) error
+	insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error
+}
+
+// putExceptions replaces the exception of each one's target, all in one
+// transaction.
+func putExceptions(ctx context.Context, db *sql.DB, st exceptionStatements, es []rbac.Exception) (err error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -156,19 +161,35 @@ func (s *sqliteStore) Put(ctx context.Context, e rbac.Exception) (err error) {
 		if err != nil {
 			tx.Rollback()
 		}
-		if noTable(err) {
-			err = ErrNoExceptionsTable
-		}
 	}()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = ? AND subject_kind = ? AND subject_namespace = ?
-		AND subject_name = ? AND binding_kind = ? AND binding_namespace = ? AND binding_name = ? AND role_kind = ?
-		AND role_namespace = ? AND role_name = ? AND scope = ?`, target...); err != nil {
-		return err
-	}
-	if err := s.insertException(ctx, tx, e, target); err != nil {
-		return err
+	for _, e := range es {
+		target, err := exceptionTarget(e)
+		if err != nil {
+			return err
+		}
+		if err := st.deleteTarget(ctx, tx, target); err != nil {
+			return err
+		}
+		if err := st.insertException(ctx, tx, e, target); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
+}
+
+func (s *sqliteStore) Put(ctx context.Context, es ...rbac.Exception) error {
+	err := putExceptions(ctx, s.db, s, es)
+	if noTable(err) {
+		return ErrNoExceptionsTable
+	}
+	return err
+}
+
+func (s *sqliteStore) deleteTarget(ctx context.Context, tx *sql.Tx, target []any) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = ? AND subject_kind = ? AND subject_namespace = ?
+		AND subject_name = ? AND binding_kind = ? AND binding_namespace = ? AND binding_name = ? AND role_kind = ?
+		AND role_namespace = ? AND role_name = ? AND scope = ?`, target...)
+	return err
 }
 
 func (s *sqliteStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error {

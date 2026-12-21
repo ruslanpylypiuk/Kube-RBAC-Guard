@@ -79,7 +79,7 @@ The three store handles map to three levels of access ([Three handles](store.md#
 | `report`, `generate`, and `serve` for reading | `SELECT` |
 | `serve` for exceptions | `SELECT` on everything, and `INSERT` and `DELETE` on `exceptions` |
 
-On Postgres the code does not create these roles and does not check them. The read-only handle is an ordinary connection that happens to run only reads. If you give `serve` the collector's login, the Go types still stop the UI code from writing usage, but the database would not stop anything else that obtained that login. Create a separate login for each command and grant it only its row of the table.
+On Postgres the code does not create these roles and does not check them. The read-only handle is an ordinary connection that happens to run only reads. If you give `serve` the collector's login, the Go types still stop the UI code from writing usage, but the database would not stop anything else that obtained that login. Create a separate login for each command and grant it only its row of the table. The deployment guide has [the SQL](../deploy.md#a-login-for-each-component).
 
 ## AWS credentials
 

@@ -3,10 +3,11 @@
 {{- $rolling := and (eq .Values.mode "webhook") (ne .Values.database.url "") }}
 {{- $replicas := ternary (int .Values.webhook.replicas) 1 $rolling }}
 {{- if not .Values.database.url }}
-# A single replica: SQLite has one writer. High availability needs a shared
-# store (phase 5). Recreate keeps two pods from opening the database at once;
-# the API server retries webhook batches sent while the pod restarts, and in
-# eks mode the cursor resumes the log where the last flush left it.
+# A single replica: SQLite has one writer. High availability needs webhook
+# mode on Postgres (database.url). Recreate keeps two pods from opening the
+# database at once; the API server retries webhook batches sent while the pod
+# restarts, and in eks mode the cursor resumes the log where the last flush
+# left it.
 {{- else if $rolling }}
 # Webhook collectors sharing the Postgres database: the API server sends each
 # batch to one of them. A rollout starts a new pod before it stops an old one,

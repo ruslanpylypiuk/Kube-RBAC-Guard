@@ -132,7 +132,7 @@ A webhook can also lose events before it reads them. Each case is counted so tha
 | The body is not an `EventList` of `audit.k8s.io/v1` (`checkEventList`) | `400` | `WebhookBatches.Rejected` |
 | More than `--max-concurrent-batches` batches are in progress for 5 seconds | `429` with `Retry-After: 1` | `WebhookBatches.Throttled` |
 
-The API server retries each of these and then drops the batch. A rejected body is counted once, however many times it is retried, by its status code and SHA-256 (`reject`). The limits on body size and concurrency bound the memory the collector can be made to hold.
+The API server tries a batch five times over about 90 seconds and then drops it. The `Retry-After` of a `429` has it repeat each attempt, for about 4 minutes in all. A rejected body is counted once, however many times it is retried, by its status code and SHA-256 (`reject`). The limits on body size and concurrency bound the memory the collector can be made to hold.
 
 One item of a batch that does not decode is emitted as a malformed event. The rest of the batch is still counted.
 
@@ -140,7 +140,7 @@ One item of a batch that does not decode is emitted as a malformed event. The re
 
 While the collector is down, the API server retries and then drops batches. The collector cannot see what was dropped. So at start, `Collector.Run` compares the current time with the end of the stored window. If more than one minute passed (`webhookIdleGap` in [`cmd/kuberbacguard/collect.go`](../../cmd/kuberbacguard/collect.go)), it records a gap for that stretch with the message "no events were received for ... before this start; deliveries the sender gave up on in that time are missing".
 
-The API server gives up on a batch about two minutes after it formed it. One minute is shorter than that on purpose. The threshold errs toward recording a gap that was not needed, because a missing gap is the more harmful mistake.
+The API server gives up on a batch about 90 seconds after it first sent it. One minute is shorter than that on purpose. The threshold errs toward recording a gap that was not needed, because a missing gap is the more harmful mistake.
 
 ### TLS
 

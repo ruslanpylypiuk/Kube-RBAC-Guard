@@ -51,10 +51,11 @@ type Reader interface {
 // ExceptionWriter writes exceptions and nothing else, so the UI, which holds
 // one, cannot change usage, windows or cursors.
 type ExceptionWriter interface {
-	// Put stores e, replacing any exception with the same cluster and target,
+	// Put stores the exceptions in one transaction, so a failed put changes
+	// nothing. Each replaces any exception with the same cluster and target,
 	// so excepting the same thing again changes its end and reason rather
 	// than adding a second exception to remove.
-	Put(ctx context.Context, e rbac.Exception) error
+	Put(ctx context.Context, es ...rbac.Exception) error
 	// Delete removes the cluster's exception id and reports whether it
 	// existed.
 	Delete(ctx context.Context, cluster, id string) (bool, error)
