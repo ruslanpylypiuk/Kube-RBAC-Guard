@@ -35,13 +35,23 @@ const exceptionColumns = `id, cluster, subject_kind, subject_namespace, subject_
 	role_kind, role_namespace, role_name, scope, until_at, reason, created_by, created_at`
 
 func (s *sqliteStore) Exceptions(ctx context.Context, cluster string) ([]rbac.Exception, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+exceptionColumns+` FROM exceptions WHERE cluster = ? ORDER BY created_at, id`, cluster)
+	return s.exceptions(ctx, s.db, cluster)
+}
+
+func (s *sqliteStore) exceptions(ctx context.Context, q querier, cluster string) ([]rbac.Exception, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+exceptionColumns+` FROM exceptions WHERE cluster = ? ORDER BY created_at, id`, cluster)
 	if noTable(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	return scanExceptions(rows)
+}
+
+// scanExceptions reads and closes the rows of a query that selects
+// exceptionColumns.
+func scanExceptions(rows *sql.Rows) ([]rbac.Exception, error) {
 	defer rows.Close()
 	var out []rbac.Exception
 	for rows.Next() {
@@ -155,11 +165,16 @@ func (s *sqliteStore) Put(ctx context.Context, e rbac.Exception) (err error) {
 		AND role_namespace = ? AND role_name = ? AND scope = ?`, target...); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		exceptionValues(e, target)...); err != nil {
+	if err := s.insertException(ctx, tx, e, target); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *sqliteStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		exceptionValues(e, target)...)
+	return err
 }
 
 func (s *sqliteStore) Delete(ctx context.Context, cluster, id string) (bool, error) {

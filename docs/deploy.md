@@ -362,7 +362,70 @@ Each collector holds one connection. The UI opens a pool of at most four connect
 
 The UI in this chart uses the collector's login, which can write counts, as it can write the SQLite file today. A login of its own, with `SELECT` on every table and `INSERT` and `DELETE` on `exceptions` alone, comes with the central page.
 
-Moving a release from SQLite to Postgres with `helm upgrade` deletes the release's PersistentVolumeClaim, and the SQLite database on it, and starts a new window. Copy `/data/kuberbacguard.db` out of the collector pod (`kubectl cp`) first if you want to keep it.
+Moving a release from SQLite to Postgres with `helm upgrade` deletes the release's PersistentVolumeClaim and the SQLite database on it. [Copy the cluster to Postgres](#from-sqlite-to-postgres) first, or the collector starts a new window there.
+
+### From SQLite to Postgres
+
+`kuberbacguard copy --from <db> --to <db> --cluster <name>` moves one cluster's usage, window, source cursors and exceptions to another database, SQLite or Postgres, either way. It reads the source in one transaction that sees one moment, so no cursor is ahead of its counts, and writes the target in one transaction. A target that holds anything of the cluster is refused and left unchanged, so a second copy cannot count a request twice, and a copy that fails writes nothing. A database that 0.2.0 or an earlier release wrote may hold a key with bytes Postgres cannot hold: copy writes it escaped (`%FF`), as the collector writes such a key now, and adds together the rows whose keys are then equal. `--from-password-file` and `--to-password-file` give each `postgres://` side its password; without them it comes from `PGPASSWORD`.
+
+The steps are for webhook and eks mode, whose collector is a Deployment, with release `kbg`, cluster `prod`, and the database and Secrets of steps 1 and 2 of [Postgres](#postgres). The image has no shell, so a pod of its own runs the copy on the release's volume.
+
+1. Check that the release's image has `copy`, and upgrade the release first, still on SQLite, if it has not. Then stop the collector, so the database stops changing. In webhook mode the API server retries the batches it sends meanwhile, for a while, so keep the next step short. In eks mode the collector resumes the log at the copied cursor.
+
+   ```bash
+   kubectl -n kuberbacguard exec deployment/kbg-kuberbacguard -- kuberbacguard copy -h >/dev/null && echo has copy
+   IMAGE=$(kubectl -n kuberbacguard get deployment/kbg-kuberbacguard -o jsonpath='{.spec.template.spec.containers[?(@.name=="collect")].image}')
+   kubectl -n kuberbacguard scale deployment/kbg-kuberbacguard --replicas=0
+   kubectl -n kuberbacguard wait --for=delete pod -l app.kubernetes.io/name=kuberbacguard,app.kubernetes.io/instance=kbg --timeout=2m
+   ```
+
+2. Copy the cluster from a pod that runs that image and mounts the volume and the two Secrets:
+
+   ```bash
+   kubectl -n kuberbacguard apply -f - <<EOF
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: kbg-copy
+   spec:
+     restartPolicy: Never
+     securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+     containers:
+       - name: copy
+         image: $IMAGE
+         args: [copy, --from=/data/kuberbacguard.db, --cluster=prod, --to-password-file=/etc/kuberbacguard/db/password,
+           --to=postgres://kuberbacguard@db.example.com:5432/kuberbacguard]
+         env: [{name: PGSSLROOTCERT, value: /etc/kuberbacguard/db-ca/ca.crt}]
+         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+         volumeMounts:
+           - {name: data, mountPath: /data}
+           - {name: db-password, mountPath: /etc/kuberbacguard/db, readOnly: true}
+           - {name: db-ca, mountPath: /etc/kuberbacguard/db-ca, readOnly: true}
+           - {name: tmp, mountPath: /tmp}
+     volumes:
+       - {name: data, persistentVolumeClaim: {claimName: kbg-kuberbacguard-data}}
+       - {name: db-password, secret: {secretName: kbg-db, defaultMode: 288, items: [{key: password, path: password}]}}
+       - {name: db-ca, secret: {secretName: kbg-db-ca, items: [{key: ca.crt, path: ca.crt}]}}
+       - {name: tmp, emptyDir: {}}
+   EOF
+   kubectl -n kuberbacguard wait --for=jsonpath='{.status.phase}'=Succeeded pod/kbg-copy --timeout=5m
+   kubectl -n kuberbacguard logs kbg-copy
+   ```
+
+   The log ends with `copied cluster "prod" from /data/kuberbacguard.db to postgres://...`, and the number of usage rows, events, cursors and exceptions. The volume is mounted writable because SQLite reads a database in WAL mode through a shared-memory file beside it; the copy changes nothing in the database. If the pod fails, its log says why and the database holds nothing of the cluster: `kubectl -n kuberbacguard scale deployment/kbg-kuberbacguard --replicas=1` collects into SQLite again.
+
+3. Upgrade the release to the database, which deletes the volume, and remove the copy's pod:
+
+   ```bash
+   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --reuse-values \
+     --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
+     --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
+   kubectl -n kuberbacguard delete pod kbg-copy
+   ```
+
+The collector reads the cluster's identity at its start, finds it in the copied window, and continues that window. The same command copies a cluster from Postgres back to a SQLite file, which it creates.
+
+Verified on 21 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outside a cluster, three runs. A webhook collector on SQLite received two of four batches, `copy` moved the cluster, a collector on Postgres received the other two, and the report equalled that of one SQLite collector that received all four. A second copy was refused. A cluster of 20,000 usage rows copied from SQLite to Postgres in 1.1s, with a peak of 69 to 70 MiB (`/usr/bin/time`). The chart steps above were not run on a cluster.
 
 ### Webhook HA
 

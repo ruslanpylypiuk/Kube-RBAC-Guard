@@ -521,24 +521,15 @@ func (s *pgStore) Cursor(ctx context.Context, cluster, source string) (rbac.Curs
 func (s *pgStore) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	rows, err := s.db.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = $1 ORDER BY source`, cluster)
+	return s.cursors(ctx, s.db, cluster)
+}
+
+func (s *pgStore) cursors(ctx context.Context, q querier, cluster string) ([]rbac.Cursor, error) {
+	rows, err := q.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = $1 ORDER BY source`, cluster)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []rbac.Cursor
-	for rows.Next() {
-		var c rbac.Cursor
-		var pending string
-		if err := rows.Scan(&c.Source, &c.Position, &pending); err != nil {
-			return nil, err
-		}
-		if err := decodePending(&c, pending); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return scanCursors(rows)
 }
 
 func (s *pgStore) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
@@ -583,26 +574,17 @@ func (s *pgStore) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac
 	if err != nil {
 		return nil, w, err
 	}
-	//nolint:gosec // G202: the select list holds only constant column names and defaults
-	rows, err := tx.QueryContext(ctx, `SELECT `+selectList(s.missing, "usage", usageColumns...)+` FROM usage WHERE cluster = $1
+	us, err := s.usage(ctx, tx, cluster)
+	return us, w, err
+}
+
+func (s *pgStore) usage(ctx context.Context, q querier, cluster string) ([]rbac.Usage, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+selectList(s.missing, "usage", usageColumns...)+` FROM usage WHERE cluster = $1
 		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
 	if err != nil {
-		return nil, w, err
+		return nil, err
 	}
-	defer rows.Close()
-	var out []rbac.Usage
-	for rows.Next() {
-		u := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: cluster}}
-		var r usageRow
-		if err := rows.Scan(r.dest(&u)...); err != nil {
-			return nil, w, err
-		}
-		if err := r.decode(&u); err != nil {
-			return nil, w, err
-		}
-		out = append(out, u)
-	}
-	return out, w, rows.Err()
+	return scanUsage(rows, cluster)
 }
 
 func (s *pgStore) Clusters(ctx context.Context) ([]string, error) {
@@ -626,27 +608,18 @@ func (s *pgStore) Clusters(ctx context.Context) ([]string, error) {
 }
 
 func (s *pgStore) Exceptions(ctx context.Context, cluster string) ([]rbac.Exception, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+exceptionColumns+` FROM exceptions WHERE cluster = $1 ORDER BY created_at, id`, cluster)
+	return s.exceptions(ctx, s.db, cluster)
+}
+
+func (s *pgStore) exceptions(ctx context.Context, q querier, cluster string) ([]rbac.Exception, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+exceptionColumns+` FROM exceptions WHERE cluster = $1 ORDER BY created_at, id`, cluster)
 	if undefinedTable(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []rbac.Exception
-	for rows.Next() {
-		var e rbac.Exception
-		var r exceptionRow
-		if err := rows.Scan(r.dest(&e)...); err != nil {
-			return nil, err
-		}
-		if err := r.decode(&e); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return scanExceptions(rows)
 }
 
 func (s *pgStore) Put(ctx context.Context, e rbac.Exception) (err error) {
@@ -671,11 +644,16 @@ func (s *pgStore) Put(ctx context.Context, e rbac.Exception) (err error) {
 		AND role_namespace = $9 AND role_name = $10 AND scope = $11`, target...); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`, exceptionValues(e, target)...); err != nil {
+	if err := s.insertException(ctx, tx, e, target); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *pgStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`, exceptionValues(e, target)...)
+	return err
 }
 
 func (s *pgStore) Delete(ctx context.Context, cluster, id string) (bool, error) {
