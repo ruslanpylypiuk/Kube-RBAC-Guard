@@ -16,6 +16,10 @@
 #   The chart's NetworkPolicy is on, admitting only the nodes' addresses to
 #   the webhook and nobody to metrics; a pod must not reach either port.
 #
+# Before each webhook mode installs the chart, it waits RETRY_HORIZON (110s)
+# after demo_setup, so no batch the API server retries holds an event older
+# than demo/excess.
+#
 # MODES selects the modes (default "file webhook"). KEEP_REPORTS=<dir> copies
 # each mode's JSON report there.
 set -euo pipefail
@@ -191,6 +195,21 @@ run_file() {
 	return "$failures"
 }
 
+# settle_retries waits until RETRY_HORIZON seconds after demo_setup. The API
+# server retries a batch it failed to send, here to a webhook nobody served
+# during the mode before, about five times over 80 seconds. A collector that
+# started sooner would receive events from before demo/excess's RoleBinding
+# existed, its window would start before the binding, and the binding's
+# unused grants would read Unobservable, not Unused.
+RETRY_HORIZON=${RETRY_HORIZON:-110}
+settle_retries() {
+	local wait=$((DEMO_AT + RETRY_HORIZON - $(date +%s)))
+	if [[ $wait -gt 0 ]]; then
+		step "waiting ${wait}s for the API server's retries of batches older than demo/excess to end"
+		sleep "$wait"
+	fi
+}
+
 run_webhook() {
 	[[ -s $WEBHOOK_DIR/tls.crt && -s $WEBHOOK_DIR/apiserver/kubeconfig ]] ||
 		{ echo "e2e: $WEBHOOK_DIR missing; recreate the cluster with make k3s-down k3s-up" >&2; return 1; }
@@ -201,6 +220,7 @@ run_webhook() {
 		policy+=(--set "networkPolicy.webhookFrom[$i].ipBlock.cidr=$ip/32")
 		i=$((i + 1))
 	done
+	settle_retries
 	install webhook --set webhook.tls.secretName=kbg-webhook-tls --set webhook.service.nodePort=30443 "${policy[@]}"
 	local pod
 	pod=$(collector_pod)
@@ -217,8 +237,6 @@ run_webhook() {
 	[[ -n $delivered && $delivered != 0 ]] || { echo "e2e: no batch was delivered" >&2; return 1; }
 	echo "  batches acknowledged so far: $delivered"
 
-	# Counts can exceed one scenario run: batches the API server failed to send
-	# before this install (an earlier run's requests) arrive on retry.
 	step "acting as system:serviceaccount:demo:excess: list, get, watch, exec"
 	demo_kubeconfig
 	demo_list
@@ -266,6 +284,7 @@ for mode in $MODES; do
 	step "=== $mode mode ==="
 	uninstall
 	demo_setup
+	DEMO_AT=$(date +%s)
 	failures=0
 	"run_$mode" || failures=$?
 	if [[ $failures -eq 0 ]]; then
