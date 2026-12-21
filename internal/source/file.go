@@ -217,17 +217,32 @@ func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Even
 	} else if _, err := cur.file.Seek(cur.offset, io.SeekStart); err != nil {
 		return err
 	}
-	r := bufio.NewReaderSize(src, 1<<20)
+	fills := &countingReader{r: src}
+	r := bufio.NewReaderSize(fills, 1<<20)
 	for {
 		if ctx.Err() != nil {
 			return errStopped
 		}
+		before := fills.n
 		line, err := r.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		// A rewrite in place between the check before this drain and a read
+		// puts new content under the old offset. Bytes read before a check
+		// that finds the same head are the old file's, so check after each
+		// read and before emitting what it returned.
+		if fills.n != before && f.truncated(cur) {
+			f.gap(fmt.Sprintf("%s was truncated or replaced in place after offset %d; lines written before that were not read", cur.name, cur.offset))
+			cur.offset, cur.head = 0, ""
+			if _, err := cur.file.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			r.Reset(fills)
+			continue
 		}
 		if cur.offset == 0 {
 			cur.head = readHead(cur)
@@ -502,4 +517,18 @@ func inode(fi os.FileInfo) uint64 {
 		return uint64(st.Ino)
 	}
 	return 0
+}
+
+// countingReader counts the reads that returned bytes.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.n++
+	}
+	return n, err
 }
