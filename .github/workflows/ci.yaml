@@ -17,9 +17,23 @@ jobs:
       contents: read
     outputs:
       coverage: ${{ steps.cover.outputs.total }}
+    # The store's Postgres tests and FuzzEventFlush run against this server;
+    # without KRG_TEST_POSTGRES they skip.
+    services:
+      postgres:
+        image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+        env:
+          POSTGRES_PASSWORD: krg-ci # a throwaway server of this job
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       # Measured 91.6% across packages on 2026-12-21; raise it as coverage grows.
       COVER_FLOOR: "89.5"
+      KRG_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+      PGPASSWORD: krg-ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +171,21 @@ jobs:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+    # The store's Postgres tests and FuzzEventFlush run against this server;
+    # without KRG_TEST_POSTGRES they skip.
+    services:
+      postgres:
+        image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+        env:
+          POSTGRES_PASSWORD: krg-ci # a throwaway server of this job
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      KRG_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+      PGPASSWORD: krg-ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
