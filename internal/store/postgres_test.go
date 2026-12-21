@@ -256,6 +256,144 @@ func TestPostgresMinVersion(t *testing.T) {
 	}
 }
 
+// guideSQL returns the statements of the SQL blocks under a heading of
+// docs/deploy.md, up to the next heading.
+func guideSQL(t *testing.T, heading string) []string {
+	t.Helper()
+	guide, err := os.ReadFile("../../docs/deploy.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(guide), "\n"+heading+"\n")
+	section, _, _ = strings.Cut(section, "\n#")
+	blocks := strings.Split(section, "```sql\n")
+	if !found || len(blocks) == 1 {
+		t.Fatalf("docs/deploy.md has no SQL under %q", heading)
+	}
+	var out []string
+	for _, b := range blocks[1:] {
+		b, _, _ = strings.Cut(b, "```")
+		for q := range strings.SplitSeq(b, ";\n") {
+			if q = strings.TrimSpace(q); q != "" {
+				out = append(out, q)
+			}
+		}
+	}
+	return out
+}
+
+// The deployment guide's SQL gives each login what its command needs, on a
+// server that grants PUBLIC nothing: collectors flush, whether or not they
+// own the tables, report reads, and the UI also writes exceptions. Postgres
+// refuses them every other write.
+func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
+	admin := adminDB(t)
+	id, password := strings.ToLower(rand.Text()), rand.Text()
+	owner := "krg_owner_" + id
+	report, ui, collector := "krg_report_"+id, "krg_ui_"+id, "krg_collector_"+id
+	rename := strings.NewReplacer("kuberbacguard", owner, "krg_report", report, "krg_ui", ui, "krg_collector", collector, "...", password)
+	run := func(db *sql.DB, statements ...string) {
+		t.Helper()
+		for _, q := range statements {
+			if _, err := db.Exec(rename.Replace(q)); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+	}
+	t.Cleanup(func() {
+		run(admin, `DROP DATABASE IF EXISTS kuberbacguard WITH (FORCE)`, `DROP ROLE IF EXISTS kuberbacguard, krg_report, krg_ui, krg_collector`)
+	})
+	run(admin, guideSQL(t, "## Postgres")...)
+	as := func(user *url.Userinfo) string {
+		u, err := url.Parse(os.Getenv("KRG_TEST_POSTGRES"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user != nil {
+			u.User = user
+		}
+		u.Path = "/" + owner
+		return u.String()
+	}
+	db, err := sql.Open("postgres", as(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run(db, `REVOKE ALL ON DATABASE kuberbacguard FROM PUBLIC`, `REVOKE ALL ON SCHEMA public FROM PUBLIC`)
+
+	o := options{passwordFile: filepath.Join(t.TempDir(), "password")}
+	if err := os.WriteFile(o.passwordFile, []byte(password), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := func(how func(string, options) (*pgStore, error), login string) *pgStore {
+		t.Helper()
+		s, err := how(as(url.User(login)), o)
+		if err != nil {
+			t.Fatalf("open as %s: %v", login, err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	collect := func(login string, i int) {
+		t.Helper()
+		if err := pgFlush(open(openPostgres, login), i, 2); err != nil {
+			t.Fatalf("flush as %s: %v", login, err)
+		}
+	}
+	collect(owner, 1)
+	run(db, guideSQL(t, "### A login for each component")...)
+	collect(collector, 2)
+
+	ctx := context.Background()
+	reader, writer := open(openPostgresReadOnly, report), open(openPostgresExceptionWriter, ui)
+	for _, id := range []string{"a", "b"} {
+		if err := writer.Put(ctx, exception(id, rbac.BindingScope(), time.Time{})); err != nil {
+			t.Fatalf("put as %s: %v", ui, err)
+		}
+	}
+	for _, r := range []*pgStore{reader, open(openPostgresReadOnly, ui)} {
+		us, w, err := r.Usage(ctx, "kind")
+		if err != nil || len(us) != 2 || w.EventsCounted != 4 {
+			t.Errorf("%s: %d usage rows, %d events counted, %v; want 2 and 4", r.name, len(us), w.EventsCounted, err)
+		}
+		if es, err := r.Exceptions(ctx, "kind"); err != nil || len(es) != 1 || es[0].ID != "b" {
+			t.Errorf("%s: exceptions %v, %v; want b alone", r.name, es, err)
+		}
+	}
+	if ok, err := writer.Delete(ctx, "kind", "b"); err != nil || !ok {
+		t.Errorf("delete as %s: %v, %v", ui, ok, err)
+	}
+
+	refused := func(what string, err error) {
+		t.Helper()
+		if sqlState(err) != "42501" {
+			t.Errorf("%s: %v, want permission denied", what, err)
+		}
+	}
+	refused("put as report", open(openPostgresExceptionWriter, report).Put(ctx, exception("c", rbac.BindingScope(), time.Time{})))
+	for _, login := range []string{report, ui} {
+		_, err := openPostgres(as(url.User(login)), o)
+		refused("collect as "+login, err)
+		s := open(openPostgresReadOnly, login)
+		for _, q := range []string{`UPDATE usage SET count = 0`, `DELETE FROM usage`, `UPDATE windows SET events_counted = 0`,
+			`DELETE FROM cursors`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
+			_, err := s.db.Exec(q)
+			refused(q+" as "+login, err)
+		}
+	}
+	_, err = open(openPostgres, collector).db.Exec(`DELETE FROM exceptions`)
+	refused("DELETE FROM exceptions as "+collector, err)
+
+	// A login that cannot read meta would miss a newer binary's fence.
+	run(db, fmt.Sprintf(`UPDATE meta SET value = %d`, storeVersion+1))
+	for _, login := range []string{report, ui} {
+		if _, err := openPostgresReadOnly(as(url.User(login)), o); err == nil || !strings.Contains(err.Error(), "needs a newer kuberbacguard") {
+			t.Errorf("a newer database as %s: %v, want a refusal", login, err)
+		}
+	}
+}
+
 // A read-only handle reads a database an older collector wrote, a column
 // added since at its default, and never adds it.
 func TestPostgresReadOnlyReadsAnOlderSchema(t *testing.T) {

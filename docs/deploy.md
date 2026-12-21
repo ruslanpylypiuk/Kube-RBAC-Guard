@@ -1,6 +1,6 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead, which lets webhook mode run several replicas.
+The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead: webhook mode can then run several replicas, the UI runs as a Deployment of its own, and `report` runs from anywhere that reaches the database, with [a login that only reads](#a-login-for-each-component).
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
@@ -360,9 +360,44 @@ The collectors still list ClusterRoles, which give them the cluster's [identity]
 
 Each collector holds one connection. The UI opens a pool of at most four connections for each view it builds (once per `ui.refresh`) and each read of the exception list, one for each exception write, and closes each when done, so it holds none between reads. The store keeps no session state, and a flush's lock and timeout live in its transaction, so PgBouncer in transaction mode can sit in front of a database many clusters share (by design; not run in this repo's tests). One database is one trust domain: every collector login can write every cluster's rows.
 
-The UI in this chart uses the collector's login, which can write counts, as it can write the SQLite file today. A login of its own, with `SELECT` on every table and `INSERT` and `DELETE` on `exceptions` alone, comes with the central page.
+The UI in this chart uses the collector's login, which can write counts, as it can write the SQLite file today. A chart value for [a login of its own](#a-login-for-each-component) comes with the central page.
 
 Moving a release from SQLite to Postgres with `helm upgrade` deletes the release's PersistentVolumeClaim and the SQLite database on it. [Copy the cluster to Postgres](#from-sqlite-to-postgres) first, or the collector starts a new window there.
+
+### A login for each component
+
+The login of step 1 owns the database and can do everything. A `report`, `generate` or `serve` you run yourself needs less. Start the collector once, so the tables exist, then run this in its database as an administrator:
+
+```sql
+CREATE ROLE krg_report LOGIN PASSWORD '...';
+CREATE ROLE krg_ui LOGIN PASSWORD '...';
+GRANT CONNECT ON DATABASE kuberbacguard TO krg_report, krg_ui;
+GRANT USAGE ON SCHEMA public TO krg_report, krg_ui;
+GRANT SELECT ON usage, windows, exceptions, meta TO krg_report, krg_ui;
+GRANT INSERT, DELETE ON exceptions TO krg_ui;
+```
+
+| Login | Runs | Can |
+|---|---|---|
+| `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns after an upgrade, and read and write every row |
+| `krg_report` | `report`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
+| `krg_ui` | `serve` | Read, and add and remove exceptions. It cannot change a count or a window |
+
+Keep `meta` in the list. It holds the oldest version that may open the database, and a login without `SELECT` on it skips that check.
+
+When several clusters write one database, each collector can have a login that does not own the tables:
+
+```sql
+CREATE ROLE krg_collector LOGIN PASSWORD '...';
+GRANT CONNECT ON DATABASE kuberbacguard TO krg_collector;
+GRANT USAGE, CREATE ON SCHEMA public TO krg_collector;
+GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors TO krg_collector;
+GRANT SELECT, INSERT ON meta TO krg_collector;
+```
+
+It can still write every cluster's counts, but no exception. Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`.
+
+CI runs this SQL on Postgres 18 and checks what each login can and cannot do. [One role per command](internals/security.md#one-role-per-command) says why the logins are split.
 
 ### From SQLite to Postgres
 
