@@ -72,6 +72,7 @@ func runCollect(ctx context.Context, args []string) error {
 	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
 	clusterUID := fs.String("cluster-uid", "", "the cluster's identity, stored with its window; a flush under the same --cluster with another identity is refused (default: the UID of ClusterRole cluster-admin in the RBAC snapshot)")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
+	publish := fs.Bool("publish-snapshot", false, "at every --snapshot-refresh also list pods, ReplicaSets and Jobs, and store the RBAC and the workloads in --db, for report and generate --rbac stored")
 	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address for /metrics and /healthz; empty disables them")
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -183,6 +184,9 @@ func runCollect(ctx context.Context, args []string) error {
 			return fmt.Errorf("collect: %s %q holds a NUL or bytes that are not UTF-8", v[0], v[1])
 		}
 	}
+	if *publish && *noSnapshot {
+		return fmt.Errorf("collect: --publish-snapshot stores the RBAC that --no-snapshot does not read")
+	}
 	postgres := store.IsPostgres(*db)
 	switch {
 	case postgres && *mode == "file":
@@ -203,11 +207,17 @@ func runCollect(ctx context.Context, args []string) error {
 		if err != nil && postgres && *clusterUID == "" {
 			return fmt.Errorf("collect: no Kubernetes client to read the cluster's identity with, which a postgres:// --db needs: pass --cluster-uid (%w)", err)
 		}
+		if err != nil && *publish {
+			return fmt.Errorf("collect: no Kubernetes client to read the RBAC of --publish-snapshot with: %w", err)
+		}
 		if err != nil {
 			log.Printf("no Kubernetes client, object names are recorded only for known patterns (pass --no-snapshot to go without one): %v", err)
 		} else {
 			cfg.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 			cfg.Identity = kube.Identity
+			if *publish {
+				cfg.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
+			}
 		}
 	}
 	c := collect.New(cfg, st)

@@ -111,6 +111,23 @@ func TestCollectNeedsAnIdentityOnPostgres(t *testing.T) {
 	}
 }
 
+// A collector told to publish does not start without RBAC to publish.
+func TestPublishNeedsACluster(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("KUBECONFIG", missing)
+	for _, tc := range []struct{ args, want string }{
+		{"--no-snapshot", "--publish-snapshot stores the RBAC that --no-snapshot does not read"},
+		{"--kubeconfig=" + missing, "no Kubernetes client to read the RBAC of --publish-snapshot with"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := runCollect(ctx, []string{"--metrics-listen", "", "--db", filepath.Join(t.TempDir(), "kbg.db"), "--audit-log", writeFile(t, "audit.log", ""), "--publish-snapshot", tc.args})
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+}
+
 // awsEnv points the default AWS credential chain at static test keys and an
 // in-process endpoint, away from the developer's own configuration.
 func awsEnv(t *testing.T, endpoint string) {
