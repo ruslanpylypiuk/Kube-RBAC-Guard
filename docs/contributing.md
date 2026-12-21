@@ -1,0 +1,179 @@
+# Contributing
+
+This page shows how to build KubeRBACGuard, run its tests, and pass the checks that CI runs on a pull request. Read the [architecture overview](architecture.md) first if you do not know the code yet.
+
+## Before you start
+
+You need Go 1.27, the version in `go.mod`. Unit tests need nothing else.
+
+Some checks need more tools.
+
+| Check | Needs |
+|---|---|
+| `make lint`, `make chart-check` | `helm` and `shellcheck`. `chart-check` also needs `yq` |
+| Postgres tests | Postgres server binaries on your `PATH`, or Docker |
+| End-to-end tests on a cluster | Docker, and `kind` or `k3d` |
+
+The Go linters run at pinned versions through `go run`, so you do not install them.
+
+## Build
+
+```bash
+make build        # writes bin/kuberbacguard
+make image        # builds the container image kuberbacguard:dev
+```
+
+## Run the tests
+
+```bash
+make test         # go test ./...
+make cover        # the same, with coverage counted across packages
+make lint         # gofmt, golangci-lint, go mod tidy, shellcheck, actionlint, kubeconform
+make vulncheck    # govulncheck
+make chart-check  # helm lint, and assertions on the rendered chart
+```
+
+Run `make test` and `make lint` before every commit. CI runs the tests with the race detector, so run `go test -race ./...` before you open a pull request that touches concurrent code.
+
+### Golden files
+
+The report tests compare output with golden files in `internal/report/testdata`. When you change the report on purpose, rewrite them and review the diff.
+
+```bash
+go test ./internal/report -update
+```
+
+## Where tests live
+
+Tests sit next to the code they cover. A few places have their own structure.
+
+| Place | What it holds |
+|---|---|
+| `internal/store/storetest` | The conformance suite for stores. Each test takes a function that returns a new, empty database, so the same test runs against SQLite and Postgres |
+| `internal/store/suite_test.go` | Runs every suite test against both stores |
+| `internal/*/testdata/fuzz` | Inputs that once failed a fuzz target. They run as regression seeds in `go test` |
+| `internal/audit/testdata/kind-events.jsonl` | Audit events captured from a kind cluster, used by tests and by the end-to-end scripts that need no cluster |
+| `hack/` | End-to-end scripts, and the helpers that CI calls |
+
+### Add a store test
+
+A behaviour that every store must have belongs in `storetest`, not in a test of one store.
+
+1. Write the test in `internal/store/storetest` as an exported function that takes `(t *testing.T, newDB NewDB)`.
+2. Add one line to `internal/store/suite_test.go` that runs it through `each`.
+
+The differential test `StoresAgree` covers your change as well. It applies 200 random sequences of flushes, cursor moves, and exception writes to both stores and compares everything a reader can see.
+
+## Postgres tests
+
+Tests that need Postgres read its address from `KRG_TEST_POSTGRES`. Without the variable they skip, so `make test` passes on a machine with no Postgres.
+
+`hack/pg.sh` starts a throwaway server, sets the variable, runs your command, and removes the server.
+
+```bash
+make test-pg                              # every package, with Postgres
+hack/pg.sh go test ./internal/store/      # one package
+make e2e-pg                               # two webhook collectors on one database
+```
+
+The script uses `initdb` and `pg_ctl` from `PG_BIN`, from your `PATH`, or from `/usr/lib/postgresql`. If it finds none, or if you set `PG_DOCKER=1`, it runs the pinned `postgres:18` image.
+
+Each suite test gets a schema of its own, so the tests can run in parallel against one server (`Postgres` in `storetest/postgres.go`).
+
+## Fuzz tests
+
+```bash
+./hack/fuzz.sh -l           # list the targets
+make fuzz                   # run each target for 30 seconds
+FUZZTIME=5m make fuzz       # run each for longer
+./hack/fuzz.sh FuzzDecode   # run one
+```
+
+The targets cover the parts that parse untrusted input or resume from saved state: decoding a log line, normalizing an event, escaping text, flushing random events into both stores, and resuming the file and cloud sources from a cursor.
+
+When a target fails, Go writes the failing input to `testdata/fuzz/<target>/` in that package. Commit that file with your fix. It becomes a regression test.
+
+## End-to-end tests
+
+The scripts in `hack/` run the real binary. Each one states what it proves in a comment at its top.
+
+Several need no cluster. They feed the binary recorded audit events.
+
+| Script | Checks |
+|---|---|
+| `hack/e2e-start.sh` | Two collectors that start together on a new SQLite file both run |
+| `hack/e2e-gaps.sh` | A window lists its gaps in one order, whichever collector flushed first |
+| `hack/e2e-quiet.sh` | A collector that receives nothing while another writer is busy records no quiet gap |
+| `hack/e2e-identity.sh` | A collector of another cluster under the same name stops, and changes nothing |
+| `hack/e2e-pg.sh` | Two webhook collectors share a Postgres database. One is killed and restarted. The password rotates. The report equals a SQLite run's. Run it under `hack/pg.sh` |
+
+The others need a local cluster with audit logging on. The Makefile creates one.
+
+```bash
+make kind-up e2e          # kind: the collector as a host process
+make k3s-up               # k3d: audit log in .k3s-audit/, and the audit webhook on 127.0.0.1:30443
+make e2e-k3s              # the collector as a host process
+make e2e-k3s-ui           # the same, then serve the database and compare the UI's view with the report
+make e2e-k3s-incluster    # the chart, in file mode and in webhook mode
+make k3s-down
+```
+
+Every cluster script runs the same scenario from `hack/lib/demo.sh`: a ServiceAccount is granted several permissions and uses some of them, and the report must say exactly which.
+
+`make e2e-k3s-incluster` builds the image, imports it into k3d, and installs the chart once per mode. In file mode it stops the collector pod during the run and makes a watch request while no collector runs. The report must still read that watch as `Used`, which proves the restarted pod resumed from its cursor.
+
+### k3s on a host
+
+On a Linux host with plain k3s, set the same API server flags in `/etc/rancher/k3s/config.yaml`.
+
+```yaml
+kube-apiserver-arg:
+  - audit-policy-file=/etc/rancher/k3s/audit-policy.yaml
+  - audit-log-path=/var/log/kubernetes/audit.log
+  - audit-log-maxsize=100
+  - audit-log-maxbackup=3
+```
+
+k3s differs from kind in ways the tool already accounts for.
+
+- k3s has its own control-plane users, such as `system:k3s-controller`. They are in the default exclusion table.
+- k3s bundles CoreDNS, Traefik, local-path-provisioner, and metrics-server as ServiceAccounts in `kube-system`. The default exclusions hide them, and `--include-system` shows them.
+
+## What CI checks
+
+`.github/workflows/ci.yaml` runs these jobs on every pull request and on every push to `main`. `dependency-review` runs on pull requests only.
+
+| Job | Runs | Fails when |
+|---|---|---|
+| `test` | `go test -race` over every package, with a Postgres service, and coverage counted across packages | A test fails, or total coverage is below the floor of 89.5% (`COVER_FLOOR`) |
+| `lint` | `gofmt`, `golangci-lint`, `go mod tidy -diff`, `shellcheck`, `actionlint`, `kubeconform` | Any of them reports a problem |
+| `vulncheck` | `govulncheck` | A known vulnerability is reachable from the binary |
+| `zizmor` | A security audit of the workflow files | A workflow has an unsafe pattern |
+| `dependency-review` | A review of changed dependencies | A change adds a dependency with a high-severity advisory |
+| `fuzz` | One job per fuzz target, 30 seconds each, with a Postgres service | A target finds a failing input |
+| `chart` | `make chart-check` | The chart does not lint, or a rendering breaks an assertion, such as a ClusterRole that grants more than `list` |
+| `e2e` | `make kind-up e2e` | The report for the demo scenario is wrong |
+
+The workflow also runs once a week, so a new vulnerability or a flaky fuzz target shows up without a pull request.
+
+The floor is meant to rise as coverage grows (the comment next to `COVER_FLOOR` says so). If your change lowers total coverage below it, add tests. Do not lower the floor.
+
+A second workflow, `mutation.yaml`, runs mutation testing on `internal/analyze` and `internal/audit` once a week. It never fails a build. Read its output when you change either package: a mutant that survives is a line that no test would notice breaking.
+
+## Change a verdict rule
+
+Changes to the analysis carry the most risk, because a wrong rule produces a false `Unused`. Three habits help.
+
+- Write the test first, as a case that shows the false verdict.
+- If a request cannot be seen in the audit log, add a row to the right table in `internal/analyze/tables.go` with the reason in words. The reason is shown to the user.
+- When in doubt between `Unused` and `Unobservable`, choose `Unobservable`. [Verdicts](internals/verdicts.md) explains why.
+
+Update the matching page under `docs/internals/` in the same pull request. Those pages cite functions by name, so a rename needs a doc edit.
+
+## Commits and pull requests
+
+Commit subjects on `main` follow `type(scope): summary`, with types such as `feat`, `fix`, `refactor`, `test`, `docs`, `ci`, and `chore`. The summary says what is true after the change, for example `fix(collect): measure a quiet gap from the cluster's window end`.
+
+Keep a pull request to one concern. Never commit credentials, kubeconfigs, or captured audit logs from a real cluster. An audit log names your users and workloads.
+
+To report a security problem, do not open an issue. Follow [SECURITY.md](../SECURITY.md).
