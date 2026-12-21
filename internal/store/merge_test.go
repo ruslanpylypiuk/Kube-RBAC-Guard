@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -86,5 +87,23 @@ func TestMergeWindowJoinsGaps(t *testing.T) {
 		rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(1), Last: at(2)}, "verb:list": {First: at(3), Last: at(4)}}}).Seen
 	if !reflect.DeepEqual(seen, map[string]rbac.Span{"verb:get": {First: at(1), Last: at(6)}, "verb:list": {First: at(3), Last: at(4)}}) {
 		t.Fatalf("seen = %+v", seen)
+	}
+}
+
+// BenchmarkMergeWindowNamedResources folds a delta of 200 name patterns into
+// a window that holds 200, each list sorted as the collector sends it: 100
+// patterns in both, and 100 in each alone.
+func BenchmarkMergeWindowNamedResources(b *testing.B) {
+	patterns := func(from int) []rbac.NamedResource {
+		out := make([]rbac.NamedResource, 200)
+		for i := range out {
+			out[i] = rbac.NamedResource{APIGroup: "example.com", Resource: fmt.Sprintf("r%03d", from+i), Since: t0.Add(time.Duration(i) * time.Second)}
+		}
+		return out
+	}
+	stored := rbac.Window{Start: t0, End: t0.Add(time.Hour), NamedResources: patterns(0)}
+	delta := rbac.Window{Start: t0.Add(time.Hour), End: t0.Add(2 * time.Hour), NamedResources: patterns(100)}
+	for b.Loop() {
+		MergeWindow(stored, delta)
 	}
 }
