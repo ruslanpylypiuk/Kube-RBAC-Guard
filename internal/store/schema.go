@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -225,6 +226,44 @@ func (r usageRow) decode(u *rbac.Usage) error {
 		u.CommonGroups = nil
 	}
 	return nil
+}
+
+// scanUsage reads and closes the rows of a query of cluster's usage that
+// selects usageColumns.
+func scanUsage(rows *sql.Rows, cluster string) ([]rbac.Usage, error) {
+	defer rows.Close()
+	var out []rbac.Usage
+	for rows.Next() {
+		u := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: cluster}}
+		var r usageRow
+		if err := rows.Scan(r.dest(&u)...); err != nil {
+			return nil, err
+		}
+		if err := r.decode(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// scanCursors reads and closes the rows of a query that selects source,
+// position and pending.
+func scanCursors(rows *sql.Rows) ([]rbac.Cursor, error) {
+	defer rows.Close()
+	var out []rbac.Cursor
+	for rows.Next() {
+		var c rbac.Cursor
+		var pending string
+		if err := rows.Scan(&c.Source, &c.Position, &pending); err != nil {
+			return nil, err
+		}
+		if err := decodePending(&c, pending); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func decodePending(c *rbac.Cursor, pending string) error {

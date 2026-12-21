@@ -256,11 +256,7 @@ func (s *sqliteStore) writeCursor(ctx context.Context, tx *sql.Tx, cluster strin
 	return err
 }
 
-type queryer interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
-func (s *sqliteStore) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
+func (s *sqliteStore) readWindow(ctx context.Context, q querier, cluster string) (rbac.Window, bool, error) {
 	w := rbac.Window{Cluster: cluster}
 	var r windowRow
 	err := q.QueryRowContext(ctx, `SELECT `+s.columns("windows", windowColumns...)+` FROM windows WHERE cluster = ?`, cluster).Scan(r.dest(&w)...)
@@ -292,24 +288,15 @@ func (s *sqliteStore) Cursor(ctx context.Context, cluster, source string) (rbac.
 }
 
 func (s *sqliteStore) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = ? ORDER BY source`, cluster)
+	return s.cursors(ctx, s.db, cluster)
+}
+
+func (s *sqliteStore) cursors(ctx context.Context, q querier, cluster string) ([]rbac.Cursor, error) {
+	rows, err := q.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = ? ORDER BY source`, cluster)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []rbac.Cursor
-	for rows.Next() {
-		var c rbac.Cursor
-		var pending string
-		if err := rows.Scan(&c.Source, &c.Position, &pending); err != nil {
-			return nil, err
-		}
-		if err := decodePending(&c, pending); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return scanCursors(rows)
 }
 
 func (s *sqliteStore) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
@@ -355,26 +342,17 @@ func (s *sqliteStore) Usage(ctx context.Context, cluster string) ([]rbac.Usage, 
 	if err != nil {
 		return nil, w, err
 	}
-	//nolint:gosec // G202: the select list holds only constant column names and defaults
-	rows, err := tx.QueryContext(ctx, `SELECT `+s.columns("usage", usageColumns...)+` FROM usage WHERE cluster = ?
+	us, err := s.usage(ctx, tx, cluster)
+	return us, w, err
+}
+
+func (s *sqliteStore) usage(ctx context.Context, q querier, cluster string) ([]rbac.Usage, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+s.columns("usage", usageColumns...)+` FROM usage WHERE cluster = ?
 		ORDER BY subject_kind, subject_namespace, subject_name, verb, api_group, resource, subresource, namespace, name, non_resource_url`, cluster)
 	if err != nil {
-		return nil, w, err
+		return nil, err
 	}
-	defer rows.Close()
-	var out []rbac.Usage
-	for rows.Next() {
-		u := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: cluster}}
-		var r usageRow
-		if err := rows.Scan(r.dest(&u)...); err != nil {
-			return nil, w, err
-		}
-		if err := r.decode(&u); err != nil {
-			return nil, w, err
-		}
-		out = append(out, u)
-	}
-	return out, w, rows.Err()
+	return scanUsage(rows, cluster)
 }
 
 // groupWritable adds group read and write to the database files that exist.
