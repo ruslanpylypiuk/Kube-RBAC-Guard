@@ -3,6 +3,7 @@
 .k3s-audit/
 .k3s-webhook/
 .kind-audit/
+.kind-webhook/
 /report*
 bin/
 node_modules/

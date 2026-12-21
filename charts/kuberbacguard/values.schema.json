@@ -10,9 +10,24 @@
     "cluster": {"type": "string", "minLength": 1},
     "extraArgs": {"type": "array", "items": {"type": "string"}},
     "goMemLimit": {"type": "string"},
+    "database": {
+      "type": "object",
+      "properties": {
+        "url": {"type": "string"},
+        "passwordSecret": {
+          "type": "object",
+          "properties": {"name": {"type": "string"}, "key": {"type": "string", "minLength": 1}}
+        },
+        "caSecret": {
+          "type": "object",
+          "properties": {"name": {"type": "string"}, "key": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
     "webhook": {
       "type": "object",
       "properties": {
+        "replicas": {"type": "integer", "minimum": 1},
         "port": {"type": "integer", "minimum": 1, "maximum": 65535},
         "maxBodyBytes": {
           "description": "Largest accepted batch in bytes, as a plain integer (2097152, not 2Mi).",

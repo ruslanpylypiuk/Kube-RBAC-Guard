@@ -1,5 +1,6 @@
 # file: a DaemonSet on control-plane nodes tails the API server audit log.
-# webhook: a single-replica Deployment receives the API server audit webhook.
+# webhook: a Deployment receives the API server audit webhook: one replica on
+#   SQLite, webhook.replicas with database.url.
 # eks: a single-replica Deployment reads an EKS cluster's audit log from
 #   CloudWatch Logs (see docs/deploy.md#eks).
 mode: file
@@ -19,11 +20,33 @@ snapshotRefresh: 5m
 extraArgs: []
 
 # SQLite database. One collector writes it, so the volume is ReadWriteOnce.
+# Not rendered with database.url.
 persistence:
   size: 1Gi
   storageClass: ""
   # Use an existing claim instead of creating one.
   existingClaim: ""
+
+# A Postgres database instead of SQLite on the volume (docs/deploy.md#postgres).
+# With url set the chart renders no PVC, webhook mode may run
+# webhook.replicas collectors, the UI runs as its own one-replica Deployment,
+# and file mode is refused: collect into Postgres with webhook mode.
+database:
+  # postgres://kuberbacguard@db.example.com:5432/kuberbacguard, with no
+  # password in it. Without sslmode the collector verifies the server's
+  # certificate and host name (verify-full).
+  url: ""
+  # The password, mounted as a file from this Secret and read at every new
+  # connection, so a rotated Secret needs no restart. The chart never holds
+  # it. Empty: no password is sent.
+  passwordSecret:
+    name: ""
+    key: password
+  # The CA that signed the server's certificate, mounted from this Secret and
+  # named by PGSSLROOTCERT. Empty: the image's public CAs.
+  caSecret:
+    name: ""
+    key: ca.crt
 
 file:
   # Host directory holding the audit log (--audit-log-path), mounted read-only.
@@ -55,6 +78,11 @@ file:
       operator: Exists
 
 webhook:
+  # Collectors receiving batches. Above 1 needs database.url, and adds a
+  # PodDisruptionBudget and a spread over nodes. They share the cluster's
+  # rows, so a request whose two stages reach two replicas counts twice,
+  # which errs toward Used.
+  replicas: 1
   port: 8443
   # Larger batches get 413. The API server sends at most 400 events a batch
   # by default (--audit-webhook-batch-max-size), about 0.5 MiB at Metadata

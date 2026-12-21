@@ -13,6 +13,7 @@ oidc_ui=(--set ui.enabled=true --set ui.auth.mode=oidc --set ui.auth.secretName=
 	--set ui.auth.oidc.issuerURL=https://dex.example.com --set ui.auth.oidc.clientID=kbg --set 'ui.auth.oidc.allowedGroups[0]=platform')
 proxy_ui=(--set ui.enabled=true --set ui.auth.mode=proxy --set ui.service.targetPort=proxy
 	--set 'ui.extraContainers[0].name=oauth2-proxy' --set 'ui.extraContainers[0].image=quay.io/oauth2-proxy/oauth2-proxy:v7.12.0')
+pg=(--set database.url=postgres://krg@db.example.com:5432/krg --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca)
 policy=(--set networkPolicy.enabled=true --set 'networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prom'
 	--set 'networkPolicy.uiFrom[0].podSelector.matchLabels.app=ingress')
 
@@ -21,6 +22,8 @@ modes=(
 	"--set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls"
 	"--set mode=webhook --set webhook.insecureHTTP=true"
 	"--set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2"
+	"--set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls --set webhook.replicas=2 ${pg[*]}"
+	"--set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 ${pg[*]}"
 )
 uis=("" "${basic_ui[*]}" "${oidc_ui[*]}" "${proxy_ui[*]}" "--set ui.enabled=true")
 

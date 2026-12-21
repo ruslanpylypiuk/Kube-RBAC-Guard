@@ -3,7 +3,7 @@ BIN := bin/kuberbacguard
 IMAGE ?= kuberbacguard:dev
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 
-.PHONY: build test vet e2e kind-up kind-down image chart-check
+.PHONY: build test vet e2e kind-up kind-down image chart-check chart-diff
 
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 ACTIONLINT ?= go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -23,6 +23,11 @@ image:
 
 chart-check:
 	./hack/chart-check.sh
+
+# Default values render what they render at the merge base with BASE.
+BASE ?= origin/main
+chart-diff:
+	./hack/chart-diff.sh $(BASE)
 
 # lint needs helm and shellcheck on PATH; the Go tools run at pinned versions.
 .PHONY: lint lint-go lint-tidy lint-shell lint-actions lint-chart vulncheck
@@ -69,6 +74,20 @@ kind-down:
 
 e2e: build
 	CLUSTER=$(CLUSTER) ./hack/e2e.sh
+
+.PHONY: kind-incluster-up e2e-kind-incluster
+
+# The kind counterpart of k3s-up and e2e-k3s-incluster, for a machine without
+# k3d: every mode of hack/e2e-incluster.sh on one control-plane node. Beside
+# other kind clusters the host may need fs.inotify.max_user_instances=512,
+# or kube-proxy fails with "too many open files" (kind's known issues).
+kind-incluster-up:
+	mkdir -p .kind-audit
+	./hack/k3s/webhook-certs.sh .kind-webhook $(WEBHOOK_NODEPORT)
+	kind create cluster --name $(CLUSTER) --config hack/kind/incluster.yaml --wait 120s
+
+e2e-kind-incluster:
+	RUNTIME=kind CLUSTER=$(CLUSTER) CTX=kind-$(CLUSTER) WEBHOOK_DIR=$(CURDIR)/.kind-webhook ./hack/e2e-incluster.sh
 
 .PHONY: test-pg e2e-pg
 

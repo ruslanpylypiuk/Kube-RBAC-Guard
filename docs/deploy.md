@@ -1,11 +1,11 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). Every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it.
+The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead, which lets webhook mode run several replicas.
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
 | `file` | DaemonSet on control-plane nodes | `/var/log/kubernetes/audit.log` through a read-only `hostPath` | `--audit-log-path` (already set for phase 1) |
-| `webhook` | single-replica Deployment and a NodePort Service | audit batches POSTed by the API server | `--audit-webhook-config-file` pointing at the Service |
+| `webhook` | Deployment and a NodePort Service: one replica on SQLite, `webhook.replicas` on [Postgres](#webhook-ha) | audit batches POSTed by the API server | `--audit-webhook-config-file` pointing at the Service |
 | `eks` | single-replica Deployment, no Service but metrics | the EKS audit log in CloudWatch Logs | nothing: turn on control-plane logging type `audit` ([EKS](#eks)) |
 
 `file` and `webhook` need the audit policy from [`hack/kind/audit-policy.yaml`](../hack/kind/audit-policy.yaml): every request at `level: Metadata`, `omitStages: [RequestReceived]`. On EKS, AWS sets the policy.
@@ -321,9 +321,71 @@ Without the check the second cluster's requests merged into the first cluster's 
 - A collector that reads no RBAC (`--no-snapshot`) knows no identity unless `--cluster-uid` gives one. It collects as before and claims nothing.
 - A database an older version wrote has no identity. The first flush of this version claims it.
 
+## Postgres
+
+`database.url` points the collector at a Postgres database instead of SQLite on the volume. Use it to run webhook mode on [several replicas](#webhook-ha), or to keep the store outside the cluster. The chart then renders no PersistentVolumeClaim, and the [web UI](#web-ui) runs as its own Deployment. File mode cannot write Postgres and is refused: the collector on every control-plane node would share one cursor. Collect such a cluster with webhook mode.
+
+1. Create the collector's login and a database it owns. The collector creates the tables at its first start, and later versions add columns, under a lock, so many collectors may start at once.
+
+   ```sql
+   CREATE ROLE kuberbacguard LOGIN PASSWORD '...';
+   CREATE DATABASE kuberbacguard OWNER kuberbacguard;
+   ```
+
+2. Store the password, and the CA that signed the server's certificate, as Secrets:
+
+   ```bash
+   kubectl -n kuberbacguard create secret generic kbg-db --from-file=password=./password
+   kubectl -n kuberbacguard create secret generic kbg-db-ca --from-file=ca.crt=./ca.crt
+   ```
+
+3. Install with the URL, without a password in it:
+
+   ```bash
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+     --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls \
+     --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
+     --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
+   ```
+
+| Value | Default | What it does |
+|---|---|---|
+| `database.url` | empty: SQLite on the volume | `postgres://` or `postgresql://` URL. One with a password in it, or `password=` in its query, is refused |
+| `database.passwordSecret.name`, `.key` | empty, `password` | The password, mounted read-only at `/etc/kuberbacguard/db/password` (mode `0440`, group 65532) and passed as `--db-password-file`. The collector reads it at every new connection, so a rotated Secret needs no restart once the kubelet has updated the file. It is in no value, argument or environment variable |
+| `database.caSecret.name`, `.key` | empty, `ca.crt` | The server's CA, mounted at `/etc/kuberbacguard/db-ca/ca.crt` and named by `PGSSLROOTCERT`. Empty: the image's public CAs |
+
+A URL without `sslmode` connects with `verify-full`: TLS, a certificate the CA signed, and the URL's host name in it. Use the name the certificate holds, such as the Service's `<name>.<namespace>.svc` for a database in the cluster. A weaker mode must be written into the URL (`?sslmode=require`, or `?sslmode=disable` for a test database).
+
+The collectors still list ClusterRoles, which give them the cluster's [identity](#one-cluster-per-name) at start. On Postgres a flush with no identity is refused, so a collector that cannot read RBAC at its start fails its first flush and restarts until it can. To not depend on that read, pass the stored UID: `extraArgs: [--cluster-uid=<UID>]`.
+
+Each collector holds one connection. The UI opens a pool of at most four connections for each view it builds (once per `ui.refresh`) and each read of the exception list, one for each exception write, and closes each when done, so it holds none between reads. The store keeps no session state, and a flush's lock and timeout live in its transaction, so PgBouncer in transaction mode can sit in front of a database many clusters share (by design; not run in this repo's tests). One database is one trust domain: every collector login can write every cluster's rows.
+
+The UI in this chart uses the collector's login, which can write counts, as it can write the SQLite file today. A login of its own, with `SELECT` on every table and `INSERT` and `DELETE` on `exceptions` alone, comes with the central page.
+
+Moving a release from SQLite to Postgres with `helm upgrade` deletes the release's PersistentVolumeClaim, and the SQLite database on it, and starts a new window. Copy `/data/kuberbacguard.db` out of the collector pod (`kubectl cp`) first if you want to keep it.
+
+### Webhook HA
+
+```bash
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+  --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls --set webhook.replicas=2 \
+  --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
+  --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
+```
+
+`webhook.replicas` above 1 needs `database.url` and is refused without it. The chart then renders that many collectors behind the same NodePort Service, a rolling update that starts a new pod before it stops an old one, a PodDisruptionBudget that lets one collector go at a time, a soft spread over nodes (`ScheduleAnyway`, so a cluster with fewer schedulable nodes still runs every replica), and a `preStop` sleep of 5s on each collector. One webhook collector on Postgres also rolls this way. The `sleep` action needs Kubernetes 1.30 or later. eks mode keeps one replica and `Recreate` with a URL: a second reader of one log would count every record twice.
+
+kube-proxy picks a collector for each connection the API server opens, and the API server keeps its connections open, so a replica started later receives batches only once a new connection reaches it. When a replica is deleted, it leaves the Service's endpoints and keeps serving for the 5s sleep, while kube-proxy stops sending it new connections; then the batches in flight finish and commit, the API server sends the next ones over a connection to another replica, and a batch that failed is retried there. Without the sleep the collector would close its listener while kube-proxy still sent it connections, and a batch refused on its last retry would be lost. The replicas write one cluster's rows, one flush at a time under a row lock, so the counts add up whatever replica a batch reached.
+
+The replicas share the webhook source ID, and with it one cursor row. A request's stages and recently delivered events are remembered per process, so a request whose two stages reach two replicas, such as a watch whose replica stops while it is open, or a batch sent again to the other replica, counts twice. That raises a count and never makes a grant `Unused`. A source ID per pod would keep them apart, but pod names change at every restart, so cursor rows and the window's sources would grow without bound. A replica that receives nothing for `--quiet-gap` while another is busy records no gap: it measures the silence from the cluster's stored window.
+
+A cluster's flushes run one at a time, so keep the database close to the collectors, within about 2 ms (inferred from flush times measured on a loopback Postgres).
+
+Verified on 21 Dec 2026 with `make kind-incluster-up e2e-kind-incluster` (kind v0.31.0, Kubernetes v1.35.0, `postgres:18` as one pod with TLS, `verify-full`), in three runs of its `webhook-ha` mode: two collectors, the demo/excess scenario, and the replica the API server was sending to deleted while the scenario's watch was open. Each report from Postgres passed the predicate with no gap and no rejected batch, the API server gave up on no event once delivery had begun, and every count equalled what one collector counted in file mode: the watch ended within the deleted replica's 5s, so both its stages reached it. The UI's own Deployment served the same view, and the replacement replica received batches too (one flush each run). Flush p99, interpolated in the histogram as Prometheus's `histogram_quantile` does, was 16 to 58 ms on the deleted collector and 16 to 231 ms on the survivor. The 229 and 231 ms came from one or two flushes in the 64 to 256 ms bucket, which the buckets cannot place more closely; the SQLite collector of webhook mode, the baseline, had such a flush in one of four runs, and a run with Postgres logging lock waits over 20 ms had none, so the cause is likely the shared test machine, not Postgres. No batch was answered `429`, and peak memory (`memory.peak`) was at most 15 MiB on the deleted collector and 21 MiB on the survivor (baseline 28 MiB). Before the `preStop` sleep, one run in three lost a batch of 5 events: its last retry reached the deleted replica after it had closed its listener.
+
 ## Web UI
 
-`kuberbacguard serve` shows which permissions each subject used, as a page and as `GET /api/v1/view`, and the [roles to generate](#generated-roles) for one. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default). It reads the collector's database read-only, and its one write is an [exception](#exceptions) into the same database; it never writes the cluster. It has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
+`kuberbacguard serve` shows which permissions each subject used, as a page and as `GET /api/v1/view`, and the [roles to generate](#generated-roles) for one. The chart runs it as a second container in the collector's pod (`ui.enabled=true`, off by default), or with [Postgres](#postgres) as its own one-replica Deployment, `<release>-kuberbacguard-ui`, that reads the same database. It reads the collector's database read-only, and its one write is an [exception](#exceptions) into the same database; it never writes the cluster. It has its own `ui.resources` and `ui.goMemLimit`, and only a liveness probe, so it cannot take the pod out of the webhook Service by being unready. Until the collector has recorded an event the page says it is waiting.
 
 The page's "Unused if idle for" control, or `GET /api/v1/view?idle=3d|7d|30d`, counts a permission as used only if it was last used within that long before the end of the audit window, so a permission used last week but not since reads as unused with `3d`. The page opens on `7d`, so weekly jobs read as used. The verdicts, narrowed rules and removable bindings all follow the threshold; any other value answers 400. "Hide system identities" hides control-plane subjects, `system:` users and groups, and everything in `kube-system`, and the removal candidates follow it.
 
@@ -384,6 +446,8 @@ POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name
 kubectl -n kuberbacguard port-forward "$POD" 8080:8080
 open http://localhost:8080/
 ```
+
+With Postgres, forward to the UI's Deployment: `kubectl -n kuberbacguard port-forward deployment/kbg-kuberbacguard-ui 8080:8080`.
 
 With `none` the UI listens on the pod's `127.0.0.1` only, so Kubernetes RBAC on `pods/portforward` is the gate, and it refuses a request whose `Host` is not `localhost` or a loopback address, so a web page whose name resolves to `127.0.0.1` cannot read it (DNS rebinding). `serve --auth none` refuses to start on any other address.
 
@@ -497,6 +561,15 @@ Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3
 POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
 kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
   --db /data/kuberbacguard.db --cluster prod --format markdown > report.md
+```
+
+With [Postgres](#postgres), pick a collector pod by name and pass the URL and the mounted password file; the pod's `PGSSLROOTCERT` applies:
+
+```bash
+POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/name=kuberbacguard,app.kubernetes.io/instance=kbg -o name | head -1)
+kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
+  --db 'postgres://kuberbacguard@db.example.com:5432/kuberbacguard' --db-password-file /etc/kuberbacguard/db/password \
+  --cluster prod --format markdown > report.md
 ```
 
 The report reads the live RBAC snapshot with the chart's ServiceAccount, which has only `list` on Roles, ClusterRoles, RoleBindings and ClusterRoleBindings.

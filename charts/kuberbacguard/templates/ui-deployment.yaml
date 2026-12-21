@@ -1,0 +1,47 @@
+{{- if and .Values.ui.enabled .Values.database.url }}
+# The UI reads the Postgres database the collectors write, from its own pod.
+# One replica: two would each cache views, and one would show the other's
+# exception write up to a refresh late.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kuberbacguard.fullname" . }}-ui
+  labels:
+    {{- include "kuberbacguard.uiLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "kuberbacguard.uiSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kuberbacguard.uiLabels" . | nindent 8 }}
+      annotations:
+        kubectl.kubernetes.io/default-container: ui
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "kuberbacguard.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        {{- include "kuberbacguard.uiContainers" . | nindent 8 }}
+      volumes:
+        {{- include "kuberbacguard.dbVolumes" . | trim | nindent 8 }}
+        - name: tmp
+          emptyDir: {}
+        {{- if has .Values.ui.auth.mode (list "basic" "oidc") }}
+        {{- include "kuberbacguard.uiAuthVolume" . | nindent 8 }}
+        {{- end }}
+{{- end }}

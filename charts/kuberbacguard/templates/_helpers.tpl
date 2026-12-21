@@ -23,6 +23,22 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 kuberbacguard.io/mode: {{ .Values.mode }}
 {{- end -}}
 
+{{/* The UI's own Deployment, with database.url, takes another name so the
+collector's selector, which a Deployment cannot change, matches no UI pod. */}}
+{{- define "kuberbacguard.uiSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "kuberbacguard.name" . }}-ui
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "kuberbacguard.uiLabels" -}}
+{{ include "kuberbacguard.uiSelectorLabels" . }}
+app.kubernetes.io/component: ui
+app.kubernetes.io/part-of: {{ include "kuberbacguard.name" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end -}}
+
 {{- define "kuberbacguard.serviceAccountName" -}}
 {{- default (include "kuberbacguard.fullname" .) .Values.serviceAccount.name -}}
 {{- end -}}
@@ -44,19 +60,37 @@ kuberbacguard.io/mode: {{ .Values.mode }}
 {{- if and .Values.webhook.tls.secretName .Values.webhook.insecureHTTP -}}
 {{- fail "webhook.insecureHTTP conflicts with webhook.tls.secretName" -}}
 {{- end -}}
+{{- $url := .Values.database.url -}}
+{{- if $url -}}
+{{- if not (regexMatch "^postgres(ql)?://" $url) -}}
+{{- fail "database.url must be a postgres:// URL; leave it empty for SQLite on the volume" -}}
+{{- end -}}
+{{- if or (regexMatch "^postgres(ql)?://[^/?#@]*:[^/?#@]*@" $url) (regexMatch "[?&](ssl)?password=" $url) -}}
+{{- fail "database.url holds a password: put it in the Secret named by database.passwordSecret.name, which the pod mounts as a file" -}}
+{{- end -}}
+{{- if eq .Values.mode "file" -}}
+{{- fail "mode=file cannot write database.url: the collector on every control-plane node would share one cursor. Collect into Postgres with mode=webhook (docs/deploy.md#webhook-mode)" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq .Values.mode "webhook") (gt (int .Values.webhook.replicas) 1) (not $url) -}}
+{{- fail "webhook.replicas above 1 needs database.url: SQLite on one ReadWriteOnce volume takes one writer" -}}
+{{- end -}}
 {{- $ports := dict "metrics.port" .Values.metrics.port -}}
 {{- if eq .Values.mode "webhook" -}}{{- $_ := set $ports "webhook.port" .Values.webhook.port -}}{{- end -}}
+{{- $uiPorts := ternary (dict) $ports (not (empty $url)) -}}
 {{- if .Values.ui.enabled -}}
-{{- $_ := set $ports "ui.port" .Values.ui.port -}}
-{{- $_ := set $ports "ui.healthPort" .Values.ui.healthPort -}}
+{{- $_ := set $uiPorts "ui.port" .Values.ui.port -}}
+{{- $_ := set $uiPorts "ui.healthPort" .Values.ui.healthPort -}}
 {{- end -}}
+{{- range $pod := list $ports $uiPorts -}}
 {{- $owner := dict -}}
-{{- range $name := keys $ports | sortAlpha -}}
-{{- $port := toString (get $ports $name) -}}
+{{- range $name := keys $pod | sortAlpha -}}
+{{- $port := toString (get $pod $name) -}}
 {{- if hasKey $owner $port -}}
 {{- fail (printf "%s and %s are both port %s: the pod's containers need a port each" (get $owner $port) $name $port) -}}
 {{- end -}}
 {{- $_ := set $owner $port $name -}}
+{{- end -}}
 {{- end -}}
 {{- if .Values.ui.enabled -}}
 {{- $a := .Values.ui.auth -}}
@@ -111,7 +145,7 @@ pod out of the webhook Service. */}}
   args:
     - "serve"
     - {{ printf "--cluster=%s" .Values.cluster | quote }}
-    - "--db=/data/kuberbacguard.db"
+    {{- include "kuberbacguard.dbArgs" . | trim | nindent 4 }}
     - {{ printf "--listen=%s" (include "kuberbacguard.uiListen" .) | quote }}
     - {{ printf "--health-listen=:%v" .Values.ui.healthPort | quote }}
     - {{ printf "--refresh=%s" .Values.ui.refresh | quote }}
@@ -143,10 +177,15 @@ pod out of the webhook Service. */}}
     - {{ printf "--proxy-user-header=%s" $a.proxy.userHeader | quote }}
     - {{ printf "--proxy-trusted-cidrs=%s" (join "," $a.proxy.trustedCIDRs) | quote }}
     {{- end }}
-  {{- with .Values.ui.goMemLimit }}
+  {{- if or .Values.ui.goMemLimit (include "kuberbacguard.dbEnv" .) }}
   env:
+    {{- with .Values.ui.goMemLimit }}
     - name: GOMEMLIMIT
       value: {{ . | quote }}
+    {{- end }}
+    {{- with include "kuberbacguard.dbEnv" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
   {{- end }}
   ports:
     - name: ui
@@ -170,8 +209,7 @@ pod out of the webhook Service. */}}
     {{- toYaml . | nindent 4 }}
   {{- end }}
   volumeMounts:
-    - name: data
-      mountPath: /data
+    {{- include "kuberbacguard.dbMounts" . | trim | nindent 4 }}
     - name: tmp
       mountPath: /tmp
     {{- if has $a.mode (list "basic" "oidc") }}
@@ -181,14 +219,19 @@ pod out of the webhook Service. */}}
     {{- end }}
 {{- end -}}
 
-{{/* Every container of the pod: the collector, then the UI and its extras. */}}
+{{/* Every container of the collector's pod: the collector, then the UI and
+its extras, which run in their own Deployment with database.url. */}}
 {{- define "kuberbacguard.containers" -}}
 {{ include "kuberbacguard.container" . }}
-{{- if .Values.ui.enabled }}
+{{- if and .Values.ui.enabled (not .Values.database.url) }}
+{{ include "kuberbacguard.uiContainers" . }}
+{{- end }}
+{{- end -}}
+
+{{- define "kuberbacguard.uiContainers" -}}
 {{ include "kuberbacguard.uiContainer" . }}
 {{- with .Values.ui.extraContainers }}
 {{ toYaml . }}
-{{- end }}
 {{- end }}
 {{- end -}}
 
@@ -204,7 +247,7 @@ inject. */}}
     - "collect"
     - {{ printf "--mode=%s" .Values.mode | quote }}
     - {{ printf "--cluster=%s" .Values.cluster | quote }}
-    - "--db=/data/kuberbacguard.db"
+    {{- include "kuberbacguard.dbArgs" . | trim | nindent 4 }}
     - {{ printf "--flush-interval=%s" .Values.flushInterval | quote }}
     - {{ printf "--snapshot-refresh=%s" .Values.snapshotRefresh | quote }}
     - {{ printf "--metrics-listen=:%v" .Values.metrics.port | quote }}
@@ -240,10 +283,15 @@ inject. */}}
     {{- range .Values.extraArgs }}
     - {{ . | quote }}
     {{- end }}
-  {{- with .Values.goMemLimit }}
+  {{- if or .Values.goMemLimit (include "kuberbacguard.dbEnv" .) }}
   env:
+    {{- with .Values.goMemLimit }}
     - name: GOMEMLIMIT
       value: {{ . | quote }}
+    {{- end }}
+    {{- with include "kuberbacguard.dbEnv" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
   {{- end }}
   ports:
     - name: metrics
@@ -259,6 +307,14 @@ inject. */}}
   readinessProbe:
     httpGet: {path: /healthz, port: metrics}
     periodSeconds: 5
+  {{- if and (eq .Values.mode "webhook") .Values.database.url }}
+  # On SIGTERM the webhook closes its listener at once, while kube-proxy may
+  # still send new connections here. Serving 5s more lets them reach the
+  # other collectors instead; a batch refused on its last retry is lost.
+  lifecycle:
+    preStop:
+      sleep: {seconds: 5}
+  {{- end }}
   securityContext:
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
@@ -269,8 +325,7 @@ inject. */}}
     {{- toYaml . | nindent 4 }}
   {{- end }}
   volumeMounts:
-    - name: data
-      mountPath: /data
+    {{- include "kuberbacguard.dbMounts" . | trim | nindent 4 }}
     - name: tmp
       mountPath: /tmp
     {{- if eq .Values.mode "file" }}
@@ -284,10 +339,73 @@ inject. */}}
     {{- end }}
 {{- end -}}
 
-{{- define "kuberbacguard.volumes" -}}
+{{/* The database: SQLite on the volume, or the Postgres URL with its password
+file and CA. The password reaches the pod only as this mounted Secret. */}}
+{{- define "kuberbacguard.dbArgs" -}}
+{{- if .Values.database.url }}
+- {{ printf "--db=%s" .Values.database.url | quote }}
+{{- if .Values.database.passwordSecret.name }}
+- "--db-password-file=/etc/kuberbacguard/db/password"
+{{- end }}
+{{- else }}
+- "--db=/data/kuberbacguard.db"
+{{- end }}
+{{- end -}}
+
+{{- define "kuberbacguard.dbEnv" -}}
+{{- if and .Values.database.url .Values.database.caSecret.name -}}
+- name: PGSSLROOTCERT
+  value: /etc/kuberbacguard/db-ca/ca.crt
+{{- end -}}
+{{- end -}}
+
+{{- define "kuberbacguard.dbMounts" -}}
+{{- if .Values.database.url }}
+{{- if .Values.database.passwordSecret.name }}
+- name: db-password
+  mountPath: /etc/kuberbacguard/db
+  readOnly: true
+{{- end }}
+{{- if .Values.database.caSecret.name }}
+- name: db-ca
+  mountPath: /etc/kuberbacguard/db-ca
+  readOnly: true
+{{- end }}
+{{- else }}
+- name: data
+  mountPath: /data
+{{- end }}
+{{- end -}}
+
+{{- define "kuberbacguard.dbVolumes" -}}
+{{- $d := .Values.database }}
+{{- if $d.url }}
+{{- if $d.passwordSecret.name }}
+- name: db-password
+  secret:
+    secretName: {{ $d.passwordSecret.name }}
+    defaultMode: 288 # 0440: the pod's group, 65532, reads it
+    items:
+      - key: {{ $d.passwordSecret.key }}
+        path: password
+{{- end }}
+{{- if $d.caSecret.name }}
+- name: db-ca
+  secret:
+    secretName: {{ $d.caSecret.name }}
+    items:
+      - key: {{ $d.caSecret.key }}
+        path: ca.crt
+{{- end }}
+{{- else }}
 - name: data
   persistentVolumeClaim:
     claimName: {{ include "kuberbacguard.claimName" . }}
+{{- end }}
+{{- end -}}
+
+{{- define "kuberbacguard.volumes" -}}
+{{ include "kuberbacguard.dbVolumes" . | trim }}
 - name: tmp
   emptyDir: {}
 {{- if eq .Values.mode "file" }}
@@ -300,9 +418,13 @@ inject. */}}
   secret:
     secretName: {{ .Values.webhook.tls.secretName }}
 {{- end }}
-{{- if and .Values.ui.enabled (has .Values.ui.auth.mode (list "basic" "oidc")) }}
+{{- if and .Values.ui.enabled (not .Values.database.url) (has .Values.ui.auth.mode (list "basic" "oidc")) }}
+{{ include "kuberbacguard.uiAuthVolume" . }}
+{{- end }}
+{{- end -}}
+
+{{- define "kuberbacguard.uiAuthVolume" -}}
 - name: ui-auth
   secret:
     secretName: {{ .Values.ui.auth.secretName }}
-{{- end }}
 {{- end -}}
