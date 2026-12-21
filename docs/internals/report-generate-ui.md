@@ -11,10 +11,19 @@ All three read the same inputs and call the same analysis, so they cannot disagr
 1. Open the store read-only and read the usage rows and the window in one read ([Reads](store.md#reads)).
 2. Stop if the window has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).
 3. Read the exceptions and drop the ones that lapsed.
-4. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), or parse them from `--snapshot-file`.
+4. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), parse them from `--snapshot-file`, or, in `report` and `generate`, read what the collector stored (`--rbac stored`).
 5. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
 
-RBAC is read fresh every time and never stored. A verdict is only as current as the snapshot it was computed from, and a cached snapshot is how a tool ends up proposing to remove a grant that was added yesterday.
+### Where RBAC comes from
+
+A verdict is only as current as the snapshot it was computed from, and a cached snapshot is how a tool ends up proposing to remove a grant that was added yesterday. So RBAC is read fresh from the API every time, unless you ask for the stored one.
+
+`--rbac stored` is for a machine with no route to the cluster. It reads the snapshot that `collect --publish-snapshot` keeps in the database ([RBAC snapshots](store.md#rbac-snapshots)), and `inputs.storedRBAC` checks two ages.
+
+- **The RBAC's own age.** The database says how long ago the collector last read the API. Above `--max-rbac-age` (15 minutes by default) the command fails, names the age, and writes nothing. It also fails when no snapshot is stored, or when the age is not known because the snapshot is dated after the database's time.
+- **The audit log's lag.** It is counted to the time the collector read RBAC, not to now, and [holds the report](verdicts.md#hold-the-inputs-are-too-old-to-act-on) like any other lag.
+
+Both ages come from the database, not from the command's own clock. A report from stored RBAC is otherwise the report from the API: `hack/e2e-stored.sh` compares the two.
 
 ## Report
 

@@ -109,6 +109,7 @@ The window therefore carries the identity of the cluster that owns it, `ClusterU
 
 - The identity is the UID of the ClusterRole `cluster-admin` (`kube.Identity` in [`internal/kube/identity.go`](../../internal/kube/identity.go)). Every cluster has that role. The collector already lists ClusterRoles, so the identity costs no extra permission and no extra request. You can set it yourself with `--cluster-uid`.
 - Every flush checks the identity inside its transaction (`flush` in [`internal/store/flush.go`](../../internal/store/flush.go)). A window with no identity is claimed by the first flush that carries one. A flush with the same identity passes. A flush with a different one fails for good, before any row is written, with a message that tells you to pass `--cluster` a name of its own.
+- A stored [RBAC snapshot](store.md#rbac-snapshots) passes the same check, on both stores, and always needs an identity.
 - Postgres refuses a flush that carries no identity at all (`pgStore.Flush`). It is the store that several clusters share, so it never accepts an anonymous writer. `collect` checks this at start: `--no-snapshot` with a `postgres://` target needs `--cluster-uid`.
 - On SQLite a collector without an identity still works, and claims nothing. A single file for a single cluster is the common case, and a one-shot run with `--no-snapshot` should not need a UID.
 

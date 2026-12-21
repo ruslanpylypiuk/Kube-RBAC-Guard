@@ -1,6 +1,6 @@
 # The store
 
-The store keeps four things: usage counts, one observation window per cluster, one cursor per audit source, and exceptions. It has two implementations, SQLite and Postgres, behind one boundary.
+The store keeps five things: usage counts, one observation window per cluster, one cursor per audit source, exceptions, and one [RBAC snapshot](#rbac-snapshots) per cluster whose collector publishes it. It has two implementations, SQLite and Postgres, behind one boundary.
 
 Three properties matter for trust, and this page explains how the code holds each one.
 
@@ -16,11 +16,11 @@ The code is in [`internal/store`](../../internal/store).
 
 | Handle | Opened by | Can do | Opened with |
 |---|---|---|---|
-| `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor | `store.Open`, which creates the database, the schema, and any missing columns |
-| `Reader` | `report`, `generate`, `serve` | Read usage with its window, list clusters, read exceptions | `store.OpenReadOnly`, which never creates or changes anything |
+| `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor, store the RBAC snapshot | `store.Open`, which creates the database, the schema, and any missing columns |
+| `Reader` | `report`, `generate`, `serve` | Read usage with its window, list clusters, read exceptions, read the RBAC snapshot with its age | `store.OpenReadOnly`, which never creates or changes anything |
 | `ExceptionWriter` | `serve`, when someone adds or removes an exception | `Put` and `Delete` an exception | `store.OpenExceptionWriter`, which never creates anything |
 
-The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, or a cursor.
+The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, a cursor, or a snapshot.
 
 On SQLite the connection enforces the read-only handle as well: `openSQLiteReadOnly` opens the file with `mode=ro` and `query_only(1)`. On Postgres the code opens an ordinary connection for each handle, so the database role you give each command decides what that connection may do. [Security model](security.md#database-credentials) covers the roles.
 
@@ -34,6 +34,7 @@ On SQLite the connection enforces the read-only handle as well: `openSQLiteReadO
 | `windows` | `cluster` | Start and end, event counters, sources, named resources, gaps, webhook batch counters, `seen`, `settled_at`, `cluster_uid` |
 | `cursors` | `(cluster, source)` | `position` as bytes, and `pending` |
 | `exceptions` | `id` | Cluster, target (subject, binding, role, scope), end time, reason, author, creation time |
+| `snapshots` | `cluster` | `taken_at`, `checked_at`, `sha256` of the RBAC, `rbac` and `workloads` as gzipped JSON, `workloads_read` |
 
 A usage row is one `rbac.Usage`: one subject, one request shape, and how often and when it was seen. There is no row per request. The table grows with the number of distinct request shapes, not with traffic.
 
@@ -172,6 +173,21 @@ A failed commit is never retried because its outcome is unknown. The flush may h
 
 Stopping is the safe failure. After the first permanent error, no later flush commits (`Collector.Err`), `/healthz` fails, and the run ends. In webhook mode every unacknowledged batch gets `500` and is retried against the restarted process. In file and EKS mode the restart reads again from the stored cursor.
 
+## RBAC snapshots
+
+`collect --publish-snapshot` stores the cluster's RBAC at start and at every `--snapshot-refresh`, with the workloads that run in it. `report` and `generate` read it with `--rbac stored`, so they need no route to the cluster.
+
+A stored snapshot can be out of date, and a grant it still shows can be gone, or a new one missing. So every read returns its age, and [the readers refuse one that is too old](report-generate-ui.md#where-rbac-comes-from). The rest of this section is about keeping that age honest. The code is `putSnapshot` in [`snapshots.go`](../../internal/store/snapshots.go), one transaction under the lock a flush takes.
+
+- **One clock.** `checked_at` and the age are the database's time. With Postgres, a collector or a reader whose own clock is wrong cannot make old RBAC look new. SQLite has no other clock than that of the machine that opens the file.
+- **The time of the read, not of the write.** `checked_at` is the database's time less what has passed in the collector since it began to read the API. A snapshot that waited for a lock is as old as it is.
+- **The later read wins.** A snapshot read before the stored one is dropped, so a slow collector cannot put old RBAC back. One dated after the database's time, because that clock was set back, is replaced by the next one. Until then its age is negative, and readers refuse it.
+- **One cluster.** A snapshot must carry the [cluster's identity](window.md#cluster-identity). It is refused where a flush of that cluster is, and it claims a window with no owner as a flush does. RBAC never stands beside another cluster's usage.
+
+RBAC rarely changes, so `sha256` covers the RBAC only. When it matches the stored one, `checked_at` moves, `taken_at` stays, and the RBAC is not written again. The workloads change with every pod, and are written when they do.
+
+A snapshot is not part of a flush. If storing one fails, the collector logs it and goes on counting: the stored snapshot grows old, and its readers refuse it. `copy` leaves the snapshot behind, since no collector would keep it current in the new database until the cluster's own collector writes there and stores its own.
+
 ## Schema changes
 
 Migrations only add tables and columns with defaults (`added` in `schema.go`), and every statement names its columns. Two things follow.
@@ -192,6 +208,9 @@ Only the collector creates or migrates a schema. A reader that finds no schema y
 | `FirstFlushesOfOneClusterRace` | Racing first flushes of a new cluster both land |
 | `FlushRefusesAnotherCluster` | A flush with another cluster's identity writes nothing |
 | `UsageReadsOneFlush` | A read never mixes rows and a window from different flushes |
+| `UnchangedSnapshotMovesItsCheck` | A check of unchanged RBAC moves `checked_at` and writes no RBAC |
+| `LaterCheckWins`, `ConcurrentSnapshotsKeepTheLatest` | Of several collectors, the one that read the API last is stored |
+| `SnapshotOfAnotherClusterIsRefused` | A snapshot never stands beside another cluster's usage |
 | `StoresAgree` | Random flush sequences applied to both stores leave equal usage, windows, cursors, cluster lists, and exceptions |
 
 The Postgres half runs when `KRG_TEST_POSTGRES` is set. [Contributing](../contributing.md#postgres-tests) shows how.
