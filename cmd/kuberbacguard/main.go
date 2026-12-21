@@ -22,6 +22,7 @@ commands:
   report    compare recorded usage with the live RBAC snapshot
   generate  least-privilege roles and bindings for an identity, and the steps to move it to them
   serve     serve the web UI and its API
+  copy      copy one cluster's usage, window, cursors and exceptions to another database
   version   print the version
 
 Run "kuberbacguard <command> -h" for the flags of a command.
@@ -65,6 +66,8 @@ func run() int {
 		err = runGenerate(ctx, os.Args[2:], os.Stdout)
 	case "serve":
 		err = runServe(ctx, os.Args[2:])
+	case "copy":
+		err = runCopy(ctx, os.Args[2:])
 	case "version", "-version", "--version":
 		fmt.Println("kuberbacguard", buildVersion())
 		return 0
