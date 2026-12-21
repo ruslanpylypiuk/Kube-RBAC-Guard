@@ -210,8 +210,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # the PR's merge commit and its base, for chart-diff
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: make chart-check
+      # The merge commit's first parent is the base branch: default values
+      # must render what they render there.
+      - if: github.event_name == 'pull_request'
+        run: make chart-diff BASE=HEAD^1
   e2e:
     runs-on: ubuntu-latest
     permissions:
