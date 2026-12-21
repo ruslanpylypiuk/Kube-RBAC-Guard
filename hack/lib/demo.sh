@@ -52,18 +52,20 @@ EOF
 	k -n demo wait --for=condition=Ready pod/target --timeout=180s >/dev/null
 }
 
-# demo_kubeconfig writes $WORK/excess.kubeconfig with a token for demo/excess.
+# demo_kubeconfig [name] writes $WORK/<name>.kubeconfig with a token for
+# ServiceAccount demo/<name>, demo/excess by default.
 demo_kubeconfig() {
-	local kcfg=$WORK/excess.kubeconfig server token
+	local name=${1:-excess} kcfg server token
+	kcfg=$WORK/$name.kubeconfig
 	kubectl config view --raw --minify --context "$CTX" -o json >"$WORK/admin.json"
 	server=$(jq -r '.clusters[0].cluster.server' "$WORK/admin.json")
 	jq -r '.clusters[0].cluster["certificate-authority-data"]' "$WORK/admin.json" | base64 -d >"$WORK/ca.crt"
-	token=$(k -n demo create token excess --duration=10m)
+	token=$(k -n demo create token "$name" --duration=10m)
 	kubectl config --kubeconfig="$kcfg" set-cluster e2e --server="$server" --certificate-authority="$WORK/ca.crt" --embed-certs=true >/dev/null
-	kubectl config --kubeconfig="$kcfg" set-credentials excess --token="$token" >/dev/null
-	kubectl config --kubeconfig="$kcfg" set-context e2e --cluster=e2e --user=excess --namespace=demo >/dev/null
+	kubectl config --kubeconfig="$kcfg" set-credentials "$name" --token="$token" >/dev/null
+	kubectl config --kubeconfig="$kcfg" set-context e2e --cluster=e2e --user="$name" --namespace=demo >/dev/null
 	kubectl config --kubeconfig="$kcfg" use-context e2e >/dev/null
-	[[ $(sa auth whoami -o jsonpath='{.status.userInfo.username}') == system:serviceaccount:demo:excess ]] ||
+	[[ $(kubectl --kubeconfig="$kcfg" --cache-dir="$WORK/kube-cache" auth whoami -o jsonpath='{.status.userInfo.username}') == "system:serviceaccount:demo:$name" ]] ||
 		{ echo "e2e: token does not authenticate as the ServiceAccount" >&2; return 1; }
 }
 
