@@ -30,7 +30,8 @@
   <a href="#configuration">Configuration</a> •
   <a href="#safety-first-verdicts">Safety</a> •
   <a href="#roadmap">Roadmap</a> •
-  <a href="docs/architecture.md">Architecture</a>
+  <a href="docs/architecture.md">Architecture</a> •
+  <a href="docs/README.md">Docs</a>
 </p>
 
 &nbsp;
@@ -142,7 +143,7 @@ Every rule gets one verdict:
 | **Unobservable** | The audit log cannot show whether this permission is needed, so its absence proves nothing. Never suggested for removal |
 | **Redundant** | Everything it allowed was also allowed by another grant the subject holds; a group's grant counts only if the subject was in the group on every such request |
 
-[Read the architecture](docs/architecture.md)
+[Read the architecture](docs/architecture.md) • [How each verdict is decided](docs/internals/verdicts.md)
 
 &nbsp;
 
@@ -403,7 +404,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 | Rules with `resourceNames` | Object names | Matched by name. Unobservable if names were not recorded all window |
 | Watches, exec, webhook retries | Two stages per request, redelivered batches | Counted once, keyed on more than the client-supplied `Audit-ID` |
 
-[Read the design review](docs/plan.md#review-record)
+[Every rule that prevents a false Unused](docs/internals/verdicts.md#rules-that-prevent-a-false-unused) • [Read the design review](docs/plan.md#review-record)
 
 &nbsp;
 
@@ -436,9 +437,18 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 
 | Document | What's in it |
 |---|---|
-| [Architecture](docs/architecture.md) | Modules, state ownership, extension points |
-| [Plan and review record](docs/plan.md) | Data shapes, phases, adversarial review findings |
+| [Documentation index](docs/README.md) | Every page, by what you want to learn |
+| [Architecture](docs/architecture.md) | Components, the path from an audit event to a verdict, state ownership, deployment shapes |
+| [Verdicts](docs/internals/verdicts.md) | How each verdict is decided, and every rule that prevents a false `Unused` |
+| [Audit sources and cursors](docs/internals/sources.md) | The log file, webhook and EKS sources: resuming, rotation, late records, and how a gap is recorded |
+| [The observation window](docs/internals/window.md) | Start and end, gaps and quiet time, object names, cluster identity, several collectors of one cluster |
+| [The store](docs/internals/store.md) | Schema, SQLite and Postgres, the flush transaction, merge rules, concurrency |
+| [Report, generated roles, and the web UI](docs/internals/report-generate-ui.md) | What `report`, `generate` and `serve` add on top of the analysis |
+| [Security model](docs/internals/security.md) | What the tool can read and store, credentials, the web UI, the chart's RBAC and network surface |
+| [Glossary](docs/glossary.md) | Window, cursor, gap, grant, and the other terms |
+| [Contributing](docs/contributing.md) | Building, test layout, Postgres and fuzz tests, end-to-end scripts, CI checks |
 | [Deployment](docs/deploy.md) | File, webhook and EKS mode setup, TLS, the EKS IAM policy, NetworkPolicy, the web UI and its sign-in modes, measured memory |
+| [Plan and review record](docs/plan.md) | Data shapes, phases, adversarial review findings |
 
 &nbsp;
 
