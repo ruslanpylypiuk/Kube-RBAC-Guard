@@ -328,6 +328,11 @@ func TestExceptionLogLinesCannotBeForged(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400", name, w.Code, w.Body)
 		}
 	}
+	// A NUL in any field is refused before a store sees it: Postgres text
+	// cannot hold one.
+	if w := send(h, "POST", "/api/v1/exceptions", strings.Replace(deletePods, `"verb":"delete"`, `"verb":"delete\u0000"`, 1)); w.Code != http.StatusBadRequest {
+		t.Errorf("a NUL in the scope's verb: %d %s, want 400", w.Code, w.Body)
+	}
 	if w := send(h, "POST", "/api/v1/exceptions", allExcess); w.Code != http.StatusCreated {
 		t.Fatalf("a bound identity: %d %s", w.Code, w.Body)
 	}

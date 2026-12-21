@@ -65,12 +65,20 @@ func (t Target) String() string {
 // of an unknown kind, a namespace where none belongs or none where one does,
 // or a Role bound from outside its namespace. A subject scope names no
 // binding or role. A name with a control character, which could forge a line
-// in the exception log, is refused too.
+// in the exception log, is refused too, and so is any field with a NUL or
+// bytes that are not UTF-8, which a store's text column cannot hold.
 func (t Target) Validate() error {
 	s := t.Subject
 	for _, name := range []string{s.Name, s.Namespace, t.Binding.Name, t.Binding.Namespace, t.Role.Name, t.Role.Namespace} {
 		if strings.ContainsFunc(name, unicode.IsControl) {
 			return fmt.Errorf("name %q has control characters", name)
+		}
+	}
+	p := t.Scope.perm
+	for _, f := range []string{string(s.Kind), s.Name, s.Namespace, t.Binding.Kind, t.Binding.Name, t.Binding.Namespace,
+		t.Role.Kind, t.Role.Name, t.Role.Namespace, p.verb, p.apiGroup, p.resource, p.url} {
+		if !utf8.ValidString(f) || strings.ContainsRune(f, 0) {
+			return fmt.Errorf("%q holds a NUL or bytes that are not UTF-8", f)
 		}
 	}
 	switch {
