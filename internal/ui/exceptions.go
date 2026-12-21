@@ -52,19 +52,14 @@ func (x *Exceptions) list(ctx context.Context, now time.Time) ([]rbac.Exception,
 	return rbac.ActiveExceptions(all, now), err
 }
 
-// put stores the exceptions in order and returns how many it stored.
-func (x *Exceptions) put(ctx context.Context, list []rbac.Exception) (int, error) {
+// put stores the exceptions, all or none.
+func (x *Exceptions) put(ctx context.Context, list []rbac.Exception) error {
 	w, err := store.OpenExceptionWriter(x.DB, store.PasswordFile(x.PasswordFile))
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer w.Close()
-	for i, e := range list {
-		if err := w.Put(ctx, e); err != nil {
-			return i, err
-		}
-	}
-	return len(list), nil
+	return w.Put(ctx, list...)
 }
 
 // remove deletes the exceptions with the ids and returns those it found.
@@ -164,8 +159,8 @@ func sameOrigin(r *http.Request) bool {
 }
 
 // createException adds one exception, or a JSON array of them at once:
-// all are checked before any is stored, and the views are derived again
-// once.
+// all are checked before any is stored, all are stored or none, and the
+// views are derived again once.
 func (s *Server) createException(w http.ResponseWriter, r *http.Request, user string) {
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
 		jsonError(w, http.StatusUnsupportedMediaType, "send the exception as application/json")
@@ -231,29 +226,26 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, code, msg)
 		return
 	}
-	n, err := s.Exceptions.put(r.Context(), list)
-	if n > 0 {
-		s.invalidate()
-	}
-	for _, e := range list[:n] {
-		lapses := "never"
-		if !e.Until.IsZero() {
-			lapses = e.Until.Format(time.RFC3339)
-		}
-		s.Logf("exception %s added by %q: %q, until %s", e.ID, user, e.Target, lapses)
-	}
-	if err != nil {
+	if err := s.Exceptions.put(r.Context(), list); err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrNoExceptionsTable) {
 			code = http.StatusServiceUnavailable
 		}
 		s.Logf("exception: %v", err)
-		saved := ""
-		if n > 0 {
-			saved = fmt.Sprintf(" (%d of %d were saved)", n, len(list))
+		what := "the exception"
+		if batch {
+			what = "the exceptions"
 		}
-		jsonError(w, code, "could not save the exception: "+err.Error()+saved)
+		jsonError(w, code, "could not save "+what+": "+err.Error())
 		return
+	}
+	s.invalidate()
+	for _, e := range list {
+		lapses := "never"
+		if !e.Until.IsZero() {
+			lapses = e.Until.Format(time.RFC3339)
+		}
+		s.Logf("exception %s added by %q: %q, until %s", e.ID, user, e.Target, lapses)
 	}
 	if batch {
 		writeJSON(w, http.StatusCreated, list)

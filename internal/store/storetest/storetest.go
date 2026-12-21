@@ -547,6 +547,46 @@ func ExceptionsRoundTrip(t *testing.T, newDB NewDB) {
 	}
 }
 
+// ExceptionsPutTogether puts two exceptions at once, the second with an ID
+// another cluster's exception has. The store refuses it and changes nothing:
+// the exception the first would replace is still there. With an ID of its
+// own the second goes in with the first.
+func ExceptionsPutTogether(t *testing.T, newDB NewDB) {
+	target := newDB(t)
+	taken, held := exception("x", rbac.BindingScope(), time.Time{}), exception("a", rbac.BindingScope(), time.Time{})
+	taken.Cluster = "prod"
+	putExceptions(t, target, taken, held)
+
+	w, err := store.OpenExceptionWriter(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ctx := context.Background()
+	secrets, _ := rbac.PermissionScope(1, "get", "", "secrets", "")
+	ids := func() (out []string) {
+		for _, e := range stateOfCluster(t, target, "kind").Exceptions {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	first, second := exception("b", rbac.BindingScope(), t0.Add(7*24*time.Hour)), exception("x", secrets, time.Time{})
+	if err := w.Put(ctx, first, second); err == nil {
+		t.Fatal("an exception with a taken ID was stored")
+	}
+	if got := ids(); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("a refused put left exceptions %q, want a alone", got)
+	}
+
+	second.ID = "c"
+	if err := w.Put(ctx, first, second); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); !slices.Equal(got, []string{"b", "c"}) {
+		t.Fatalf("a put of b and c left exceptions %q", got)
+	}
+}
+
 // BenchmarkFlush reports the median time of one flush of 400 and of 5,000
 // keys into a database that holds 20,000 rows, every key one it holds. Run
 // it with -benchtime=30x.

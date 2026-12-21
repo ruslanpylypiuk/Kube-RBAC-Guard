@@ -32,6 +32,7 @@ func TestFirstFlushWithAnIdentityClaims(t *testing.T) {
 }
 func TestFirstFlushesOfTwoClusters(t *testing.T) { each(t, storetest.FirstFlushesOfTwoClusters) }
 func TestExceptionsRoundTrip(t *testing.T)       { each(t, storetest.ExceptionsRoundTrip) }
+func TestExceptionsPutTogether(t *testing.T)     { each(t, storetest.ExceptionsPutTogether) }
 func TestMergeWindowKeepsQuietGapsApart(t *testing.T) {
 	each(t, storetest.MergeWindowKeepsQuietGapsApart)
 }

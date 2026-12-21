@@ -302,8 +302,51 @@ func TestExceptionWritesAreGuarded(t *testing.T) {
 	}
 	so, _, _ := exceptionServer(t, auth.None{}, old)
 	if w := send(so.Handler(), "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusServiceUnavailable ||
-		!strings.Contains(w.Body.String(), "no exceptions table yet") || strings.Contains(w.Body.String(), "were saved") {
+		!strings.Contains(w.Body.String(), "no exceptions table yet") {
 		t.Errorf("database without the table: %d %s", w.Code, w.Body)
+	}
+}
+
+// A list the database refuses part way through is refused whole: the error
+// says so, and no item of it is listed or logged as added. The same list goes
+// in once the database takes it.
+func TestExceptionListIsKeptWholeOrNotAtAll(t *testing.T) {
+	db := collected(t)
+	raw, err := sql.Open("sqlite", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON exceptions WHEN NEW.binding_name = 'dns'
+		BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := exceptionServer(t, auth.None{}, db)
+	added := 0
+	s.Logf = func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), " added by ") {
+			added++
+		}
+	}
+	h := s.Handler()
+	list := "[" + deletePods + "," + dnsBinding + "]"
+
+	if w := send(h, "POST", "/api/v1/exceptions", list); w.Code != http.StatusInternalServerError ||
+		!strings.Contains(w.Body.String(), "refused by the test") {
+		t.Fatalf("a list the database refuses: %d %s, want 500 and why", w.Code, w.Body)
+	}
+	if got := listed(t, h); len(got) != 0 || added != 0 {
+		t.Fatalf("a refused list left %d exceptions and logged %d as added: %+v", len(got), added, got)
+	}
+
+	if _, err := raw.Exec(`DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(h, "POST", "/api/v1/exceptions", list); w.Code != http.StatusCreated {
+		t.Fatalf("the same list again: %d %s", w.Code, w.Body)
+	}
+	if got := listed(t, h); len(got) != 2 || added != 2 {
+		t.Fatalf("%d exceptions listed and %d logged as added, want 2 and 2", len(got), added)
 	}
 }
 
