@@ -23,7 +23,7 @@
 #   the scenario's watch is open. The report from Postgres must pass the
 #   predicate with no gap, count each of demo/excess's requests at least as
 #   often as file mode's single collector did, and the API server must give
-#   up on no event. Each collector's flush p99 (by histogram bucket), 429
+#   up on no event. Each collector's flush p99, 429
 #   answers and peak memory must stay within docs/plan.md 6.11's bounds, with
 #   webhook mode on SQLite as the baseline for 429 answers when it ran first.
 #
@@ -55,9 +55,8 @@ NAME=$RELEASE-kuberbacguard
 WORK=$(mktemp -d)
 UI_PORT=${UI_PORT:-18090}
 DB_ARGS=(--db /data/kuberbacguard.db)
-# Bounds of docs/plan.md 6.11: flush p99 (the histogram's 256 ms bucket) and
-# the collector's peak memory.
-MAX_FLUSH_P99_MS=256
+# Bounds of docs/plan.md 6.11: flush p99 and the collector's peak memory.
+MAX_FLUSH_P99_MS=250
 MAX_PEAK_MIB=48
 # shellcheck source=lib/demo.sh
 source "$ROOT/hack/lib/demo.sh"
@@ -186,28 +185,37 @@ pod_metric() { # pod, name with labels; prints its value from that pod's /metric
 		awk -v m="$2" '$1 == m {v = $2} END {print v + 0}'
 }
 
-# flush_p99 prints the upper bound, in ms, of the histogram bucket that holds
-# a collector's 99th percentile flush.
+# flush_p99 prints a collector's 99th percentile flush in ms, interpolated in
+# its histogram bucket as Prometheus's histogram_quantile does, then the
+# bucket's upper edge: the buckets end at 64 and 256 ms, so the edge alone
+# cannot hold a 250 ms bound. "0 0" with no flush.
 flush_p99() { # pod
 	k get --raw "/api/v1/namespaces/$NS/pods/http:$1:9090/proxy/metrics" | awk '
 		/^kuberbacguard_flush_duration_seconds_bucket/ {
 			match($0, /le="[^"]*"/); n++; le[n] = substr($0, RSTART + 4, RLENGTH - 5); c[n] = $2
 		}
 		/^kuberbacguard_flush_duration_seconds_count/ { total = $2 }
-		END { for (i = 1; i <= n; i++) if (c[i] >= 0.99 * total) { print (le[i] == "+Inf" ? "inf" : le[i] * 1000); exit } }'
+		END {
+			if (!total) { print 0, 0; exit }
+			r = 0.99 * total
+			for (i = 1; i < n; i++) if (c[i] >= r) break
+			if (le[i] == "+Inf") { print "inf", "inf"; exit }
+			lo = i > 1 ? le[i - 1] : 0; below = i > 1 ? c[i - 1] : 0
+			printf "%d %d\n", (lo + (le[i] - lo) * (r - below) / (c[i] - below)) * 1000 + 0.5, le[i] * 1000
+		}'
 }
 
-# collector_perf prints a collector's flushes, flush p99 bucket, 429 answers
-# and peak memory, and appends "pod p99 429s peak" to PERF ("?" when unread).
+# collector_perf prints a collector's flushes, flush p99, 429 answers and peak
+# memory, and appends "pod p99 bucket 429s peak" to PERF ("?" when unread).
 PERF=()
 collector_perf() { # pod
-	local flushes p99 throttled peak
+	local flushes p99 bucket throttled peak
 	flushes=$(pod_metric "$1" 'kuberbacguard_flush_total{result="ok"}')
-	p99=$(flush_p99 "$1")
+	read -r p99 bucket <<<"$(flush_p99 "$1")" || true
 	throttled=$(pod_metric "$1" 'kuberbacguard_webhook_batches_total{code="429"}')
 	peak=$(cgroup_mib "$1" collect memory.peak || true)
-	PERF+=("$1 ${p99:-?} $throttled ${peak:-?}")
-	echo "  $1: $flushes flushes, p99 <= ${p99:-?} ms, $throttled answered 429, peak memory ${peak:-?} MiB"
+	PERF+=("$1 ${p99:-?} ${bucket:-?} $throttled ${peak:-?}")
+	echo "  $1: $flushes flushes, p99 ${p99:-?} ms (bucket <= ${bucket:-?} ms), $throttled answered 429, peak memory ${peak:-?} MiB"
 }
 
 # audit_errors prints how many events the API server gave up sending to the
@@ -501,11 +509,11 @@ run_webhook_ha() {
 
 	step "flush time, 429 answers and peak memory of each collector"
 	for pod in "${pods[@]}"; do collector_perf "$pod"; done
-	local row name p99 throttled peak
+	local row name p99 bucket throttled peak
 	for row in "${PERF[@]}"; do
-		read -r name p99 throttled peak <<<"$row"
+		read -r name p99 bucket throttled peak <<<"$row"
 		[[ $name == "$busy" || " ${pods[*]} " == *" $name "* ]] || continue
-		verdict "$name flush p99" "<= $p99 ms (bound $MAX_FLUSH_P99_MS)" \
+		verdict "$name flush p99" "$p99 ms, bucket <= $bucket ms (bound $MAX_FLUSH_P99_MS)" \
 			awk -v p="$p99" -v m="$MAX_FLUSH_P99_MS" 'BEGIN { exit !(p ~ /^[0-9.]+$/ && p + 0 <= m) }' || failures=$((failures + 1))
 		verdict "$name 429 answers" "$throttled (baseline ${BASELINE_429:-0})" test "$throttled" -le "${BASELINE_429:-0}" ||
 			failures=$((failures + 1))
