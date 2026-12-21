@@ -275,7 +275,7 @@ func keyArgs(k rbac.AccessKey) []any {
 // The first flush that carries a cluster identity claims the window; a flush
 // with another identity fails for good and writes nothing.
 func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
-	err := s.flush(ctx, deltas, w, c)
+	err := flush(ctx, s.db, s, s.path, deltas, w, c)
 	if busy(err) {
 		return busyError{err}
 	}
@@ -287,53 +287,43 @@ type busyError struct{ error }
 func (e busyError) Unwrap() error { return e.error }
 func (busyError) Temporary() bool { return true }
 
-func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		}
-	}()
+// lockWindow reads the cluster's window. The transaction is immediate, so it
+// holds the database's write lock already.
+func (s *SQLite) lockWindow(ctx context.Context, tx *sql.Tx, cluster string) (rbac.Window, bool, error) {
+	return s.readWindow(ctx, tx, cluster)
+}
 
-	// The transaction holds the write lock, so no other flush claims the
-	// window between this read and the write below.
-	stored, found, err := s.readWindow(ctx, tx, w.Cluster)
-	if err != nil {
-		return err
-	}
-	if w.ClusterUID != "" && stored.ClusterUID != "" && w.ClusterUID != stored.ClusterUID {
-		return fmt.Errorf("cluster %q in %s belongs to another cluster (UID %s); this one is %s: pass --cluster a name of its own",
-			w.Cluster, s.path, stored.ClusterUID, w.ClusterUID)
-	}
-
-	for _, d := range deltas {
-		if d.Cluster != w.Cluster {
-			return fmt.Errorf("usage for cluster %q flushed with window for %q", d.Cluster, w.Cluster)
-		}
-		merged := d
-		var count, first, last int64
+func (s *SQLite) readUsage(ctx context.Context, tx *sql.Tx, keys []rbac.AccessKey) (map[rbac.AccessKey]rbac.Usage, error) {
+	out := map[rbac.AccessKey]rbac.Usage{}
+	for _, k := range keys {
+		u := rbac.Usage{AccessKey: k}
+		var first, last int64
 		var groups, common string
-		row := tx.QueryRowContext(ctx, `SELECT count, first_seen, last_seen, groups, common_groups FROM usage WHERE `+usageKeyWhere, keyArgs(d.AccessKey)...)
-		switch err := row.Scan(&count, &first, &last, &groups, &common); {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return err
-		default:
-			var old, oldCommon []string
-			if err := json.Unmarshal([]byte(groups), &old); err != nil {
-				return err
-			}
-			if err := json.Unmarshal([]byte(common), &oldCommon); err != nil {
-				return err
-			}
-			merged = MergeUsage(rbac.Usage{Count: count, FirstSeen: fromNanos(first), LastSeen: fromNanos(last), Groups: old, CommonGroups: oldCommon}, d)
+		err := tx.QueryRowContext(ctx, `SELECT count, first_seen, last_seen, groups, common_groups FROM usage WHERE `+usageKeyWhere, keyArgs(k)...).
+			Scan(&u.Count, &first, &last, &groups, &common)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
 		}
-		gj, _ := json.Marshal(nonNil(merged.Groups))
-		cj, _ := json.Marshal(nonNil(merged.CommonGroups))
-		args := append(keyArgs(d.AccessKey), merged.Count, toNanos(merged.FirstSeen), toNanos(merged.LastSeen), string(gj), string(cj))
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(groups), &u.Groups); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(common), &u.CommonGroups); err != nil {
+			return nil, err
+		}
+		u.FirstSeen, u.LastSeen = fromNanos(first), fromNanos(last)
+		out[k] = u
+	}
+	return out, nil
+}
+
+func (s *SQLite) writeUsage(ctx context.Context, tx *sql.Tx, rows []rbac.Usage) error {
+	for _, u := range rows {
+		gj, _ := json.Marshal(nonNil(u.Groups))
+		cj, _ := json.Marshal(nonNil(u.CommonGroups))
+		args := append(keyArgs(u.AccessKey), u.Count, toNanos(u.FirstSeen), toNanos(u.LastSeen), string(gj), string(cj))
 		if _, err := tx.ExecContext(ctx, `INSERT INTO usage (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,
 			resource, subresource, namespace, name, non_resource_url, count, first_seen, last_seen, groups, common_groups)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -344,16 +334,15 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 			return err
 		}
 	}
+	return nil
+}
 
-	merged := w
-	if found {
-		merged = MergeWindow(stored, w)
-	}
-	sources, _ := json.Marshal(nonNil(merged.Sources))
-	named, _ := json.Marshal(nonNilNamed(merged.NamedResources))
-	gaps, _ := json.Marshal(nonNilGaps(merged.Gaps))
-	seen, _ := json.Marshal(nonNilSeen(merged.Seen))
-	if _, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
+func (s *SQLite) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window) error {
+	sources, _ := json.Marshal(nonNil(w.Sources))
+	named, _ := json.Marshal(nonNilNamed(w.NamedResources))
+	gaps, _ := json.Marshal(nonNilGaps(w.Gaps))
+	seen, _ := json.Marshal(nonNilSeen(w.Seen))
+	_, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
 		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated, cluster_uid)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -366,21 +355,20 @@ func (s *SQLite) flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, 
 		events_duplicate = excluded.events_duplicate, events_received = excluded.events_received,
 		events_undecided = excluded.events_undecided, events_unauthenticated = excluded.events_unauthenticated,
 		cluster_uid = excluded.cluster_uid`,
-		merged.Cluster, toNanos(merged.Start), toNanos(merged.End), merged.EventsSeen, merged.EventsCounted, merged.EventsDenied,
-		merged.EventsMalformed, string(sources), string(named), string(gaps),
-		merged.WebhookBatches.Received, merged.WebhookBatches.Rejected, merged.WebhookBatches.Throttled,
-		merged.EventsTruncated, string(seen), toNanos(merged.Settled), merged.EventsDuplicate, merged.EventsReceived,
-		merged.EventsUndecided, merged.EventsUnauthenticated, merged.ClusterUID); err != nil {
-		return err
-	}
+		w.Cluster, toNanos(w.Start), toNanos(w.End), w.EventsSeen, w.EventsCounted, w.EventsDenied,
+		w.EventsMalformed, string(sources), string(named), string(gaps),
+		w.WebhookBatches.Received, w.WebhookBatches.Rejected, w.WebhookBatches.Throttled,
+		w.EventsTruncated, string(seen), toNanos(w.Settled), w.EventsDuplicate, w.EventsReceived,
+		w.EventsUndecided, w.EventsUnauthenticated, w.ClusterUID)
+	return err
+}
 
+func (s *SQLite) writeCursor(ctx context.Context, tx *sql.Tx, cluster string, c rbac.Cursor) error {
 	pending, _ := json.Marshal(nonNil(c.Pending))
-	if _, err := tx.ExecContext(ctx, `INSERT INTO cursors (cluster, source, position, pending) VALUES (?, ?, ?, ?)
+	_, err := tx.ExecContext(ctx, `INSERT INTO cursors (cluster, source, position, pending) VALUES (?, ?, ?, ?)
 		ON CONFLICT (cluster, source) DO UPDATE SET position = excluded.position, pending = excluded.pending`,
-		w.Cluster, c.Source, c.Position, string(pending)); err != nil {
-		return err
-	}
-	return tx.Commit()
+		cluster, c.Source, c.Position, string(pending))
+	return err
 }
 
 type queryer interface {
