@@ -644,11 +644,16 @@ func (s *pgStore) Put(ctx context.Context, e rbac.Exception) (err error) {
 		AND role_namespace = $9 AND role_name = $10 AND scope = $11`, target...); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`, exceptionValues(e, target)...); err != nil {
+	if err := s.insertException(ctx, tx, e, target); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *pgStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`, exceptionValues(e, target)...)
+	return err
 }
 
 func (s *pgStore) Delete(ctx context.Context, cluster, id string) (bool, error) {

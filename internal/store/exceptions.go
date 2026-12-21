@@ -165,11 +165,16 @@ func (s *sqliteStore) Put(ctx context.Context, e rbac.Exception) (err error) {
 		AND role_namespace = ? AND role_name = ? AND scope = ?`, target...); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		exceptionValues(e, target)...); err != nil {
+	if err := s.insertException(ctx, tx, e, target); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *sqliteStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		exceptionValues(e, target)...)
+	return err
 }
 
 func (s *sqliteStore) Delete(ctx context.Context, cluster, id string) (bool, error) {

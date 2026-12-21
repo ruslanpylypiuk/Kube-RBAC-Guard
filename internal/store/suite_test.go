@@ -1,13 +1,12 @@
 package store_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store/storetest"
 )
 
-func newSQLite(tb testing.TB) string { return filepath.Join(tb.TempDir(), "kbg.db") }
+var newSQLite = storetest.SQLite
 
 // each runs a suite test against SQLite, and against Postgres when
 // KRG_TEST_POSTGRES names a server.
@@ -38,6 +37,27 @@ func TestMergeWindowKeepsQuietGapsApart(t *testing.T) {
 }
 func TestConcurrentFlushesLoseNothing(t *testing.T) { each(t, storetest.ConcurrentFlushesLoseNothing) }
 func TestFirstFlushesOfOneClusterRace(t *testing.T) { each(t, storetest.FirstFlushesOfOneClusterRace) }
+
+// eachPair runs a copy test from each store to each store.
+func eachPair(t *testing.T, test func(t *testing.T, from, to storetest.NewDB)) {
+	stores := []struct {
+		name  string
+		newDB storetest.NewDB
+	}{{"sqlite", newSQLite}, {"postgres", storetest.Postgres}}
+	for _, from := range stores {
+		for _, to := range stores {
+			t.Run(from.name+"-to-"+to.name, func(t *testing.T) { test(t, from.newDB, to.newDB) })
+		}
+	}
+}
+
+func TestCopyKeepsEverything(t *testing.T) { eachPair(t, storetest.CopyKeepsEverything) }
+func TestCopyRefusesATargetThatHoldsTheCluster(t *testing.T) {
+	eachPair(t, storetest.CopyRefusesATargetThatHoldsTheCluster)
+}
+func TestCopyThatFailsWritesNothing(t *testing.T) { eachPair(t, storetest.CopyThatFailsWritesNothing) }
+func TestExportReadsOneMoment(t *testing.T)       { each(t, storetest.ExportReadsOneMoment) }
+func TestCopyMakesKeysText(t *testing.T)          { each(t, storetest.CopyMakesKeysText) }
 
 // Random flush sequences give the same rows, in the same order, on SQLite
 // and on Postgres.
