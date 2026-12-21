@@ -387,6 +387,33 @@ func TestTruncatedAndRewrittenPastOffset(t *testing.T) {
 	}
 }
 
+// A rewrite in place that lands after the check before a read, and before
+// the read, is still caught: nothing is read from under the old offset.
+func TestRewriteBetweenCheckAndRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	write(t, path, evs("old", 2))
+	f := &File{Path: path}
+	first := run(t, f, rbac.Cursor{})
+	cur, err := f.resume(first.cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cur.file.Close()
+	// A longer first line, so the old offset falls inside a line.
+	if err := os.WriteFile(path, []byte(ev("replaced")+evs("new", 5)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &recorder{}
+	f.Gap = func(m string) { r.gaps = append(r.gaps, m) }
+	if err := f.drain(context.Background(), cur, r.emit); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Concat([]string{"replaced"}, ids("new", 5))
+	if !slices.Equal(r.ids, want) || r.nils != 0 || len(r.gaps) != 1 {
+		t.Fatalf("got %v, %d malformed, gaps %v; want %v and one gap", r.ids, r.nils, r.gaps, want)
+	}
+}
+
 // A backup deleted while it is read is followed by the next file in rotation
 // order, not by an older one that shares its mtime.
 func TestDeletedBackupContinuesWithTheNextFile(t *testing.T) {
