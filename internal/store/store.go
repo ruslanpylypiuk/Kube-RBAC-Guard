@@ -18,7 +18,7 @@ type Writer interface {
 	// saves the cursor, all in one transaction. w carries counters since the
 	// last flush. The first flush that carries a cluster identity claims the
 	// window; a flush with another identity fails for good and writes
-	// nothing. An error whose Temporary method reports true, such as the
+	// nothing, and so does a flush with none into Postgres. An error whose Temporary method reports true, such as the
 	// database locked by another writer for too long, may be retried.
 	Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error
 	// Cursor returns the source's saved cursor, one with no position when

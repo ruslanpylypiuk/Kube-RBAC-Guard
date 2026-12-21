@@ -195,7 +195,9 @@ type Inputs struct {
 // Loader reads the Inputs from the store, the RBAC snapshot and the workloads.
 type Loader struct {
 	DB, Cluster string
-	Snapshot    func(ctx context.Context) (rbac.Snapshot, error)
+	// PasswordFile holds a Postgres database's password.
+	PasswordFile string
+	Snapshot     func(ctx context.Context) (rbac.Snapshot, error)
 	// Workloads may be nil (no API access); the view then has none.
 	Workloads func(ctx context.Context) ([]kube.Workload, error)
 	Now       func() time.Time
@@ -211,7 +213,7 @@ type Loader struct {
 // workloads are read.
 func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	in := Inputs{Cluster: l.Cluster, Window: rbac.Window{Cluster: l.Cluster}, Workloads: []kube.Workload{}, At: l.Now().UTC()}
-	usage, window, exceptions, others, err := readStore(ctx, l.DB, l.Cluster)
+	usage, window, exceptions, others, err := readStore(ctx, l.DB, l.Cluster, store.PasswordFile(l.PasswordFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return in, nil
 	}
@@ -335,8 +337,8 @@ func recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) (kept, older 
 	return kept, older, w
 }
 
-func readStore(ctx context.Context, path, cluster string) ([]rbac.Usage, rbac.Window, []rbac.Exception, []string, error) {
-	st, err := store.OpenReadOnly(path)
+func readStore(ctx context.Context, path, cluster string, opts ...store.Option) ([]rbac.Usage, rbac.Window, []rbac.Exception, []string, error) {
+	st, err := store.OpenReadOnly(path, opts...)
 	if err != nil {
 		return nil, rbac.Window{}, nil, nil, err
 	}

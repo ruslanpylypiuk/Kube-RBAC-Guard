@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/collect"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/metrics"
@@ -41,7 +42,8 @@ var (
 
 func runCollect(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
-	db := fs.String("db", "kuberbacguard.db", "SQLite database file")
+	db := fs.String("db", "kuberbacguard.db", "database: a SQLite file, or a postgres://user@host/db URL without a password, which webhook and eks collectors of one cluster may share")
+	dbPasswordFile := fs.String("db-password-file", "", "file holding the password of a postgres:// --db, read for every connection, so a rotated password needs no restart (default: PGPASSWORD)")
 	cluster := fs.String("cluster", "default", "cluster name recorded with every access")
 	mode := fs.String("mode", "file", "event source: file (tail --audit-log), webhook (receive the API server audit webhook on --listen) or eks (read an EKS cluster's audit log from CloudWatch Logs)")
 	auditLog := fs.String("audit-log", "", "file mode: path of the API server audit log (--audit-log-path)")
@@ -174,7 +176,23 @@ func runCollect(ctx context.Context, args []string) error {
 		return fmt.Errorf("collect: --mode must be file, webhook or eks")
 	}
 
-	st, err := store.Open(*db)
+	// Every key and window starts from these, and no store can hold a value
+	// that is not text in one database and the same key in another.
+	for _, v := range [][2]string{{"--cluster", cfg.Cluster}, {"--cluster-uid", cfg.ClusterUID}, {"the source ID", cfg.SourceID}} {
+		if audit.Text(v[1]) != v[1] {
+			return fmt.Errorf("collect: %s %q holds a NUL or bytes that are not UTF-8", v[0], v[1])
+		}
+	}
+	postgres := store.IsPostgres(*db)
+	switch {
+	case postgres && *mode == "file":
+		return fmt.Errorf("collect: --mode file writes a SQLite --db only: the log of every API server has one source ID, " +
+			"so collectors on several nodes would share one cursor; collect them into Postgres with --mode webhook")
+	case postgres && *noSnapshot && *clusterUID == "":
+		return fmt.Errorf("collect: --no-snapshot needs --cluster-uid with a postgres:// --db, which refuses a flush that carries no cluster identity")
+	}
+
+	st, err := store.Open(*db, store.PasswordFile(*dbPasswordFile))
 	if err != nil {
 		return err
 	}
@@ -182,6 +200,9 @@ func runCollect(ctx context.Context, args []string) error {
 
 	if !*noSnapshot {
 		cs, err := kube.Client(*kubeconfig, *kubeContext)
+		if err != nil && postgres && *clusterUID == "" {
+			return fmt.Errorf("collect: no Kubernetes client to read the cluster's identity with, which a postgres:// --db needs: pass --cluster-uid (%w)", err)
+		}
 		if err != nil {
 			log.Printf("no Kubernetes client, object names are recorded only for known patterns (pass --no-snapshot to go without one): %v", err)
 		} else {

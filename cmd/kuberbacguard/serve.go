@@ -28,7 +28,8 @@ var authFlags = map[string][]string{
 
 func runServe(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	db := fs.String("db", "kuberbacguard.db", "SQLite database file written by collect; serve writes only its exceptions table, and it may not exist yet")
+	db := fs.String("db", "kuberbacguard.db", "database written by collect: a SQLite file, or a postgres://user@host/db URL without a password; serve writes only its exceptions table, and it may not exist yet")
+	dbPasswordFile := fs.String("db-password-file", "", "file holding the password of a postgres:// --db, read for every connection (default: PGPASSWORD)")
 	cluster := fs.String("cluster", "default", "cluster name used by collect")
 	listen := fs.String("listen", "127.0.0.1:8080", "address for the UI and /api/v1/view")
 	healthListen := fs.String("health-listen", ":8081", "address for /healthz; empty disables it")
@@ -125,7 +126,7 @@ func runServe(ctx context.Context, args []string) error {
 		return fmt.Errorf("serve: %w", err)
 	}
 
-	l := &ui.Loader{DB: *db, Cluster: *cluster, Now: time.Now, Logf: log.Printf}
+	l := &ui.Loader{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile, Now: time.Now, Logf: log.Printf}
 	if *snapshotFile != "" {
 		l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return kube.ReadSnapshotFile(*snapshotFile) }
 		// a file has no time it was read from the cluster
@@ -138,7 +139,7 @@ func runServe(ctx context.Context, args []string) error {
 		l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 		l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
 	}
-	srv := &ui.Server{Auth: guard, Fetch: l.Fetch, Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster}, ReadOnly: *readOnly,
+	srv := &ui.Server{Auth: guard, Fetch: l.Fetch, Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile}, ReadOnly: *readOnly,
 		Refresh: *refresh, MaxRBACAge: *maxRBACAge, MaxAuditLag: *maxAuditLag, Now: time.Now, Logf: log.Printf}
 
 	if *healthListen != "" {
