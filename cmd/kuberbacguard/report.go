@@ -58,14 +58,15 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 // inputs are the flags that say where report and generate read the usage,
 // the exceptions and the RBAC snapshot from.
 type inputs struct {
-	db, cluster, kubeconfig, kubeContext, snapshotFile *string
-	ignoreExceptions                                   *bool
-	maxAuditLag                                        *time.Duration
+	db, dbPasswordFile, cluster, kubeconfig, kubeContext, snapshotFile *string
+	ignoreExceptions                                                   *bool
+	maxAuditLag                                                        *time.Duration
 }
 
 func inputFlags(fs *flag.FlagSet) inputs {
 	return inputs{
-		db:               fs.String("db", "kuberbacguard.db", "SQLite database file written by collect"),
+		db:               fs.String("db", "kuberbacguard.db", "database written by collect: a SQLite file, or a postgres://user@host/db URL without a password"),
+		dbPasswordFile:   fs.String("db-password-file", "", "file holding the password of a postgres:// --db (default: PGPASSWORD)"),
 		cluster:          fs.String("cluster", "default", "cluster name used by collect"),
 		kubeconfig:       fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules)"),
 		kubeContext:      fs.String("context", "", "kubeconfig context"),
@@ -93,7 +94,7 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	if *in.maxAuditLag <= 0 {
 		return l, usageError{cmd, errors.New("--max-audit-lag must be positive")}
 	}
-	st, err := store.OpenReadOnly(*in.db)
+	st, err := store.OpenReadOnly(*in.db, store.PasswordFile(*in.dbPasswordFile))
 	if err != nil {
 		return l, fmt.Errorf("%s: %w", cmd, err)
 	}

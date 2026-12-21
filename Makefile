@@ -70,6 +70,15 @@ kind-down:
 e2e: build
 	CLUSTER=$(CLUSTER) ./hack/e2e.sh
 
+.PHONY: test-pg e2e-pg
+
+# Postgres from hack/pg.sh: server binaries on PATH or PG_BIN, else docker.
+test-pg:
+	./hack/pg.sh go test ./...
+
+e2e-pg: build
+	./hack/pg.sh ./hack/e2e-pg.sh
+
 K3S_CLUSTER ?= krg-k3s
 WEBHOOK_NODEPORT ?= 30443
 

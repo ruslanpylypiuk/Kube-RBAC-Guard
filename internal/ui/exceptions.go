@@ -36,11 +36,11 @@ var (
 
 // Exceptions keeps the served cluster's exceptions in the collector's
 // database. Each call opens it: the file may not exist when serve starts,
-// and writes are rare.
-type Exceptions struct{ DB, Cluster string }
+// and writes are rare. PasswordFile holds a Postgres database's password.
+type Exceptions struct{ DB, Cluster, PasswordFile string }
 
 func (x *Exceptions) list(ctx context.Context, now time.Time) ([]rbac.Exception, error) {
-	st, err := store.OpenReadOnly(x.DB)
+	st, err := store.OpenReadOnly(x.DB, store.PasswordFile(x.PasswordFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -54,7 +54,7 @@ func (x *Exceptions) list(ctx context.Context, now time.Time) ([]rbac.Exception,
 
 // put stores the exceptions in order and returns how many it stored.
 func (x *Exceptions) put(ctx context.Context, list []rbac.Exception) (int, error) {
-	w, err := store.OpenExceptionWriter(x.DB)
+	w, err := store.OpenExceptionWriter(x.DB, store.PasswordFile(x.PasswordFile))
 	if err != nil {
 		return 0, err
 	}
@@ -69,7 +69,7 @@ func (x *Exceptions) put(ctx context.Context, list []rbac.Exception) (int, error
 
 // remove deletes the exceptions with the ids and returns those it found.
 func (x *Exceptions) remove(ctx context.Context, ids []string) ([]string, error) {
-	w, err := store.OpenExceptionWriter(x.DB)
+	w, err := store.OpenExceptionWriter(x.DB, store.PasswordFile(x.PasswordFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store/storetest"
 )
 
 func TestCollectFlags(t *testing.T) {
@@ -52,6 +53,61 @@ func TestCollectFlags(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: got %v, want %q", tc.args, err, tc.want)
 		}
+	}
+}
+
+// collect refuses at start what no store could hold, and on Postgres what
+// would share a cursor or flush without an identity. None of these runs
+// reaches the database.
+func TestCollectRefusesAtStart(t *testing.T) {
+	const pg = "postgres://krg@127.0.0.1:1/krg?sslmode=disable"
+	auditLog := writeFile(t, "audit.log", "")
+	sqlite := filepath.Join(t.TempDir(), "kbg.db")
+	webhook := []string{"--mode", "webhook", "--insecure-http", "--listen", "127.0.0.1:0"}
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--db", pg, "--mode", "file", "--audit-log", auditLog, "--no-snapshot", "--cluster-uid", "u"}, "--mode file writes a SQLite --db only"},
+		{slices.Concat(webhook, []string{"--db", pg, "--no-snapshot"}), "--no-snapshot needs --cluster-uid with a postgres:// --db"},
+		{slices.Concat(webhook, []string{"--db", "postgres://krg:hunter2@127.0.0.1:1/krg", "--cluster-uid", "u"}), "holds a password"},
+		{slices.Concat(webhook, []string{"--db", sqlite, "--db-password-file", auditLog, "--no-snapshot"}), "a password file is for a postgres:// database"},
+		{slices.Concat(webhook, []string{"--db", sqlite, "--no-snapshot", "--cluster", "a\x00b"}), `--cluster "a\x00b" holds a NUL`},
+		{slices.Concat(webhook, []string{"--db", sqlite, "--no-snapshot", "--cluster-uid", "u\xff"}), `--cluster-uid "u\xff" holds a NUL`},
+	}
+	// A log path that is not UTF-8 makes a source ID no store accepts. macOS
+	// refuses such file names, so the case runs where the file system allows one.
+	oddLog := t.TempDir() + string(filepath.Separator) + "audit-\xff.log"
+	if os.WriteFile(oddLog, nil, 0o600) == nil {
+		cases = append(cases, struct {
+			args []string
+			want string
+		}{[]string{"--db", sqlite, "--no-snapshot", "--mode", "file", "--audit-log", oddLog}, "the source ID \"file:"})
+	}
+	for _, tc := range cases {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := runCollect(ctx, slices.Concat([]string{"--metrics-listen", ""}, tc.args))
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want %q", tc.args, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%q: the refusal prints the password: %v", tc.args, err)
+		}
+	}
+}
+
+// A collector that would read the cluster's identity from RBAC, but has no
+// Kubernetes client, does not start on Postgres.
+func TestCollectNeedsAnIdentityOnPostgres(t *testing.T) {
+	target := storetest.Postgres(t)
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing"))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := runCollect(ctx, []string{"--metrics-listen", "", "--mode", "webhook", "--insecure-http", "--listen", "127.0.0.1:0",
+		"--db", target, "--kubeconfig", filepath.Join(t.TempDir(), "missing")})
+	if err == nil || !strings.Contains(err.Error(), "no Kubernetes client to read the cluster's identity with") {
+		t.Fatalf("got %v, want the identity refusal", err)
 	}
 }
 

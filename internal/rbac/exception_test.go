@@ -81,6 +81,10 @@ func TestTargetValidate(t *testing.T) {
 		"line break in binding":    func(t *Target) { t.Binding.Name = "excess\n" },
 		"tab in role":              func(t *Target) { t.Role.Name = "excess\t" },
 		"DEL in binding namespace": func(t *Target) { t.Binding.Namespace, t.Role.Namespace = "demo\x7f", "demo\x7f" },
+		"NUL in a scope's verb":    func(t *Target) { t.Scope, _ = PermissionScope(0, "get\x00", "", "secrets", "") },
+		"NUL in a scope's URL":     func(t *Target) { t.Scope, _ = PermissionScope(0, "get", "", "", "/api/\x00") },
+		"byte not UTF-8 in scope":  func(t *Target) { t.Scope, _ = PermissionScope(0, "get", "", "secrets\xff", "") },
+		"byte not UTF-8 in a name": func(t *Target) { t.Subject.Name = "excess\xff" },
 	} {
 		target := good
 		edit(&target)

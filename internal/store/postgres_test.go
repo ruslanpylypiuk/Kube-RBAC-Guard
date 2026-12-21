@@ -1,0 +1,673 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lib/pq"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+// adminDB connects to the Postgres server KRG_TEST_POSTGRES names, and skips
+// the test without one.
+func adminDB(t *testing.T) *sql.DB {
+	t.Helper()
+	if os.Getenv("KRG_TEST_POSTGRES") == "" {
+		t.Skip("KRG_TEST_POSTGRES names no Postgres server; hack/pg.sh starts one")
+	}
+	db, err := sql.Open("postgres", os.Getenv("KRG_TEST_POSTGRES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// pgTarget makes a schema of its own for the test, as storetest.Postgres
+// does, which this package's tests cannot import, and returns its URL.
+func pgTarget(t *testing.T) string {
+	t.Helper()
+	db := adminDB(t)
+	schema := "krg_" + strings.ToLower(rand.Text())
+	if _, err := db.Exec(`CREATE SCHEMA ` + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); err != nil {
+			t.Error(err)
+		}
+	})
+	return withParam(t, os.Getenv("KRG_TEST_POSTGRES"), "search_path", schema)
+}
+
+// withParam returns the URL with one query parameter set.
+func withParam(t *testing.T, target, key, value string) string {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set(key, value)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func openPG(t *testing.T, target string) *pgStore {
+	t.Helper()
+	s, err := openPostgres(target, options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func pgFlush(s *pgStore, i int, keys int) error {
+	deltas := make([]rbac.Usage, keys)
+	for k := range deltas {
+		deltas[k] = usage(fmt.Sprintf("verb-%d", k), 1, t0.Add(time.Duration(i)*time.Second))
+	}
+	return s.Flush(context.Background(), deltas, rbac.Window{Cluster: "kind", ClusterUID: "uid-a", Start: t0, End: t0.Add(time.Duration(i) * time.Second),
+		EventsSeen: int64(keys), EventsCounted: int64(keys)}, rbac.Cursor{Source: "webhook", Position: fmt.Appendf(nil, "%d", i)})
+}
+
+// pgState is what a flush changes: the requests, the counted events and the
+// cursor.
+func pgState(t *testing.T, s *pgStore) (requests, counted int64, cursor string) {
+	t.Helper()
+	us, w, err := s.Usage(context.Background(), "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range us {
+		requests += u.Count
+	}
+	c, err := s.Cursor(context.Background(), "kind", "webhook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return requests, w.EventsCounted, string(c.Position)
+}
+
+func TestPostgresURL(t *testing.T) {
+	for _, target := range []string{
+		"postgres://krg:s3cret@db.example/krg",
+		"postgresql://krg:@db.example/krg",
+		"postgres://krg@db.example/krg?password=s3cret",
+		"postgres://krg@db.example/krg?sslmode=verify-full&sslpassword=s3cret",
+	} {
+		for _, open := range []func(string, ...Option) error{
+			func(t string, o ...Option) error { _, err := Open(t, o...); return err },
+			func(t string, o ...Option) error { _, err := OpenReadOnly(t, o...); return err },
+			func(t string, o ...Option) error { _, err := OpenExceptionWriter(t, o...); return err },
+		} {
+			err := open(target)
+			if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "--db-password-file") ||
+				!strings.Contains(err.Error(), "PGPASSWORD") {
+				t.Errorf("%s: %v, want a refusal that names --db-password-file and PGPASSWORD and not the password", target, err)
+			}
+		}
+	}
+	if _, err := Open("postgres://krg:s%zzcret@db.example/krg"); err == nil || strings.Contains(err.Error(), "zz") {
+		t.Errorf("a URL that does not parse: %v, want a refusal that quotes none of it", err)
+	}
+	for target, want := range map[string]pq.SSLMode{
+		"postgres://krg@db.example/krg":                     pq.SSLModeVerifyFull,
+		"postgres://krg@db.example/krg?application_name=x":  pq.SSLModeVerifyFull,
+		"postgres://krg@db.example/krg?sslmode=require":     pq.SSLModeRequire,
+		"postgresql://krg@db.example/krg?sslmode=verify-ca": pq.SSLModeVerifyCA,
+	} {
+		cfg, err := pgConfig(target)
+		if err != nil || cfg.SSLMode != want {
+			t.Errorf("%s: sslmode %q, %v; want %q", target, cfg.SSLMode, err, want)
+		}
+	}
+	if _, err := Open(filepath.Join(t.TempDir(), "kbg.db"), PasswordFile("/etc/krg/password")); err == nil {
+		t.Error("a SQLite file opened with a password file")
+	}
+}
+
+// Every text column of the Postgres schema sorts by byte, and the two
+// stores end up with the same columns, Postgres's key_hash and meta aside.
+func TestPostgresSchema(t *testing.T) {
+	target := pgTarget(t)
+	s := openPG(t, target)
+	rows, err := s.db.Query(`SELECT table_name, column_name, data_type, coalesce(collation_name, '') FROM information_schema.columns
+		WHERE table_schema = current_schema()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	pg := map[string]bool{}
+	for rows.Next() {
+		var table, column, typ, collation string
+		if err := rows.Scan(&table, &column, &typ, &collation); err != nil {
+			t.Fatal(err)
+		}
+		if typ == "text" && collation != "C" {
+			t.Errorf("%s.%s is text with collation %q, want C", table, column, collation)
+		}
+		if table != "meta" && column != "key_hash" {
+			pg[table+"."+column] = true
+		}
+	}
+	lite := map[string]bool{}
+	for table, columns := range schemaOf(t, open(t).path) {
+		for _, c := range columns {
+			lite[table+"."+c] = true
+		}
+	}
+	if !maps.Equal(pg, lite) {
+		t.Errorf("Postgres columns %v\nSQLite columns %v", slices.Sorted(maps.Keys(pg)), slices.Sorted(maps.Keys(lite)))
+	}
+}
+
+// Postgres refuses a flush with no cluster identity, and writes nothing.
+// SQLite takes it (TestFlushWithoutAnIdentity).
+func TestPostgresFlushWithoutAnIdentity(t *testing.T) {
+	s := openPG(t, pgTarget(t))
+	err := s.Flush(context.Background(), []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "webhook"})
+	if err == nil || temporaryOf(err) || !strings.Contains(err.Error(), "no cluster identity") {
+		t.Fatalf("flush with no identity: %v, want a permanent refusal", err)
+	}
+	if n, counted, cursor := pgState(t, s); n != 0 || counted != 0 || cursor != "" {
+		t.Fatalf("the refused flush wrote %d requests, %d events, cursor %q", n, counted, cursor)
+	}
+}
+
+// Collectors that start at once on a new database leave one schema.
+func TestPostgresMigrationsAtOnce(t *testing.T) {
+	target := pgTarget(t)
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	start := make(chan struct{})
+	for i := range errs {
+		wg.Go(func() {
+			<-start
+			s, err := openPostgres(target, options{})
+			if err == nil {
+				s.Close()
+			}
+			errs[i] = err
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("open %d: %v", i, err)
+		}
+	}
+	s := openPG(t, target)
+	var tables, versions int
+	if err := s.db.QueryRow(`SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema()`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM meta`).Scan(&versions); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 5 || versions != 1 {
+		t.Errorf("%d tables and %d meta rows, want 5 and 1", tables, versions)
+	}
+}
+
+// A database a newer binary fenced off with min_version is refused by every
+// handle, and not migrated.
+func TestPostgresMinVersion(t *testing.T) {
+	target := pgTarget(t)
+	s := openPG(t, target)
+	if _, err := s.db.Exec(`UPDATE meta SET value = $1 WHERE name = 'min_version'`, storeVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE windows DROP COLUMN cluster_uid`); err != nil {
+		t.Fatal(err)
+	}
+	for name, open := range map[string]func() error{
+		"Open":                func() error { _, err := Open(target); return err },
+		"OpenReadOnly":        func() error { _, err := OpenReadOnly(target); return err },
+		"OpenExceptionWriter": func() error { _, err := OpenExceptionWriter(target); return err },
+	} {
+		if err := open(); err == nil || !strings.Contains(err.Error(), "needs a newer kuberbacguard") {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+		AND table_name = 'windows' AND column_name = 'cluster_uid'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("the refused open migrated the schema: %d, %v", n, err)
+	}
+}
+
+// A read-only handle reads a database an older collector wrote, a column
+// added since at its default, and never adds it.
+func TestPostgresReadOnlyReadsAnOlderSchema(t *testing.T) {
+	target := pgTarget(t)
+	w := openPG(t, target)
+	if err := pgFlush(w, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`ALTER TABLE windows DROP COLUMN cluster_uid; ALTER TABLE usage DROP COLUMN common_groups`); err != nil {
+		t.Fatal(err)
+	}
+	r, err := openPostgresReadOnly(target, options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	us, win, err := r.Usage(context.Background(), "kind")
+	if err != nil || len(us) != 2 || win.EventsCounted != 2 || win.ClusterUID != "" {
+		t.Fatalf("read of an older schema: %d rows, %+v, %v", len(us), win, err)
+	}
+	if _, err := openPostgres(target, options{}); err != nil {
+		t.Fatal(err)
+	}
+	if win, err = r.Window(context.Background(), "kind"); err != nil {
+		t.Fatalf("the migrated database through the older handle: %v", err)
+	}
+}
+
+// A read of a database no collector created a schema in is ErrNoSchema, and
+// has no exceptions.
+func TestPostgresReadBeforeTheSchema(t *testing.T) {
+	r, err := openPostgresReadOnly(pgTarget(t), options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, _, err := r.Usage(context.Background(), "kind"); !errors.Is(err, ErrNoSchema) {
+		t.Errorf("Usage: %v, want ErrNoSchema", err)
+	}
+	if _, err := r.Clusters(context.Background()); !errors.Is(err, ErrNoSchema) {
+		t.Errorf("Clusters: %v, want ErrNoSchema", err)
+	}
+	if es, err := r.Exceptions(context.Background(), "kind"); es != nil || err != nil {
+		t.Errorf("Exceptions: %v, %v", es, err)
+	}
+}
+
+// A window read that waits past readTimeout fails, so the collector takes
+// its failure path instead of holding its lock.
+func TestPostgresWindowReadTimeout(t *testing.T) {
+	target := pgTarget(t)
+	s := openPG(t, target)
+	if err := pgFlush(s, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	defer func(d time.Duration) { readTimeout = d }(readTimeout)
+	readTimeout = 300 * time.Millisecond
+	admin := adminDB(t)
+	tx, err := admin.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`LOCK TABLE ` + schemaName(t, target) + `.windows IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, err = s.Window(context.Background(), "kind")
+	if err == nil || time.Since(began) > 5*time.Second {
+		t.Fatalf("Window under a lock: %v after %v, want an error after about %v", err, time.Since(began), readTimeout)
+	}
+	tx.Rollback()
+	if w, err := s.Window(context.Background(), "kind"); err != nil || w.End.Location() != time.UTC {
+		t.Fatalf("Window after the lock: %+v, %v", w, err)
+	}
+}
+
+func schemaName(t *testing.T, target string) string {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Query().Get("search_path")
+}
+
+func temporaryOf(err error) bool {
+	var tmp interface{ Temporary() bool }
+	return errors.As(err, &tmp) && tmp.Temporary()
+}
+
+// A connection that Postgres ended while the collector was idle, as a
+// restart or a failover does, costs no flush: it commits on a new
+// connection, which reads the password file again.
+func TestPostgresFlushAfterTheConnectionEnded(t *testing.T) {
+	target := withParam(t, pgTarget(t), "application_name", "krg-terminated")
+	admin := adminDB(t)
+	schema := schemaName(t, target)
+	if _, err := admin.Exec(`DROP ROLE IF EXISTS krg_rotated`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(`CREATE ROLE krg_rotated LOGIN PASSWORD 'first'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`DROP OWNED BY krg_rotated; DROP ROLE krg_rotated`); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := admin.Exec(`GRANT ALL ON SCHEMA ` + schema + ` TO krg_rotated`); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(target)
+	u.User = url.User("krg_rotated")
+	password := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(password, []byte("first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openPostgres(u.String(), options{passwordFile: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pid := func() (pid int) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	for i := 1; i <= 3; i++ {
+		before := pid()
+		next := fmt.Sprintf("rotated-%d", i)
+		if _, err := admin.Exec(`ALTER ROLE krg_rotated PASSWORD '` + next + `'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(password, []byte(next), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var ended bool
+		if err := admin.QueryRow(`SELECT pg_terminate_backend($1)`, before).Scan(&ended); err != nil || !ended {
+			t.Fatalf("terminate %d: %v %v", before, ended, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if err := pgFlush(s, i, 3); err != nil {
+			t.Fatalf("flush %d after the connection ended: %v", i, err)
+		}
+		if after := pid(); after == before {
+			t.Fatalf("flush %d ran on the ended connection %d", i, before)
+		}
+	}
+	if n, counted, cursor := pgState(t, s); n != 9 || counted != 9 || cursor != "3" {
+		t.Fatalf("after three flushes: %d requests, %d events, cursor %q", n, counted, cursor)
+	}
+}
+
+// proxy forwards connections to Postgres and reads what the client sends,
+// one message at a time. cut, when set, sees each statement and decides
+// whether its connection ends before it reaches the server, or after with
+// its answer lost.
+type proxy struct {
+	addr     string
+	upstream string
+	mu       sync.Mutex
+	// statements counts every query and parse message sent upstream.
+	statements int
+	cut        func(sql string) cut
+}
+
+type cut int
+
+const (
+	pass cut = iota
+	before
+	answerLost
+)
+
+func newProxy(t *testing.T, target string) (*proxy, string) {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	p := &proxy{addr: ln.Addr().String(), upstream: u.Host}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go p.serve(c)
+		}
+	}()
+	u.Host = p.addr
+	return p, u.String()
+}
+
+func (p *proxy) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.statements
+}
+
+func (p *proxy) set(cut func(sql string) cut) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cut = cut
+}
+
+func (p *proxy) serve(client net.Conn) {
+	defer client.Close()
+	server, err := net.Dial("tcp", p.upstream)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	var mute sync.Mutex // held while an answer is to be lost
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := server.Read(buf)
+			mute.Lock()
+			if n > 0 {
+				if _, werr := client.Write(buf[:n]); werr != nil && err == nil {
+					err = werr
+				}
+			}
+			mute.Unlock()
+			if err != nil {
+				client.Close()
+				return
+			}
+		}
+	}()
+	// The startup message has a length and no type.
+	var size [4]byte
+	if _, err := io.ReadFull(client, size[:]); err != nil {
+		return
+	}
+	startup := make([]byte, binary.BigEndian.Uint32(size[:])-4)
+	if _, err := io.ReadFull(client, startup); err != nil {
+		return
+	}
+	if _, err := server.Write(append(size[:], startup...)); err != nil {
+		return
+	}
+	for {
+		var head [5]byte
+		if _, err := io.ReadFull(client, head[:]); err != nil {
+			return
+		}
+		body := make([]byte, binary.BigEndian.Uint32(head[1:])-4)
+		if _, err := io.ReadFull(client, body); err != nil {
+			return
+		}
+		action := pass
+		if head[0] == 'Q' || head[0] == 'P' {
+			query := body
+			if head[0] == 'P' { // a statement name, then the query
+				query = body[bytes.IndexByte(body, 0)+1:]
+			}
+			query = query[:bytes.IndexByte(query, 0)]
+			p.mu.Lock()
+			p.statements++
+			if p.cut != nil {
+				action = p.cut(string(query))
+			}
+			p.mu.Unlock()
+		}
+		switch action {
+		case before:
+			return
+		case answerLost:
+			mute.Lock()
+			_, _ = server.Write(append(head[:], body...))
+			time.Sleep(200 * time.Millisecond)
+			client.Close()
+			mute.Unlock()
+			return
+		}
+		if _, err := server.Write(append(head[:], body...)); err != nil {
+			return
+		}
+	}
+}
+
+// statementsOf returns the statements one call sent.
+func (p *proxy) statementsOf(t *testing.T, do func() error) int {
+	t.Helper()
+	before := p.count()
+	if err := do(); err != nil {
+		t.Fatal(err)
+	}
+	return p.count() - before
+}
+
+// A flush is 8 statements whatever the number of keys, and a cluster's first
+// flush 9: BEGIN, SET LOCAL lock_timeout, the lock with the window read, the
+// insert of the empty window, the read of the delta's keys, the write of all
+// rows, the window, the cursor, COMMIT. One that finds another flush made the
+// row first locks it again, 10.
+func TestPostgresStatementsPerFlush(t *testing.T) {
+	p, target := newProxy(t, pgTarget(t))
+	s := openPG(t, target)
+	got := map[string]int{
+		"first flush, 50 keys": p.statementsOf(t, func() error { return pgFlush(s, 1, 50) }),
+		"50 keys":              p.statementsOf(t, func() error { return pgFlush(s, 2, 50) }),
+		"5,000 keys":           p.statementsOf(t, func() error { return pgFlush(s, 3, 5000) }),
+	}
+	t.Logf("statements per flush: %v", got)
+	if got["first flush, 50 keys"] != 9 || got["50 keys"] != 8 || got["5,000 keys"] != 8 {
+		t.Errorf("statements per flush %v, want 9 for the first, 8 at 50 keys and at 5,000", got)
+	}
+
+	// A first flush that finds the row another flush made, held by a
+	// transaction of the test that the flush waits for.
+	target = pgTarget(t)
+	p, proxied := newProxy(t, target)
+	other := openPG(t, target)
+	s = openPG(t, proxied)
+	tx, err := other.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
+		events_malformed, sources, named_resources, gaps, cluster_uid) VALUES ('kind', 0, 0, 1, 0, 0, 0, '[]', '[]', '[]', 'uid-a')`); err != nil {
+		t.Fatal(err)
+	}
+	committed := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		committed <- tx.Commit()
+	}()
+	if n := p.statementsOf(t, func() error { return pgFlush(s, 1, 50) }); n != 10 {
+		t.Errorf("a first flush that waited for another: %d statements, want 10", n)
+	}
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	if _, w, err := s.Usage(context.Background(), "kind"); err != nil || w.EventsSeen != 51 {
+		t.Errorf("window after both: %+v, %v", w, err)
+	}
+}
+
+// A connection that ends between two statements of a flush, and again on
+// the new connection, leaves the flush temporary and nothing committed. The
+// next flush commits everything.
+func TestPostgresConnectionEndsInAFlush(t *testing.T) {
+	p, target := newProxy(t, pgTarget(t))
+	s := openPG(t, target)
+	if err := pgFlush(s, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	var cuts int
+	p.set(func(sql string) cut {
+		if strings.HasPrefix(sql, "SELECT key_hash") { // after BEGIN, SET LOCAL and the lock
+			cuts++
+			return before
+		}
+		return pass
+	})
+	err := pgFlush(s, 2, 2)
+	p.set(nil)
+	if err == nil || !temporaryOf(err) || cuts != 2 {
+		t.Fatalf("flush whose connection ended twice: %v (temporary %v) after %d cuts, want temporary after 2", err, temporaryOf(err), cuts)
+	}
+	if n, counted, cursor := pgState(t, s); n != 2 || counted != 2 || cursor != "1" {
+		t.Fatalf("the failed flush committed: %d requests, %d events, cursor %q", n, counted, cursor)
+	}
+	if err := pgFlush(s, 3, 2); err != nil {
+		t.Fatal(err)
+	}
+	if n, counted, cursor := pgState(t, s); n != 4 || counted != 4 || cursor != "3" {
+		t.Fatalf("the next flush: %d requests, %d events, cursor %q", n, counted, cursor)
+	}
+}
+
+// A COMMIT that fails, or whose answer is lost, is permanent and runs once:
+// whether it landed is not known, and the restart learns it from the cursor.
+func TestPostgresFailedCommitIsPermanent(t *testing.T) {
+	for _, c := range []struct {
+		how     cut
+		landed  bool
+		message string
+	}{{before, false, "COMMIT never reached the server"}, {answerLost, true, "COMMIT landed and its answer was lost"}} {
+		p, target := newProxy(t, pgTarget(t))
+		s := openPG(t, target)
+		if err := pgFlush(s, 1, 2); err != nil {
+			t.Fatal(err)
+		}
+		commits := 0
+		p.set(func(sql string) cut {
+			if sql == "COMMIT" {
+				commits++
+				return c.how
+			}
+			return pass
+		})
+		err := pgFlush(s, 2, 2)
+		p.set(nil)
+		var commit commitError
+		if err == nil || temporaryOf(err) || !errors.As(err, &commit) || commits != 1 {
+			t.Errorf("%s: %v after %d commits, want one permanent commit error", c.message, err, commits)
+		}
+		want := map[bool]string{false: "1", true: "2"}[c.landed]
+		if _, _, cursor := pgState(t, s); cursor != want {
+			t.Errorf("%s: cursor %q, want %q", c.message, cursor, want)
+		}
+	}
+}

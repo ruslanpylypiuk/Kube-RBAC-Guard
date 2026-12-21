@@ -46,28 +46,73 @@ func (s *sqliteStore) Exceptions(ctx context.Context, cluster string) ([]rbac.Ex
 	var out []rbac.Exception
 	for rows.Next() {
 		var e rbac.Exception
-		var subjectKind, scope string
-		var until sql.NullInt64
-		var created int64
-		if err := rows.Scan(&e.ID, &e.Cluster, &subjectKind, &e.Subject.Namespace, &e.Subject.Name,
-			&e.Binding.Kind, &e.Binding.Namespace, &e.Binding.Name, &e.Role.Kind, &e.Role.Namespace, &e.Role.Name,
-			&scope, &until, &e.Reason, &e.CreatedBy, &created); err != nil {
+		var r exceptionRow
+		if err := rows.Scan(r.dest(&e)...); err != nil {
 			return nil, err
 		}
-		e.Subject.Kind = rbac.SubjectKind(subjectKind)
-		if err := json.Unmarshal([]byte(scope), &e.Scope); err != nil {
-			return nil, fmt.Errorf("exception %s: %w", e.ID, err)
+		if err := r.decode(&e); err != nil {
+			return nil, err
 		}
-		if err := e.Validate(); err != nil {
-			return nil, fmt.Errorf("exception %s: %w", e.ID, err)
-		}
-		if until.Valid {
-			e.Until = fromNanos(until.Int64)
-		}
-		e.CreatedAt = fromNanos(created)
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// exceptionRow holds the columns of an exceptions row that a read decodes.
+type exceptionRow struct {
+	subjectKind, scope string
+	until              sql.NullInt64
+	created            int64
+}
+
+// dest scans the columns of exceptionColumns.
+func (r *exceptionRow) dest(e *rbac.Exception) []any {
+	return []any{&e.ID, &e.Cluster, &r.subjectKind, &e.Subject.Namespace, &e.Subject.Name,
+		&e.Binding.Kind, &e.Binding.Namespace, &e.Binding.Name, &e.Role.Kind, &e.Role.Namespace, &e.Role.Name,
+		&r.scope, &r.until, &e.Reason, &e.CreatedBy, &r.created}
+}
+
+func (r exceptionRow) decode(e *rbac.Exception) error {
+	e.Subject.Kind = rbac.SubjectKind(r.subjectKind)
+	if err := json.Unmarshal([]byte(r.scope), &e.Scope); err != nil {
+		return fmt.Errorf("exception %s: %w", e.ID, err)
+	}
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("exception %s: %w", e.ID, err)
+	}
+	if r.until.Valid {
+		e.Until = fromNanos(r.until.Int64)
+	}
+	e.CreatedAt = fromNanos(r.created)
+	return nil
+}
+
+// exceptionTarget checks e and returns its cluster and target, the columns
+// after id, in their order. Put replaces the exception with the same ones.
+func exceptionTarget(e rbac.Exception) ([]any, error) {
+	if err := e.Validate(); err != nil {
+		return nil, err
+	}
+	if err := rbac.ValidReason(e.Reason); err != nil {
+		return nil, err
+	}
+	scope, err := json.Marshal(e.Scope)
+	if err != nil {
+		return nil, err
+	}
+	return []any{e.Cluster, string(e.Subject.Kind), e.Subject.Namespace, e.Subject.Name, e.Binding.Kind, e.Binding.Namespace,
+		e.Binding.Name, e.Role.Kind, e.Role.Namespace, e.Role.Name, string(scope)}, nil
+}
+
+// exceptionValues returns the values of exceptionColumns for e, after the
+// target exceptionTarget returned.
+func exceptionValues(e rbac.Exception, target []any) []any {
+	var until sql.NullInt64
+	if !e.Until.IsZero() {
+		until = sql.NullInt64{Int64: e.Until.UnixNano(), Valid: true}
+	}
+	args := append([]any{e.ID}, target...)
+	return append(args, until, e.Reason, e.CreatedBy, toNanos(e.CreatedAt))
 }
 
 // openSQLiteExceptionWriter opens an existing database with a connection
@@ -89,13 +134,7 @@ func openSQLiteExceptionWriter(path string) (*sqliteStore, error) {
 }
 
 func (s *sqliteStore) Put(ctx context.Context, e rbac.Exception) (err error) {
-	if err := e.Validate(); err != nil {
-		return err
-	}
-	if err := rbac.ValidReason(e.Reason); err != nil {
-		return err
-	}
-	scope, err := json.Marshal(e.Scope)
+	target, err := exceptionTarget(e)
 	if err != nil {
 		return err
 	}
@@ -111,20 +150,13 @@ func (s *sqliteStore) Put(ctx context.Context, e rbac.Exception) (err error) {
 			err = ErrNoExceptionsTable
 		}
 	}()
-	target := []any{e.Cluster, string(e.Subject.Kind), e.Subject.Namespace, e.Subject.Name, e.Binding.Kind, e.Binding.Namespace,
-		e.Binding.Name, e.Role.Kind, e.Role.Namespace, e.Role.Name, string(scope)}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = ? AND subject_kind = ? AND subject_namespace = ?
 		AND subject_name = ? AND binding_kind = ? AND binding_namespace = ? AND binding_name = ? AND role_kind = ?
 		AND role_namespace = ? AND role_name = ? AND scope = ?`, target...); err != nil {
 		return err
 	}
-	var until sql.NullInt64
-	if !e.Until.IsZero() {
-		until = sql.NullInt64{Int64: e.Until.UnixNano(), Valid: true}
-	}
-	args := append([]any{e.ID}, target...)
-	args = append(args, until, e.Reason, e.CreatedBy, toNanos(e.CreatedAt))
-	if _, err = tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO exceptions (`+exceptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		exceptionValues(e, target)...); err != nil {
 		return err
 	}
 	return tx.Commit()
