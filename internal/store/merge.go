@@ -22,13 +22,14 @@ func MergeUsage(stored, delta rbac.Usage) rbac.Usage {
 	return out
 }
 
-// MergeWindow folds a flushed window delta into the stored window. Object-name
-// patterns follow the newest flush, each keeping the later of its two start
-// times, so a pattern the collector stopped recording is never reported as
-// recorded for the whole window. Gaps of one kind, class and message that
-// touch are joined, so a source may report a long silence piece by piece, or
-// report the same piece again after a restart. A window that has no cluster
-// identity takes the delta's; Flush has refused a delta with another one.
+// MergeWindow folds a flushed window delta into the stored window. An
+// object-name pattern is never dropped, and its start is the latest start
+// either window gives it, and no earlier than the end of a window that lacks
+// it: a writer that lacks a pattern stored its requests without their names.
+// Gaps of one kind, class and message that touch are joined, so a source may
+// report a long silence piece by piece, or report the same piece again after
+// a restart. A window that has no cluster identity takes the delta's; Flush
+// has refused a delta with another one.
 func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out := stored
 	out.ClusterUID = cmp.Or(stored.ClusterUID, delta.ClusterUID)
@@ -60,16 +61,40 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 		out.Seen[class] = s
 	}
 
-	since := map[[2]string]time.Time{}
-	for _, n := range stored.NamedResources {
-		since[[2]string{n.APIGroup, n.Resource}] = n.Since
-	}
+	old, now := patternStarts(stored.NamedResources), patternStarts(delta.NamedResources)
 	out.NamedResources = nil
-	for _, n := range delta.NamedResources {
-		if old, ok := since[[2]string{n.APIGroup, n.Resource}]; ok && old.After(n.Since) {
-			n.Since = old
+	add := func(k [2]string) {
+		a, ok := old[k]
+		if !ok {
+			a = stored.End
 		}
-		out.NamedResources = append(out.NamedResources, n)
+		b, ok := now[k]
+		if !ok {
+			b = delta.End
+		}
+		out.NamedResources = append(out.NamedResources, rbac.NamedResource{APIGroup: k[0], Resource: k[1], Since: latest(a, b)})
+	}
+	for k := range old {
+		add(k)
+	}
+	for k := range now {
+		if _, ok := old[k]; !ok {
+			add(k)
+		}
+	}
+	slices.SortFunc(out.NamedResources, func(a, b rbac.NamedResource) int {
+		return cmp.Or(cmp.Compare(a.APIGroup, b.APIGroup), cmp.Compare(a.Resource, b.Resource))
+	})
+	return out
+}
+
+// patternStarts maps each pattern to its start, the latest if it is listed
+// twice.
+func patternStarts(list []rbac.NamedResource) map[[2]string]time.Time {
+	out := make(map[[2]string]time.Time, len(list))
+	for _, n := range list {
+		k := [2]string{n.APIGroup, n.Resource}
+		out[k] = latest(out[k], n.Since)
 	}
 	return out
 }
