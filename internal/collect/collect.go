@@ -70,8 +70,10 @@ type Config struct {
 	IdleGap time.Duration
 	// QuietGap, when set, records a silence of the log at least this long,
 	// between two records or since the stored window's end, as a quiet gap:
-	// a running API server logs lease renewals every few seconds. Only a
-	// source that reads records in the order they were written sets it.
+	// a running API server logs lease renewals every few seconds. A silence
+	// starts no earlier than the end of the cluster's stored window, which
+	// another writer of the cluster may have moved meanwhile. Only a source
+	// that reads records in the order they were written sets it.
 	QuietGap time.Duration
 	Observer Observer
 	Logf     func(format string, args ...any)
@@ -248,7 +250,9 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 		}
 	}()
 
-	runErr := src.Run(runCtx, from, c.emit)
+	runErr := src.Run(runCtx, from, func(ev *auditv1.Event, cursor rbac.Cursor) error {
+		return c.emit(runCtx, ev, cursor)
+	})
 	cancel()
 	<-done
 	if err := c.Err(); err != nil {
@@ -286,7 +290,7 @@ func (c *Collector) adopt(ctx context.Context, a Adopter, from rbac.Cursor) (rba
 	return picked, nil
 }
 
-func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
+func (c *Collector) emit(ctx context.Context, ev *auditv1.Event, cursor rbac.Cursor) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cursor = cursor
@@ -307,7 +311,7 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	if !at.IsZero() {
 		at = at.UTC()
 		if silent := at.Sub(c.lastEvent); c.cfg.QuietGap > 0 && !c.lastEvent.IsZero() && silent >= c.cfg.QuietGap {
-			c.recordGap(rbac.Gap{From: c.lastEvent, To: at, Quiet: true, Msg: quietMsg})
+			c.recordQuiet(ctx, at)
 		}
 		c.delta.Start = earliest(c.delta.Start, at)
 		c.delta.End = latest(c.delta.End, at)
@@ -362,6 +366,24 @@ func (c *Collector) emit(ev *auditv1.Event, cursor rbac.Cursor) error {
 	}
 	c.cfg.Observer.PendingKeys(len(c.usage))
 	return nil
+}
+
+// recordQuiet records the silence before a record written at at, which the
+// collector's own records put at QuietGap or more. Another writer of the
+// cluster may have flushed records since, so the silence runs from the later
+// of the last record and the stored window's end. Only that end is taken from
+// the store. When the window cannot be read, the silence is recorded as the
+// collector saw it.
+func (c *Collector) recordQuiet(ctx context.Context, at time.Time) {
+	from := c.lastEvent
+	if stored, err := c.store.Window(ctx, c.cfg.Cluster); err != nil {
+		c.cfg.Logf("read the cluster's window before a quiet gap, recording the silence this collector saw: %v", err)
+	} else {
+		from = latest(from, stored.End)
+	}
+	if at.Sub(from) >= c.cfg.QuietGap {
+		c.recordGap(rbac.Gap{From: from, To: at, Quiet: true, Msg: quietMsg})
+	}
 }
 
 // Flush writes the aggregated deltas and the latest cursor in one
