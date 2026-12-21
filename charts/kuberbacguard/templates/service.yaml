@@ -43,7 +43,11 @@ metadata:
 spec:
   type: {{ .Values.ui.service.type }}
   selector:
+    {{- if .Values.database.url }}
+    {{- include "kuberbacguard.uiSelectorLabels" . | nindent 4 }}
+    {{- else }}
     {{- include "kuberbacguard.selectorLabels" . | nindent 4 }}
+    {{- end }}
   ports:
     - name: http
       port: {{ .Values.ui.service.port }}

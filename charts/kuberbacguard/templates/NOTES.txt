@@ -47,16 +47,25 @@ which must name that address.
 {{- end }}
 
 Write the report from inside the collector pod:
+{{- $d := .Values.database }}
+{{- if $d.url }}
+
+  POD=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/name={{ include "kuberbacguard.name" . }},app.kubernetes.io/instance={{ .Release.Name }} -o name | head -1)
+  kubectl -n {{ .Release.Namespace }} exec "$POD" -- kuberbacguard report \
+    --db {{ $d.url | squote }}{{ if $d.passwordSecret.name }} --db-password-file /etc/kuberbacguard/db/password{{ end }} \
+    --cluster {{ .Values.cluster }} --format markdown
+{{- else }}
 
   POD=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }} -o name | head -1)
   kubectl -n {{ .Release.Namespace }} exec "$POD" -- kuberbacguard report \
     --db /data/kuberbacguard.db --cluster {{ .Values.cluster }} --format markdown
+{{- end }}
 {{- if .Values.ui.enabled }}
 
-The web UI runs next to the collector (auth {{ .Values.ui.auth.mode }}).
+{{ if $d.url }}The web UI runs as Deployment {{ include "kuberbacguard.fullname" . }}-ui{{ else }}The web UI runs next to the collector{{ end }} (auth {{ .Values.ui.auth.mode }}).
 {{- if eq .Values.ui.auth.mode "none" }} Open it through a port-forward:
 
-  kubectl -n {{ .Release.Namespace }} port-forward "$POD" 8080:{{ .Values.ui.port }}
+  kubectl -n {{ .Release.Namespace }} port-forward {{ if $d.url }}deployment/{{ include "kuberbacguard.fullname" . }}-ui{{ else }}"$POD"{{ end }} 8080:{{ .Values.ui.port }}
   open http://localhost:8080/
 {{- else }} Service {{ include "kuberbacguard.fullname" . }}-ui, port {{ .Values.ui.service.port }}; put an Ingress with TLS in front of it.
 {{- end }}

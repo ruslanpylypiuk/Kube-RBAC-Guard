@@ -19,11 +19,32 @@ snapshotRefresh: 5m
 extraArgs: []
 
 # SQLite database. One collector writes it, so the volume is ReadWriteOnce.
+# Not rendered with database.url.
 persistence:
   size: 1Gi
   storageClass: ""
   # Use an existing claim instead of creating one.
   existingClaim: ""
+
+# A Postgres database instead of SQLite on the volume (docs/deploy.md#postgres).
+# With url set the chart renders no PVC, the UI runs as its own one-replica
+# Deployment, and file mode is refused: collect into Postgres with webhook mode.
+database:
+  # postgres://kuberbacguard@db.example.com:5432/kuberbacguard, with no
+  # password in it. Without sslmode the collector verifies the server's
+  # certificate and host name (verify-full).
+  url: ""
+  # The password, mounted as a file from this Secret and read at every new
+  # connection, so a rotated Secret needs no restart. The chart never holds
+  # it. Empty: no password is sent.
+  passwordSecret:
+    name: ""
+    key: password
+  # The CA that signed the server's certificate, mounted from this Secret and
+  # named by PGSSLROOTCERT. Empty: the image's public CAs.
+  caSecret:
+    name: ""
+    key: ca.crt
 
 file:
   # Host directory holding the audit log (--audit-log-path), mounted read-only.

@@ -13,8 +13,18 @@ metadata:
     {{- include "kuberbacguard.labels" . | nindent 4 }}
 spec:
   podSelector:
+    {{- if .Values.database.url }}
+    # The collectors and the UI's own pod.
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [{{ include "kuberbacguard.name" . }}, {{ include "kuberbacguard.name" . }}-ui]
+    {{- else }}
     matchLabels:
       {{- include "kuberbacguard.selectorLabels" . | nindent 6 }}
+    {{- end }}
   policyTypes: [Ingress]
   {{- if or $webhook $metrics $ui }}
   ingress:

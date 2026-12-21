@@ -183,6 +183,63 @@ sidecar=$(helm template kbg "$CHART" --set ui.enabled=true --set ui.auth.mode=pr
 check "UI extraContainers join the pod and the Service can target them" \
 	test "$(yqs 'select(.kind == "DaemonSet") | [.spec.template.spec.containers[].name] | join(",")' <<<"$sidecar")/$(yq 'select(.kind == "Service" and .metadata.name == "kbg-kuberbacguard-ui") | .spec.ports[0].targetPort' <<<"$sidecar")" = collect,ui,oauth2-proxy/proxy
 
+# Postgres: no PVC, the password only as a mounted Secret, file mode refused.
+# The UI runs as its own Deployment.
+pg=(--set database.url=postgres://krg@db.example.com:5432/krg --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca)
+ha=(--set mode=webhook --set webhook.tls.secretName=s "${pg[@]}")
+check "helm lint with Postgres in webhook and eks" bash -c "helm lint --quiet '$CHART' ${ha[*]} ${basic_ui[*]} >/dev/null &&
+	helm lint --quiet '$CHART' --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 ${pg[*]} >/dev/null"
+pg_ha=$(helm template kbg "$CHART" "${ha[@]}" "${basic_ui[@]}")
+pg_eks=$(helm template kbg "$CHART" --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 "${pg[@]}" --set ui.enabled=true)
+pg_one=$(helm template kbg "$CHART" --set mode=webhook --set webhook.insecureHTTP=true "${pg[@]}")
+check "a URL renders no PVC" test "$(for out in "$pg_ha" "$pg_eks" "$pg_one"; do yq -N '.kind' <<<"$out"; done | grep -c PersistentVolumeClaim)" = 0
+check "webhook on Postgres with the UI renders two Deployments and the three Services" \
+	test "$(yq -N '.kind' <<<"$pg_ha" | sort | tr '\n' ' ')" = "ClusterRole ClusterRoleBinding Deployment Deployment Service Service Service ServiceAccount "
+deploy() { yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\")" <<<"$2"; }
+collector_ha=$(deploy kbg-kuberbacguard "$pg_ha")
+check "a webhook collector on Postgres rolls, starting the new pod first" \
+	test "$(deploy kbg-kuberbacguard "$pg_one" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy]')" = '[1,{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}]'
+check "eks with a URL stays one replica with Recreate" \
+	test "$(deploy kbg-kuberbacguard "$pg_eks" | yq -o=json -I=0 '[.spec.replicas, .spec.strategy.type]')" = '[1,"Recreate"]'
+check "mode=file with a URL is refused, naming webhook mode" \
+	bash -c "helm template kbg '$CHART' --set mode=file --set database.url=postgres://krg@db/krg 2>&1 | grep -q 'Collect into Postgres with mode=webhook'"
+check "a URL that is not postgres:// is refused" \
+	bash -c "helm template kbg '$CHART' --set mode=webhook --set webhook.insecureHTTP=true --set database.url=/data/kbg.db 2>&1 | grep -q 'must be a postgres:// URL'"
+check "a URL with a password is refused" bash -c "for url in postgres://krg:hunter2@db/krg postgresql://krg:@db/krg \
+	'postgres://krg@db/krg?password=hunter2' 'postgres://krg@db/krg?sslmode=verify-full&sslpassword=x'; do
+	helm template kbg '$CHART' --set mode=webhook --set webhook.insecureHTTP=true --set-string \"database.url=\$url\" 2>&1 | grep -q 'holds a password' || exit 1
+done"
+# Every container of every Deployment, the collector's and the UI's. yq
+# prints "" or [] for each other document.
+containers() { yq -o=json -I=0 "select(.kind == \"Deployment\") | .spec.template.spec.containers[] | $1" <<<"$2" | grep -vx '""\|\[\]'; }
+check "the password reaches the pods only as a mounted Secret" \
+	test "$(containers '[.name, ([.env[].name] | join(",")), has("envFrom"),
+		(.args[] | select(test("^--db"))), (.volumeMounts[] | select(.name == "db-password") | .mountPath + " " + (.readOnly | tostring))] | join(" ")' "$pg_ha" |
+		tr '\n' '|')/$(yq -N '.kind' <<<"$pg_ha" | grep -c '^Secret$')/$(yq -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "db-password") | .secret' <<<"$pg_ha" | sort -u)" = \
+	'"collect GOMEMLIMIT,PGSSLROOTCERT false --db=postgres://krg@db.example.com:5432/krg --db-password-file=/etc/kuberbacguard/db/password /etc/kuberbacguard/db true"|"ui GOMEMLIMIT,PGSSLROOTCERT false --db=postgres://krg@db.example.com:5432/krg --db-password-file=/etc/kuberbacguard/db/password /etc/kuberbacguard/db true"|/0/{"secretName":"kbg-db","defaultMode":288,"items":[{"key":"password","path":"password"}]}'
+check "the CA Secret is mounted and named by PGSSLROOTCERT" \
+	test "$(containers '[(.env[] | select(.name == "PGSSLROOTCERT") | .value), (.volumeMounts[] | select(.name == "db-ca") | .mountPath)] | join(" ")' "$pg_ha" | sort -u)/$(yq -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "db-ca") | .secret' <<<"$pg_ha" | sort -u)" = \
+	'"/etc/kuberbacguard/db-ca/ca.crt /etc/kuberbacguard/db-ca"/{"secretName":"kbg-db-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}'
+check "without the Secrets nothing is mounted for the database" \
+	test "$(containers '[([.env[].name] | join(",")), (.args[] | select(test("^--db"))), ([.volumeMounts[].name] | join(","))]' \
+		"$(helm template kbg "$CHART" --set mode=webhook --set webhook.insecureHTTP=true --set database.url=postgres://krg@db/krg)")" = '["GOMEMLIMIT","--db=postgres://krg@db/krg","tmp"]'
+check "with a URL the UI is its own one-replica Deployment" \
+	test "$(yq -o=json -I=0 '[.spec.template.spec.containers[].name]' <<<"$collector_ha")/$(deploy kbg-kuberbacguard-ui "$pg_ha" |
+		yq -o=json -I=0 '[.spec.replicas, [.spec.template.spec.containers[].name], [.spec.template.spec.volumes[].name], .spec.selector.matchLabels]')" = \
+	'["collect"]/[1,["ui"],["db-password","db-ca","tmp","ui-auth"],{"app.kubernetes.io/name":"kuberbacguard-ui","app.kubernetes.io/instance":"kbg"}]'
+check "the webhook and metrics Services reach only collectors, the UI Service only the UI" \
+	test "$(yq -o=json -I=0 'select(.kind == "Service") | .metadata.name + " " + .spec.selector["app.kubernetes.io/name"]' <<<"$pg_ha" | tr '\n' ,)" = \
+	'"kbg-kuberbacguard-metrics kuberbacguard","kbg-kuberbacguard-webhook kuberbacguard","kbg-kuberbacguard-ui kuberbacguard-ui",'
+check "with a URL the collectors still list ClusterRoles, which hold the cluster's identity" \
+	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules[0]' <<<"$pg_ha")" = '{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]}'
+check "with a URL the NetworkPolicy covers the collectors and the UI pod" \
+	test "$(helm template kbg "$CHART" "${ha[@]}" "${basic_ui[@]}" --set networkPolicy.enabled=true | yq -o=json -I=0 'select(.kind == "NetworkPolicy") | .spec.podSelector')" = \
+	'{"matchLabels":{"app.kubernetes.io/instance":"kbg"},"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["kuberbacguard","kuberbacguard-ui"]}]}'
+check "no Postgres rendering grants a verb other than list" test -z "$(for out in "$pg_ha" "$pg_eks" "$pg_one"; do
+	yq -N 'select(.kind == "ClusterRole" or .kind == "Role") | .rules[].verbs[]' <<<"$out"
+done | { grep -vx list || true; })"
+check "with a URL the UI's ports may repeat the collector's" bash -c "helm template kbg '$CHART' ${ha[*]} --set ui.enabled=true --set ui.port=9090 >/dev/null"
+
 # NOTES print the scheme the webhook serves. The inner bash expands $1.
 notes() { KUBECONFIG=/dev/null helm install kbg "$CHART" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }
 http_notes=$(notes --set mode=webhook --set webhook.insecureHTTP=true)
@@ -197,6 +254,13 @@ check "NOTES for TLS say https:// and the CA" \
 check "NOTES for eks name the log group and the IAM action" \
 	bash -c 'grep -q "log group /aws/eks/demo/cluster in us-west-2" <<<"$1" && grep -q "logs:FilterLogEvents" <<<"$1"' _ \
 	"$(notes --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2)"
+
+# shellcheck disable=SC2016
+check "NOTES with a URL report from a collector with the URL and password file" \
+	bash -c 'grep -q "app.kubernetes.io/name=kuberbacguard,app.kubernetes.io/instance=kbg" <<<"$1" &&
+		grep -q -- "--db '"'"'postgres://krg@db.example.com:5432/krg'"'"' --db-password-file /etc/kuberbacguard/db/password" <<<"$1" &&
+		grep -q "port-forward deployment/kbg-kuberbacguard-ui" <<<"$1"' _ \
+	"$(notes "${ha[@]}" --set ui.enabled=true)"
 
 # The webhook address in NOTES follows the Service: a NodePort on loopback
 # only when there is one to name.
