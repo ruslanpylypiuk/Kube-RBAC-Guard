@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
@@ -65,9 +66,48 @@ type ExceptionWriter interface {
 // before the schema.
 var ErrNoSchema = errors.New("the database has no schema yet")
 
+// Option changes how a store is opened.
+type Option func(*options)
+
+type options struct{ passwordFile string }
+
+// PasswordFile names the file that holds the Postgres password. It is read
+// for every new connection, so a rotated password needs no restart. Without
+// it the password comes from PGPASSWORD.
+func PasswordFile(path string) Option { return func(o *options) { o.passwordFile = path } }
+
+// IsPostgres reports whether target names a Postgres database, by a
+// postgres:// or postgresql:// URL. Any other target is a SQLite file.
+func IsPostgres(target string) bool {
+	return strings.HasPrefix(target, "postgres://") || strings.HasPrefix(target, "postgresql://")
+}
+
+func optionsFor(target string, opts []Option) (options, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.passwordFile != "" && !IsPostgres(target) {
+		return o, errors.New("a password file is for a postgres:// database; a SQLite file has no password")
+	}
+	return o, nil
+}
+
 // Open opens the database at target for the collector, creating it, its
-// schema and any missing columns.
-func Open(target string) (Writer, error) {
+// schema and any missing columns. target is a SQLite file or a postgres://
+// URL; a URL that holds a password is refused.
+func Open(target string, opts ...Option) (Writer, error) {
+	o, err := optionsFor(target, opts)
+	if err != nil {
+		return nil, err
+	}
+	if IsPostgres(target) {
+		s, err := openPostgres(target, o)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
 	s, err := openSQLite(target)
 	if err != nil {
 		return nil, err
@@ -76,11 +116,22 @@ func Open(target string) (Writer, error) {
 }
 
 // OpenReadOnly opens an existing database for reading only. It never creates
-// the database, its schema or columns, and the connection refuses every
-// write. A missing database is an error wrapping fs.ErrNotExist. A database
-// an older collector wrote is read as it is, columns added since at their
-// defaults.
-func OpenReadOnly(target string) (Reader, error) {
+// the database, its schema or columns. A missing SQLite file is an error
+// wrapping fs.ErrNotExist. A database an older collector wrote is read as it
+// is, columns added since at their defaults. A SQLite connection refuses
+// every write; on Postgres the database role grants what a reader may do.
+func OpenReadOnly(target string, opts ...Option) (Reader, error) {
+	o, err := optionsFor(target, opts)
+	if err != nil {
+		return nil, err
+	}
+	if IsPostgres(target) {
+		s, err := openPostgresReadOnly(target, o)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
 	s, err := openSQLiteReadOnly(target)
 	if err != nil {
 		return nil, err
@@ -90,8 +141,19 @@ func OpenReadOnly(target string) (Reader, error) {
 
 // OpenExceptionWriter opens an existing database for writing exceptions. It
 // never creates the database or its schema; the collector owns both. A
-// missing database is an error wrapping fs.ErrNotExist.
-func OpenExceptionWriter(target string) (ExceptionWriter, error) {
+// missing SQLite file is an error wrapping fs.ErrNotExist.
+func OpenExceptionWriter(target string, opts ...Option) (ExceptionWriter, error) {
+	o, err := optionsFor(target, opts)
+	if err != nil {
+		return nil, err
+	}
+	if IsPostgres(target) {
+		s, err := openPostgresExceptionWriter(target, o)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
 	s, err := openSQLiteExceptionWriter(target)
 	if err != nil {
 		return nil, err

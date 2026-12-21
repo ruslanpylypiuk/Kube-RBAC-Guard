@@ -88,6 +88,8 @@ const usageKey = `PRIMARY KEY (cluster, subject_kind, subject_namespace, subject
 // BYTEA. A usage key may be too long for a Postgres index, so usage is keyed
 // by key_hash, the SHA-256 of the key, and keeps every key column. meta holds
 // min_version, the oldest store version that may open the database.
+//
+//nolint:gosec // G202: constant schema text
 var postgresSchema = postgresDDL(strings.Replace(schema, usageKey, "key_hash          BYTEA  NOT NULL,\n\tPRIMARY KEY (cluster, key_hash)", 1)) + `
 CREATE TABLE IF NOT EXISTS meta (
 	name  TEXT COLLATE "C" NOT NULL PRIMARY KEY,
