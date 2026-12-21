@@ -38,18 +38,20 @@ type cluster struct {
 // pipeline runs requests through the collector into a store and analyses
 // what the store holds, as kuberbacguard does.
 type pipeline struct {
-	t  *testing.T
-	db *store.SQLite
-	n  int
+	t    *testing.T
+	path string
+	db   store.Writer
+	n    int
 }
 
 func newPipeline(t *testing.T) *pipeline {
-	db, err := store.Open(filepath.Join(t.TempDir(), "kbg.db"))
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return &pipeline{t: t, db: db}
+	return &pipeline{t: t, path: path, db: db}
 }
 
 type replay []*auditv1.Event
@@ -115,7 +117,12 @@ func (p *pipeline) collect(c cluster) ([]rbac.Usage, rbac.Window) {
 			p.t.Fatal(err)
 		}
 	}
-	usage, w, err := p.db.Usage(context.Background(), name)
+	r, err := store.OpenReadOnly(p.path)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer r.Close()
+	usage, w, err := r.Usage(context.Background(), name)
 	if err != nil {
 		p.t.Fatal(err)
 	}

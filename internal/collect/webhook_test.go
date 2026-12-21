@@ -15,6 +15,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 // eventList wraps audit log lines in the EventList the API server POSTs.
@@ -40,7 +41,7 @@ type webhookRun struct {
 	done chan error
 }
 
-func startWebhook(t *testing.T, st Store, opts ...func(*source.Webhook)) *webhookRun {
+func startWebhook(t *testing.T, st store.Writer, opts ...func(*source.Webhook)) *webhookRun {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -118,7 +119,7 @@ func TestWebhookFailedFlushIsRetriedAndCountedOnce(t *testing.T) {
 	lines := stream(40)
 	first, second := lines[:20], lines[20:]
 	wantU, wantW := uninterrupted(t, lines)
-	st := &crashingStore{SQLite: openStore(t, t.TempDir())}
+	st := &crashingStore{dbStore: openStore(t, t.TempDir())}
 
 	run := startWebhook(t, st)
 	if code := run.post(t, eventList(first)); code != http.StatusOK {
@@ -132,7 +133,7 @@ func TestWebhookFailedFlushIsRetriedAndCountedOnce(t *testing.T) {
 		t.Fatalf("collector after a failed flush returned %v", err)
 	}
 	firstU, firstW := uninterrupted(t, first)
-	gotU, gotW := result(t, st.SQLite)
+	gotU, gotW := result(t, st.dbStore)
 	compare(t, gotU, withoutBatches(gotW), firstU, firstW)
 	if t.Failed() {
 		t.Fatal("the failed batch left counts behind")
@@ -147,7 +148,7 @@ func TestWebhookFailedFlushIsRetriedAndCountedOnce(t *testing.T) {
 		t.Fatalf("redelivered batch = %d", code)
 	}
 	run.finish(t)
-	gotU, gotW = result(t, st.SQLite)
+	gotU, gotW = result(t, st.dbStore)
 	compare(t, gotU, withoutBatches(gotW), wantU, wantW)
 }
 
@@ -319,7 +320,7 @@ func TestWebhookBusyStoreIsRetried(t *testing.T) {
 	lines := stream(40)
 	first, second := lines[:20], lines[20:]
 	wantU, wantW := uninterrupted(t, lines)
-	st := &busyStore{SQLite: openStore(t, t.TempDir())}
+	st := &busyStore{dbStore: openStore(t, t.TempDir())}
 
 	run := startWebhook(t, st)
 	if code := run.post(t, eventList(first)); code != http.StatusOK {
@@ -333,6 +334,6 @@ func TestWebhookBusyStoreIsRetried(t *testing.T) {
 		t.Fatalf("retried batch = %d", code)
 	}
 	run.finish(t)
-	gotU, gotW := result(t, st.SQLite)
+	gotU, gotW := result(t, st.dbStore)
 	compare(t, gotU, withoutBatches(gotW), wantU, wantW)
 }

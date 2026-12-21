@@ -29,7 +29,7 @@ func BenchmarkFlush(b *testing.B) {
 	for _, n := range []int{400, 5000} {
 		b.Run(fmt.Sprintf("keys=%d", n), func(b *testing.B) {
 			ctx := context.Background()
-			s, err := Open(filepath.Join(b.TempDir(), "kbg.db"))
+			s, err := openSQLite(filepath.Join(b.TempDir(), "kbg.db"))
 			if err != nil {
 				b.Fatal(err)
 			}

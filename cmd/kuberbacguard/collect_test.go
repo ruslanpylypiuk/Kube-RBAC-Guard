@@ -160,7 +160,7 @@ func TestCollectEKSOneShot(t *testing.T) {
 	if f.groups["/aws/eks/demo/cluster"] == 0 || len(f.groups) != 1 {
 		t.Fatalf("log groups searched: %v", f.groups)
 	}
-	st, err := store.Open(db)
+	st, err := store.OpenReadOnly(db)
 	if err != nil {
 		t.Fatal(err)
 	}

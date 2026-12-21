@@ -35,7 +35,7 @@ func lines(t *testing.T) [][]byte {
 	return out
 }
 
-func collectInto(t *testing.T, st *store.SQLite, id string, src collect.Source, wire func(*collect.Collector)) {
+func collectInto(t *testing.T, st store.Writer, id string, src collect.Source, wire func(*collect.Collector)) {
 	t.Helper()
 	c := collect.New(collect.Config{Cluster: "kind", SourceID: id, FlushInterval: time.Hour}, st)
 	if wire != nil {
@@ -44,6 +44,21 @@ func collectInto(t *testing.T, st *store.SQLite, id string, src collect.Source, 
 	if err := c.Run(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// readBack returns the usage and the window of cluster kind in the database.
+func readBack(t *testing.T, path string) ([]rbac.Usage, rbac.Window) {
+	t.Helper()
+	r, err := store.OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	us, w, err := r.Usage(context.Background(), "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return us, w
 }
 
 // The same events read from a file and from CloudWatch Logs envelopes, some
@@ -98,14 +113,8 @@ func TestEKSCountsEqualTheFileSource(t *testing.T) {
 		collectInto(t, eksStore, src.ID, src, func(c *collect.Collector) { src.Gap, src.Advance = c.RecordGap, c.Advance })
 	}
 
-	fileU, fileW, err := fileStore.Usage(context.Background(), "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	eksU, eksW, err := eksStore.Usage(context.Background(), "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
+	fileU, fileW := readBack(t, filepath.Join(dir, "file.db"))
+	eksU, eksW := readBack(t, filepath.Join(dir, "eks.db"))
 	if !reflect.DeepEqual(fileU, eksU) {
 		t.Fatalf("usage differs\nfile %d rows\neks  %d rows", len(fileU), len(eksU))
 	}
@@ -144,7 +153,8 @@ func TestEKSTruncatedLine(t *testing.T) {
 	cw, set := source.NewTestCloudWatch(t, []source.Record{{ID: "1", Time: at.UnixMilli(), Arrived: at.Add(time.Second).UnixMilli(), Message: cut}})
 	now := at.Add(2 * time.Hour)
 	set(now)
-	st, err := store.Open(filepath.Join(t.TempDir(), "eks.db"))
+	path := filepath.Join(t.TempDir(), "eks.db")
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,10 +162,7 @@ func TestEKSTruncatedLine(t *testing.T) {
 	src := &source.Cloud{ID: cw.ID(), Search: cw, Lateness: source.Lateness{Settle: 5 * time.Minute, Late: time.Hour, Margin: 2 * time.Minute},
 		Since: 24 * time.Hour, Clock: func() time.Time { return now }}
 	collectInto(t, st, src.ID, src, func(c *collect.Collector) { src.Gap, src.Advance = c.RecordGap, c.Advance })
-	us, w, err := st.Usage(context.Background(), "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
+	us, w := readBack(t, path)
 	if w.EventsTruncated != 1 || w.EventsCounted != 1 || w.EventsMalformed != 0 || len(us) != 1 || us[0].Verb != "create" ||
 		us[0].Resource != "configmaps" || !us[0].LastSeen.Equal(at) ||
 		us[0].Subject != (rbac.Subject{Kind: rbac.KindUser, Name: "arn:aws:sts::111122223333:assumed-role/Deployer/ci"}) {

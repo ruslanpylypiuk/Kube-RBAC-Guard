@@ -34,9 +34,7 @@ func (noSchemaError) Is(target error) bool { return target == ErrNoSchema }
 const exceptionColumns = `id, cluster, subject_kind, subject_namespace, subject_name, binding_kind, binding_namespace, binding_name,
 	role_kind, role_namespace, role_name, scope, until_at, reason, created_by, created_at`
 
-// Exceptions returns every exception stored for the cluster, lapsed ones
-// included, ordered by creation. A database without the table has none.
-func (s *SQLite) Exceptions(ctx context.Context, cluster string) ([]rbac.Exception, error) {
+func (s *sqliteStore) Exceptions(ctx context.Context, cluster string) ([]rbac.Exception, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+exceptionColumns+` FROM exceptions WHERE cluster = ? ORDER BY created_at, id`, cluster)
 	if noTable(err) {
 		return nil, nil
@@ -72,14 +70,9 @@ func (s *SQLite) Exceptions(ctx context.Context, cluster string) ([]rbac.Excepti
 	return out, rows.Err()
 }
 
-// ExceptionWriter writes exceptions and nothing else, so the UI, which holds
-// one, cannot change usage, windows or cursors. It never creates the
-// database or its schema; the collector owns both.
-type ExceptionWriter struct{ db *sql.DB }
-
-// OpenExceptionWriter opens an existing database for writing exceptions. A
-// missing file is an error wrapping fs.ErrNotExist.
-func OpenExceptionWriter(path string) (*ExceptionWriter, error) {
+// openSQLiteExceptionWriter opens an existing database with a connection
+// that writes, and creates neither the file nor its schema.
+func openSQLiteExceptionWriter(path string) (*sqliteStore, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
@@ -92,15 +85,10 @@ func OpenExceptionWriter(path string) (*ExceptionWriter, error) {
 		db.Close()
 		return nil, err
 	}
-	return &ExceptionWriter{db: db}, nil
+	return &sqliteStore{db: db, path: path}, nil
 }
 
-func (w *ExceptionWriter) Close() error { return w.db.Close() }
-
-// Put stores e, replacing any exception with the same cluster and target, so
-// excepting the same thing again changes its end and reason rather than
-// adding a second exception to remove.
-func (w *ExceptionWriter) Put(ctx context.Context, e rbac.Exception) (err error) {
+func (s *sqliteStore) Put(ctx context.Context, e rbac.Exception) (err error) {
 	if err := e.Validate(); err != nil {
 		return err
 	}
@@ -111,7 +99,7 @@ func (w *ExceptionWriter) Put(ctx context.Context, e rbac.Exception) (err error)
 	if err != nil {
 		return err
 	}
-	tx, err := w.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -142,9 +130,8 @@ func (w *ExceptionWriter) Put(ctx context.Context, e rbac.Exception) (err error)
 	return tx.Commit()
 }
 
-// Delete removes the cluster's exception id and reports whether it existed.
-func (w *ExceptionWriter) Delete(ctx context.Context, cluster, id string) (bool, error) {
-	res, err := w.db.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = ? AND id = ?`, cluster, id)
+func (s *sqliteStore) Delete(ctx context.Context, cluster, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = ? AND id = ?`, cluster, id)
 	if noTable(err) {
 		return false, nil
 	}

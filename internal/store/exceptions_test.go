@@ -26,12 +26,12 @@ func exception(id string, scope rbac.Scope, until time.Time) rbac.Exception {
 // connection that only knows exceptions, and reads it read-only.
 func TestExceptionsRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	w, err := OpenExceptionWriter(path)
+	w, err := openSQLiteExceptionWriter(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestExceptionsRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ro, err := OpenReadOnly(path)
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestExceptionsRoundTrip(t *testing.T) {
 // having none, and the writer neither creates the table nor the file.
 func TestExceptionsBeforeTheCollectorMigrates(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := OpenExceptionWriter(filepath.Join(dir, "missing.db")); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := openSQLiteExceptionWriter(filepath.Join(dir, "missing.db")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing file: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "missing.db")); !errors.Is(err, fs.ErrNotExist) {
@@ -115,7 +115,7 @@ func TestExceptionsBeforeTheCollectorMigrates(t *testing.T) {
 	}
 
 	path := filepath.Join(dir, "old.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestExceptionsBeforeTheCollectorMigrates(t *testing.T) {
 	}
 	s.Close()
 	ctx := context.Background()
-	ro, err := OpenReadOnly(path)
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestExceptionsBeforeTheCollectorMigrates(t *testing.T) {
 	if got, err := ro.Exceptions(ctx, "kind"); err != nil || got != nil {
 		t.Fatalf("old database: %v %v", got, err)
 	}
-	w, err := OpenExceptionWriter(path)
+	w, err := openSQLiteExceptionWriter(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestExceptionsBeforeTheCollectorMigrates(t *testing.T) {
 	}
 
 	// The collector's next start adds the table.
-	if s, err = Open(path); err != nil {
+	if s, err = openSQLite(path); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()

@@ -26,9 +26,9 @@ func usage(verb string, count int64, at time.Time, groups ...string) rbac.Usage 
 	}
 }
 
-func open(t *testing.T) *SQLite {
+func open(t *testing.T) *sqliteStore {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "kbg.db"))
+	s, err := openSQLite(filepath.Join(t.TempDir(), "kbg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestFlushIsOneTransaction(t *testing.T) {
 func TestFlushWaitsForAnotherWriter(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestFlushLockedPastTheWaitIsTemporary(t *testing.T) {
 	busyTimeout = 50 * time.Millisecond
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 	for _, name := range []string{"prod#1.db", "what?.db", "100%25.db"} {
 		dir := t.TempDir()
 		path := filepath.Join(dir, name)
-		s, err := Open(path)
+		s, err := openSQLite(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -220,7 +220,7 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		w, err := OpenExceptionWriter(path)
+		w, err := openSQLiteExceptionWriter(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -229,7 +229,7 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		ro, err := OpenReadOnly(path)
+		ro, err := openSQLiteReadOnly(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -296,7 +296,7 @@ func TestOpenMigratesUsageWithoutCommonGroups(t *testing.T) {
 	}
 	db.Close()
 
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestOpenMigratesPhase1Database(t *testing.T) {
 	}
 	db.Close()
 
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestOpenReadOnlyReadsAnOlderDatabase(t *testing.T) {
 	}
 	db.Close()
 
-	ro, err := OpenReadOnly(path)
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestOpenReadOnlyReadsAnOlderDatabase(t *testing.T) {
 
 func TestOpenReadOnlyMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	if _, err := OpenReadOnly(path); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := openSQLiteReadOnly(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("err = %v, want fs.ErrNotExist", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
@@ -453,7 +453,7 @@ func TestOpenReadOnlyNeverWrites(t *testing.T) {
 	}
 	db.Close()
 
-	ro, err := OpenReadOnly(path)
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestOpenCreatesGroupWritableFiles(t *testing.T) {
 	old := syscall.Umask(0o027)
 	defer syscall.Umask(old)
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestOpenCreatesGroupWritableFiles(t *testing.T) {
 // is group-writable after Open.
 func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s2, err := Open(path)
+	s2, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +541,7 @@ func TestOpenMakesExistingFilesGroupWritable(t *testing.T) {
 func TestUsageReadsOneFlush(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "kbg.db")
-	w, err := Open(path)
+	w, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,12 +556,12 @@ func TestUsageReadsOneFlush(t *testing.T) {
 	// The writer's connection is closed between runs in production too, so
 	// the reader must also cope with -wal and -shm being absent.
 	w.Close()
-	if w, err = Open(path); err != nil {
+	if w, err = openSQLite(path); err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 
-	r, err := OpenReadOnly(path)
+	r, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +613,7 @@ func TestReadBeforeTheSchemaIsErrNoSchema(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o660); err != nil {
 		t.Fatal(err)
 	}
-	ro, err := OpenReadOnly(path)
+	ro, err := openSQLiteReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}

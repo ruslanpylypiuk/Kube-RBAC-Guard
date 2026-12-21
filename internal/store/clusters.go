@@ -2,8 +2,7 @@ package store
 
 import "context"
 
-// Clusters returns the clusters the database holds events for, by name.
-func (s *SQLite) Clusters(ctx context.Context) ([]string, error) {
+func (s *sqliteStore) Clusters(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT cluster FROM windows WHERE events_seen > 0 ORDER BY cluster`)
 	if err != nil {
 		return nil, noSchema(err)

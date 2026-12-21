@@ -13,7 +13,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
-func flushAs(t *testing.T, s *SQLite, uid, offset string) error {
+func flushAs(t *testing.T, s *sqliteStore, uid, offset string) error {
 	t.Helper()
 	return s.Flush(context.Background(), []rbac.Usage{usage("get", 1, t0)},
 		rbac.Window{Cluster: "kind", ClusterUID: uid, Start: t0, End: t0, EventsSeen: 1, Sources: []string{"file:/a"}},
@@ -26,7 +26,7 @@ type state struct {
 	cursor rbac.Cursor
 }
 
-func stateOf(t *testing.T, s *SQLite) state {
+func stateOf(t *testing.T, s *sqliteStore) state {
 	t.Helper()
 	us, w, err := s.Usage(context.Background(), "kind")
 	if err != nil {
@@ -111,9 +111,9 @@ func TestFlushWithoutAnIdentity(t *testing.T) {
 func TestFirstFlushesOfTwoClusters(t *testing.T) {
 	for range 20 {
 		path := filepath.Join(t.TempDir(), "kbg.db")
-		var stores [2]*SQLite
+		var stores [2]*sqliteStore
 		for i := range stores {
-			s, err := Open(path)
+			s, err := openSQLite(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,7 +155,7 @@ func TestFirstFlushClaimsAnOlderDatabase(t *testing.T) {
 	}
 	db.Close()
 
-	s, err := Open(path)
+	s, err := openSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}

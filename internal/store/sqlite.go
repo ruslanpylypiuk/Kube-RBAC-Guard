@@ -1,5 +1,3 @@
-// Package store persists usage, the observation window and source cursors.
-// The schema uses only types and statements that port directly to Postgres.
 package store
 
 import (
@@ -21,6 +19,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
+// schema uses only types and statements that port directly to Postgres.
 const schema = `
 CREATE TABLE IF NOT EXISTS usage (
 	cluster           TEXT   NOT NULL,
@@ -94,7 +93,9 @@ CREATE TABLE IF NOT EXISTS exceptions (
 // busyTimeout is how long a write waits for another connection's write lock.
 var busyTimeout = 10 * time.Second
 
-type SQLite struct {
+// sqliteStore is a database file. One type serves the three handles, each
+// opened with a connection that allows what its handle does.
+type sqliteStore struct {
 	db *sql.DB
 	// path is the database as Open was given it, for messages.
 	path string
@@ -103,13 +104,13 @@ type SQLite struct {
 	missing map[string]string
 }
 
-// Open opens the database for writing, creating the file, its schema and any
-// missing columns. A new file gets mode 0660, and SQLite gives the -wal and
+// openSQLite opens the database for writing, creating the file, its schema
+// and any missing columns. A new file gets mode 0660, and SQLite gives the -wal and
 // -shm files the database's mode, so a reader running as another member of
 // the file's group can take its read locks in -shm. An existing database and
 // its -wal and -shm are made group-writable too, so a database written by an
 // earlier version becomes readable without a manual chmod.
-func Open(path string) (*SQLite, error) {
+func openSQLite(path string) (*sqliteStore, error) {
 	if err := create(path); err != nil {
 		return nil, err
 	}
@@ -127,7 +128,7 @@ func Open(path string) (*SQLite, error) {
 	for {
 		err = createSchema(db)
 		if err == nil {
-			return &SQLite{db: db, path: path}, nil
+			return &sqliteStore{db: db, path: path}, nil
 		}
 		if !busy(err) || time.Now().After(deadline) {
 			db.Close()
@@ -166,11 +167,9 @@ func create(path string) error {
 	return f.Chmod(0o660)
 }
 
-// OpenReadOnly opens an existing database for reading only. It never creates
-// the file, its schema or columns, and the connection refuses every write.
-// A missing file is an error wrapping fs.ErrNotExist. A database an older
-// collector wrote is read as it is, columns added since at their defaults.
-func OpenReadOnly(path string) (*SQLite, error) {
+// openSQLiteReadOnly opens an existing database with a connection that
+// refuses every write.
+func openSQLiteReadOnly(path string) (*sqliteStore, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
@@ -196,7 +195,7 @@ func OpenReadOnly(path string) (*SQLite, error) {
 			missing[col.table+"."+col.name] = col.zero
 		}
 	}
-	return &SQLite{db: db, missing: missing}, nil
+	return &sqliteStore{db: db, path: path, missing: missing}, nil
 }
 
 // uri escapes path, so a name holding #, ? or % opens that file.
@@ -242,7 +241,7 @@ func migrate(db *sql.DB) error {
 
 // columns lists names for a SELECT from table, each column this database
 // lacks replaced by its default.
-func (s *SQLite) columns(table string, names ...string) string {
+func (s *sqliteStore) columns(table string, names ...string) string {
 	out := slices.Clone(names)
 	for i, n := range out {
 		if zero, ok := s.missing[table+"."+n]; ok {
@@ -258,7 +257,7 @@ func hasColumn(db *sql.DB, table, column string) (bool, error) {
 	return n > 0, err
 }
 
-func (s *SQLite) Close() error { return s.db.Close() }
+func (s *sqliteStore) Close() error { return s.db.Close() }
 
 const usageKeyWhere = `cluster = ? AND subject_kind = ? AND subject_namespace = ? AND subject_name = ? AND verb = ? AND api_group = ?
 	AND resource = ? AND subresource = ? AND namespace = ? AND name = ? AND non_resource_url = ?`
@@ -268,13 +267,10 @@ func keyArgs(k rbac.AccessKey) []any {
 		k.Resource, k.Subresource, k.Namespace, k.Name, k.NonResourceURL}
 }
 
-// Flush adds deltas to the stored counts, merges the window delta and saves
-// the cursor, all in one transaction. w carries counters since the last flush.
-// A flush that found the database locked by another connection for longer
-// than busyTimeout fails with an error whose Temporary method reports true.
-// The first flush that carries a cluster identity claims the window; a flush
-// with another identity fails for good and writes nothing.
-func (s *SQLite) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
+// Flush runs the shared flush. One that found the database locked by another
+// connection for longer than busyTimeout fails with an error whose Temporary
+// method reports true.
+func (s *sqliteStore) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
 	err := flush(ctx, s.db, s, s.path, deltas, w, c)
 	if busy(err) {
 		return busyError{err}
@@ -289,11 +285,11 @@ func (busyError) Temporary() bool { return true }
 
 // lockWindow reads the cluster's window. The transaction is immediate, so it
 // holds the database's write lock already.
-func (s *SQLite) lockWindow(ctx context.Context, tx *sql.Tx, cluster string) (rbac.Window, bool, error) {
+func (s *sqliteStore) lockWindow(ctx context.Context, tx *sql.Tx, cluster string) (rbac.Window, bool, error) {
 	return s.readWindow(ctx, tx, cluster)
 }
 
-func (s *SQLite) readUsage(ctx context.Context, tx *sql.Tx, keys []rbac.AccessKey) (map[rbac.AccessKey]rbac.Usage, error) {
+func (s *sqliteStore) readUsage(ctx context.Context, tx *sql.Tx, keys []rbac.AccessKey) (map[rbac.AccessKey]rbac.Usage, error) {
 	out := map[rbac.AccessKey]rbac.Usage{}
 	for _, k := range keys {
 		u := rbac.Usage{AccessKey: k}
@@ -319,7 +315,7 @@ func (s *SQLite) readUsage(ctx context.Context, tx *sql.Tx, keys []rbac.AccessKe
 	return out, nil
 }
 
-func (s *SQLite) writeUsage(ctx context.Context, tx *sql.Tx, rows []rbac.Usage) error {
+func (s *sqliteStore) writeUsage(ctx context.Context, tx *sql.Tx, rows []rbac.Usage) error {
 	for _, u := range rows {
 		gj, _ := json.Marshal(nonNil(u.Groups))
 		cj, _ := json.Marshal(nonNil(u.CommonGroups))
@@ -337,7 +333,7 @@ func (s *SQLite) writeUsage(ctx context.Context, tx *sql.Tx, rows []rbac.Usage) 
 	return nil
 }
 
-func (s *SQLite) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window) error {
+func (s *sqliteStore) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window) error {
 	sources, _ := json.Marshal(nonNil(w.Sources))
 	named, _ := json.Marshal(nonNilNamed(w.NamedResources))
 	gaps, _ := json.Marshal(nonNilGaps(w.Gaps))
@@ -363,7 +359,7 @@ func (s *SQLite) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window) err
 	return err
 }
 
-func (s *SQLite) writeCursor(ctx context.Context, tx *sql.Tx, cluster string, c rbac.Cursor) error {
+func (s *sqliteStore) writeCursor(ctx context.Context, tx *sql.Tx, cluster string, c rbac.Cursor) error {
 	pending, _ := json.Marshal(nonNil(c.Pending))
 	_, err := tx.ExecContext(ctx, `INSERT INTO cursors (cluster, source, position, pending) VALUES (?, ?, ?, ?)
 		ON CONFLICT (cluster, source) DO UPDATE SET position = excluded.position, pending = excluded.pending`,
@@ -375,7 +371,7 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
+func (s *sqliteStore) readWindow(ctx context.Context, q queryer, cluster string) (rbac.Window, bool, error) {
 	w := rbac.Window{Cluster: cluster}
 	var start, end, settled int64
 	var sources, named, gaps, seen string
@@ -417,7 +413,7 @@ func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rba
 	return w, true, nil
 }
 
-func (s *SQLite) Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error) {
+func (s *sqliteStore) Cursor(ctx context.Context, cluster, source string) (rbac.Cursor, error) {
 	c := rbac.Cursor{Source: source}
 	var pending string
 	err := s.db.QueryRowContext(ctx, `SELECT position, pending FROM cursors WHERE cluster = ? AND source = ?`, cluster, source).
@@ -442,8 +438,7 @@ func decodePending(c *rbac.Cursor, pending string) error {
 	return nil
 }
 
-// Cursors returns every cursor saved for the cluster, ordered by source.
-func (s *SQLite) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
+func (s *sqliteStore) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT source, position, pending FROM cursors WHERE cluster = ? ORDER BY source`, cluster)
 	if err != nil {
 		return nil, err
@@ -464,9 +459,7 @@ func (s *SQLite) Cursors(ctx context.Context, cluster string) ([]rbac.Cursor, er
 	return out, rows.Err()
 }
 
-// MoveCursor saves the cursor of source from as that of source to, which
-// loses any cursor it had, and removes it from from, in one transaction.
-func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
+func (s *sqliteStore) MoveCursor(ctx context.Context, cluster, from, to string) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -493,16 +486,13 @@ func (s *SQLite) MoveCursor(ctx context.Context, cluster, from, to string) (err 
 	return tx.Commit()
 }
 
-// Window returns the cluster's stored window, one with only its cluster set
-// when it has none.
-func (s *SQLite) Window(ctx context.Context, cluster string) (rbac.Window, error) {
+func (s *sqliteStore) Window(ctx context.Context, cluster string) (rbac.Window, error) {
 	w, _, err := s.readWindow(ctx, s.db, cluster)
 	return w, err
 }
 
-// Usage returns every stored usage row of the cluster, ordered by key, and its
-// window, read in one transaction so they never come from different flushes.
-func (s *SQLite) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error) {
+// Usage reads the window and the rows in one transaction.
+func (s *sqliteStore) Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, rbac.Window{Cluster: cluster}, err
