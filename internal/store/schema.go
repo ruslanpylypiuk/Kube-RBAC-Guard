@@ -79,6 +79,15 @@ CREATE TABLE IF NOT EXISTS exceptions (
 	reason            TEXT   NOT NULL,
 	created_by        TEXT   NOT NULL,
 	created_at        BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+	cluster        TEXT    NOT NULL PRIMARY KEY,
+	taken_at       BIGINT  NOT NULL,
+	checked_at     BIGINT  NOT NULL,
+	sha256         BLOB    NOT NULL,
+	rbac           BLOB    NOT NULL,
+	workloads      BLOB    NOT NULL,
+	workloads_read BOOLEAN NOT NULL
 );`
 
 const usageKey = `PRIMARY KEY (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,

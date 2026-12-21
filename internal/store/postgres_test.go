@@ -224,8 +224,8 @@ func TestPostgresMigrationsAtOnce(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT count(*) FROM meta`).Scan(&versions); err != nil {
 		t.Fatal(err)
 	}
-	if tables != 5 || versions != 1 {
-		t.Errorf("%d tables and %d meta rows, want 5 and 1", tables, versions)
+	if tables != 6 || versions != 1 {
+		t.Errorf("%d tables and %d meta rows, want 6 and 1", tables, versions)
 	}
 }
 
