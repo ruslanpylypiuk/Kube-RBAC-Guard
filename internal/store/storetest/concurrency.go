@@ -18,12 +18,19 @@ import (
 // writers of one cluster, each with a handle of its own, flush 150 times 50
 // keys as fast as they can. "shared" draws every writer's keys from one 100,
 // "own" gives each writer its own 100. No count, event, gap or cursor is
-// lost, whatever order the flushes take.
+// lost, whatever order the flushes take. SQLite runs one writer at a time,
+// and under -race a flush there takes a quarter of a second, so each writer
+// flushes 20 times: a writer then never waits for the others longer than
+// the collector's three tries.
 func ConcurrentFlushesLoseNothing(t *testing.T, newDB NewDB) {
-	const writers, flushes, keys, pool = 4, 150, 50, 100
+	const writers, keys, pool = 4, 50, 100
 	for _, shared := range []bool{true, false} {
 		t.Run(map[bool]string{true: "shared", false: "own"}[shared], func(t *testing.T) {
 			target := newDB(t)
+			flushes := 150
+			if !store.IsPostgres(target) {
+				flushes = 20
+			}
 			ctx := context.Background()
 			key := func(w, i int) rbac.AccessKey {
 				if shared {
