@@ -122,6 +122,8 @@ Every cluster script runs the same scenario from `hack/lib/demo.sh`: a ServiceAc
 
 `make e2e-k3s-incluster` builds the image, imports it into k3d, and installs the chart once per mode. In file mode it stops the collector pod during the run and makes a watch request while no collector runs. The report must still read that watch as `Used`, which proves the restarted pod resumed from its cursor.
 
+`hack/e2e-stored.sh` compares the report from [stored RBAC](internals/store.md#rbac-snapshots) with the live one, measures what publishing costs the collector, then stops the cluster and checks that the stored report outlives it and is refused past `--max-rbac-age`. Run it after `make build kind-up`, or with `RUNTIME=k3d` after `make k3s-up`. It needs `/usr/bin/time`.
+
 ### k3s on a host
 
 On a Linux host with plain k3s, set the same API server flags in `/etc/rancher/k3s/config.yaml`.
