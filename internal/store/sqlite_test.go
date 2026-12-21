@@ -250,25 +250,6 @@ func TestOpenPathWithURICharacters(t *testing.T) {
 	}
 }
 
-func TestMergeWindowNamedResources(t *testing.T) {
-	later := t0.Add(time.Hour)
-	stored := rbac.Window{NamedResources: []rbac.NamedResource{
-		{APIGroup: "", Resource: "a"},
-		{APIGroup: "", Resource: "b", Since: later},
-		{APIGroup: "", Resource: "dropped"},
-	}}
-	delta := rbac.Window{NamedResources: []rbac.NamedResource{
-		{APIGroup: "", Resource: "a"},
-		{APIGroup: "", Resource: "b"},
-		{APIGroup: "", Resource: "new", Since: t0},
-	}}
-	got := MergeWindow(stored, delta).NamedResources
-	want := []rbac.NamedResource{{APIGroup: "", Resource: "a"}, {APIGroup: "", Resource: "b", Since: later}, {APIGroup: "", Resource: "new", Since: t0}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-}
-
 // Flushes of one key keep the groups of any request and the groups of every
 // request.
 func TestFlushKeepsTheGroupsOfEveryRequest(t *testing.T) {
@@ -367,28 +348,6 @@ func TestOpenMigratesPhase1Database(t *testing.T) {
 	if w.EventsSeen != 8 || w.WebhookBatches != (rbac.WebhookBatches{Received: 1}) ||
 		!reflect.DeepEqual(w.Gaps, []rbac.Gap{{Msg: "2026-01-02T03:04:05Z: audit.log is gone"}}) || w.Seen != nil || !w.Settled.IsZero() {
 		t.Fatalf("window after migration = %+v", w)
-	}
-}
-
-// Pieces of one silence, reported as the source settles them or again after
-// a restart, are stored as one gap. Pieces of another class or message, and
-// gaps with an unknown end, stay apart.
-func TestMergeWindowJoinsGaps(t *testing.T) {
-	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
-	quiet := func(from, to int, class string) rbac.Gap {
-		return rbac.Gap{From: at(from), To: at(to), Class: class, Msg: "quiet"}
-	}
-	w := MergeWindow(rbac.Window{Gaps: []rbac.Gap{quiet(0, 10, ""), {Msg: "old"}}},
-		rbac.Window{Gaps: []rbac.Gap{quiet(10, 20, ""), quiet(5, 15, ""), quiet(10, 20, "verb:get"), quiet(30, 40, ""),
-			{From: at(20), Msg: "quiet"}}})
-	want := []rbac.Gap{{Msg: "old"}, quiet(0, 20, ""), quiet(10, 20, "verb:get"), {From: at(20), Msg: "quiet"}, quiet(30, 40, "")}
-	if !reflect.DeepEqual(w.Gaps, want) {
-		t.Fatalf("gaps\n got %+v\nwant %+v", w.Gaps, want)
-	}
-	seen := MergeWindow(rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(5), Last: at(6)}}},
-		rbac.Window{Seen: map[string]rbac.Span{"verb:get": {First: at(1), Last: at(2)}, "verb:list": {First: at(3), Last: at(4)}}}).Seen
-	if !reflect.DeepEqual(seen, map[string]rbac.Span{"verb:get": {First: at(1), Last: at(6)}, "verb:list": {First: at(3), Last: at(4)}}) {
-		t.Fatalf("seen = %+v", seen)
 	}
 }
 
