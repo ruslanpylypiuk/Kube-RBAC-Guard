@@ -1,10 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +97,81 @@ func TestMergeWindowNamedResources(t *testing.T) {
 				t.Fatalf("got %+v\nwant %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Random window deltas, such as several writers of one cluster flush, merged
+// in every order give one window. Every pattern any delta lists is kept, and
+// starts at the latest of the starts the deltas give it and the ends of the
+// deltas that lack it: a pattern one writer has and another lacks is never
+// dated before the end of that writer's last flush.
+func TestMergeWindowInAnyOrder(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	at := func() time.Time {
+		if rng.IntN(4) == 0 {
+			return time.Time{}
+		}
+		return t0.Add(time.Duration(rng.IntN(30)) * time.Minute)
+	}
+	patterns := []rbac.NamedResource{{Resource: "configmaps"}, {Resource: "secrets"}, {APIGroup: "apps", Resource: "deployments"}}
+	delta := func() rbac.Window {
+		w := rbac.Window{EventsSeen: rng.Int64N(5), EventsCounted: rng.Int64N(5), EventsDenied: rng.Int64N(2),
+			Sources: []string{[]string{"a", "b"}[rng.IntN(2)]}, Settled: at(), Seen: map[string]rbac.Span{}}
+		if rng.IntN(4) != 0 {
+			w.Start = t0.Add(time.Duration(rng.IntN(20)) * time.Minute)
+			w.End = w.Start.Add(time.Duration(rng.IntN(10)) * time.Minute)
+			w.Seen[[]string{"verb:get", "verb:list"}[rng.IntN(2)]] = rbac.Span{First: w.Start, Last: w.End}
+		}
+		for _, p := range patterns {
+			if rng.IntN(2) == 0 {
+				p.Since = at()
+				w.NamedResources = append(w.NamedResources, p)
+			}
+		}
+		for range rng.IntN(3) {
+			w.Gaps = append(w.Gaps, rbac.Gap{From: at(), To: at(), Msg: []string{"a", "b"}[rng.IntN(2)], Quiet: rng.IntN(3) == 0})
+		}
+		return w
+	}
+	for range 1000 {
+		deltas := make([]rbac.Window, 1+rng.IntN(5))
+		starts := map[[2]string]time.Time{}
+		for i := range deltas {
+			deltas[i] = delta()
+			for _, p := range deltas[i].NamedResources {
+				starts[[2]string{p.APIGroup, p.Resource}] = time.Time{}
+			}
+		}
+		var named []rbac.NamedResource
+		for k := range starts {
+			for _, d := range deltas {
+				s := d.End
+				if i := slices.IndexFunc(d.NamedResources, func(n rbac.NamedResource) bool { return n.APIGroup == k[0] && n.Resource == k[1] }); i >= 0 {
+					s = d.NamedResources[i].Since
+				}
+				starts[k] = latest(starts[k], s)
+			}
+			named = append(named, rbac.NamedResource{APIGroup: k[0], Resource: k[1], Since: starts[k]})
+		}
+		slices.SortFunc(named, func(a, b rbac.NamedResource) int {
+			return cmp.Or(cmp.Compare(a.APIGroup, b.APIGroup), cmp.Compare(a.Resource, b.Resource))
+		})
+
+		var want rbac.Window
+		for i, order := range permutations(len(deltas)) {
+			var w rbac.Window
+			for _, d := range order {
+				w = MergeWindow(w, deltas[d])
+			}
+			if i == 0 {
+				want = w
+				if !reflect.DeepEqual(w.NamedResources, named) {
+					t.Fatalf("deltas %+v\ngive patterns\n %+v\nwant\n %+v", deltas, w.NamedResources, named)
+				}
+			} else if !reflect.DeepEqual(w, want) {
+				t.Fatalf("deltas %+v\nin order %v give\n %+v\nin order %v\n %+v", deltas, order, w, permutations(len(deltas))[0], want)
+			}
+		}
 	}
 }
 
