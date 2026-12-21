@@ -22,13 +22,14 @@ func MergeUsage(stored, delta rbac.Usage) rbac.Usage {
 	return out
 }
 
-// MergeWindow folds a flushed window delta into the stored window. Object-name
-// patterns follow the newest flush, each keeping the later of its two start
-// times, so a pattern the collector stopped recording is never reported as
-// recorded for the whole window. Gaps of one kind, class and message that
-// touch are joined, so a source may report a long silence piece by piece, or
-// report the same piece again after a restart. A window that has no cluster
-// identity takes the delta's; Flush has refused a delta with another one.
+// MergeWindow folds a flushed window delta into the stored window. An
+// object-name pattern is never dropped, and its start is the latest start
+// either window gives it, and no earlier than the end of a window that lacks
+// it: a writer that lacks a pattern stored its requests without their names.
+// Gaps of one kind, class and message that touch are joined, so a source may
+// report a long silence piece by piece, or report the same piece again after
+// a restart. A window that has no cluster identity takes the delta's; Flush
+// has refused a delta with another one.
 func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	out := stored
 	out.ClusterUID = cmp.Or(stored.ClusterUID, delta.ClusterUID)
@@ -60,18 +61,57 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 		out.Seen[class] = s
 	}
 
-	since := map[[2]string]time.Time{}
-	for _, n := range stored.NamedResources {
-		since[[2]string{n.APIGroup, n.Resource}] = n.Since
+	out.NamedResources = mergePatterns(stored, delta)
+	return out
+}
+
+// mergePatterns applies MergeWindow's rule for object-name patterns in one
+// pass over the two lists, ordered by group and resource.
+func mergePatterns(stored, delta rbac.Window) []rbac.NamedResource {
+	a, b := ordered(stored.NamedResources), ordered(delta.NamedResources)
+	from := func(n rbac.NamedResource, t time.Time) rbac.NamedResource {
+		n.Since = latest(n.Since, t)
+		return n
 	}
-	out.NamedResources = nil
-	for _, n := range delta.NamedResources {
-		if old, ok := since[[2]string{n.APIGroup, n.Resource}]; ok && old.After(n.Since) {
-			n.Since = old
+	out := slices.Grow([]rbac.NamedResource(nil), len(a)+len(b))
+	for len(a) > 0 && len(b) > 0 {
+		switch c := comparePatterns(a[0], b[0]); {
+		case c < 0:
+			out, a = append(out, from(a[0], delta.End)), a[1:]
+		case c > 0:
+			out, b = append(out, from(b[0], stored.End)), b[1:]
+		default:
+			out, a, b = append(out, from(a[0], b[0].Since)), a[1:], b[1:]
 		}
-		out.NamedResources = append(out.NamedResources, n)
+	}
+	for _, n := range a {
+		out = append(out, from(n, delta.End))
+	}
+	for _, n := range b {
+		out = append(out, from(n, stored.End))
 	}
 	return out
+}
+
+// ordered returns the patterns ordered by group and resource, each once at
+// the latest of its starts. A list in that order already, as every collector
+// sends and MergeWindow stores, is returned as it is.
+func ordered(list []rbac.NamedResource) []rbac.NamedResource {
+	for i := 1; i < len(list); i++ {
+		if comparePatterns(list[i-1], list[i]) >= 0 {
+			list = slices.Clone(list)
+			slices.SortFunc(list, func(a, b rbac.NamedResource) int { return cmp.Or(comparePatterns(a, b), b.Since.Compare(a.Since)) })
+			return slices.CompactFunc(list, func(a, b rbac.NamedResource) bool { return comparePatterns(a, b) == 0 })
+		}
+	}
+	return list
+}
+
+func comparePatterns(a, b rbac.NamedResource) int {
+	if c := cmp.Compare(a.APIGroup, b.APIGroup); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.Resource, b.Resource)
 }
 
 // joinGaps returns one list for one set of gaps, in whatever order they come.
