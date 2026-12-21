@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -603,4 +604,29 @@ func TestUsageReadsOneFlush(t *testing.T) {
 		}
 	}
 	t.Logf("%d consistent reads during %d flushes", reads, flushes)
+}
+
+// A read of a file the collector has created but not yet given a schema
+// matches ErrNoSchema and keeps the database's message.
+func TestReadBeforeTheSchemaIsErrNoSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kbg.db")
+	if err := os.WriteFile(path, nil, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	ctx := context.Background()
+	_, _, uerr := ro.Usage(ctx, "kind")
+	_, cerr := ro.Clusters(ctx)
+	for _, err := range []error{uerr, cerr} {
+		if !errors.Is(err, ErrNoSchema) || !strings.Contains(err.Error(), "no such table") {
+			t.Errorf("read before the schema: %v, want ErrNoSchema with the database's message", err)
+		}
+	}
+	if _, _, err := open(t).Usage(ctx, "kind"); errors.Is(err, ErrNoSchema) {
+		t.Errorf("read of a database with its schema: %v", err)
+	}
 }

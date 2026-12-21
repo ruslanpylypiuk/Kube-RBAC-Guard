@@ -6,7 +6,7 @@ import "context"
 func (s *SQLite) Clusters(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT cluster FROM windows WHERE events_seen > 0 ORDER BY cluster`)
 	if err != nil {
-		return nil, err
+		return nil, noSchema(err)
 	}
 	defer rows.Close()
 	var out []string

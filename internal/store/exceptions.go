@@ -18,6 +18,19 @@ var ErrNoExceptionsTable = errors.New("the database has no exceptions table yet;
 
 func noTable(err error) bool { return err != nil && strings.Contains(err.Error(), "no such table") }
 
+// noSchema marks an error of a read that found no table, keeping its message.
+func noSchema(err error) error {
+	if noTable(err) {
+		return noSchemaError{err}
+	}
+	return err
+}
+
+type noSchemaError struct{ error }
+
+func (e noSchemaError) Unwrap() error      { return e.error }
+func (noSchemaError) Is(target error) bool { return target == ErrNoSchema }
+
 const exceptionColumns = `id, cluster, subject_kind, subject_namespace, subject_name, binding_kind, binding_namespace, binding_name,
 	role_kind, role_namespace, role_name, scope, until_at, reason, created_by, created_at`
 

@@ -391,7 +391,7 @@ func (s *SQLite) readWindow(ctx context.Context, q queryer, cluster string) (rba
 		return w, false, nil
 	}
 	if err != nil {
-		return w, false, err
+		return w, false, noSchema(err)
 	}
 	w.Start, w.End, w.Settled = fromNanos(start), fromNanos(end), fromNanos(settled)
 	for _, f := range []struct {
