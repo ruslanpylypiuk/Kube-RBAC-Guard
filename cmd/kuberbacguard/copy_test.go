@@ -119,8 +119,9 @@ func TestCopyReportsAsTheSource(t *testing.T) {
 	}
 }
 
-// Missing flags are a usage error, and a copy that cannot read its source
-// names it and creates no target.
+// Missing flags are a usage error, and a copy that cannot read its source,
+// or would send a password where none goes, says why, prints no password and
+// creates no target.
 func TestCopyRefusals(t *testing.T) {
 	dir := t.TempDir()
 	from := seedFixture(t)
@@ -134,9 +135,11 @@ func TestCopyRefusals(t *testing.T) {
 		{[]string{"--from", "missing.db", "--to", "new.db"}, 1, "missing.db: no such file or directory"},
 		{[]string{"--from", from, "--to", "new.db"}, 1, `holds no window of cluster "default"; it has clusters fixture (pass --cluster)`},
 		{[]string{"--from", from, "--to", "new.db", "--cluster", "fixture", "--from-password-file", "pw"}, 1, "a password file is for a postgres:// database"},
+		{[]string{"--from", from, "--to", "new.db", "--cluster", "fixture", "--to-password-file", "pw"}, 1, "a password file is for a postgres:// database"},
+		{[]string{"--from", "postgres://krg:hunter2@127.0.0.1/krg", "--to", "new.db"}, 1, "the database URL holds a password"},
 	} {
 		_, stderr, code := kbg(t, dir, append([]string{"copy"}, c.args...)...)
-		if code != c.code || !strings.Contains(stderr, c.want) {
+		if code != c.code || !strings.Contains(stderr, c.want) || strings.Contains(stderr, "hunter2") {
 			t.Errorf("copy %q: exit %d, stderr %q; want %d and %q", c.args, code, stderr, c.code, c.want)
 		}
 	}
