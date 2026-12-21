@@ -1,5 +1,7 @@
 # A tag vX.Y.Z publishes the image, the Helm chart and a GitHub release. A pull
-# request that touches what goes into them builds both and publishes nothing.
+# request that touches what goes into them builds both with a read-only token.
+# Job permissions cannot depend on the event, so the jobs that write run only
+# on tags and the build job only on pull requests.
 name: release
 on:
   push:
@@ -11,24 +13,28 @@ on:
       - Dockerfile
       - .dockerignore
       - charts/**
-permissions:
-  contents: read
+permissions: {}
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/kuberbacguard
   CHARTS: oci://ghcr.io/${{ github.repository_owner }}/charts
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: azure/setup-helm@v4
+          # A release run restores no cache that another run could have written.
+          cache: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - id: version
         run: ./hack/release-version.sh >> "$GITHUB_OUTPUT"
       - name: the tagged commit is on main
@@ -36,26 +42,49 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - run: go test ./...
       - run: make chart-check
-  image:
+  build:
     needs: check
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        if: github.event_name == 'push'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ needs.check.outputs.version }}
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - run: helm package charts/kuberbacguard
+  image:
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # pushes the image, its signature and its attestations
+      id-token: write # gets the short-lived Sigstore certificate that signs and attests
+      attestations: write # stores the attestations on GitHub too
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/build-push-action@v6
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name == 'push' }}
+          push: true
           build-args: VERSION=${{ needs.check.outputs.version }}
           tags: ${{ env.IMAGE }}:${{ needs.check.outputs.version }}
           labels: |
@@ -63,25 +92,55 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.check.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
+      # docs/deploy.md#verify-a-release checks what the steps below push.
+      - name: attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Storage records exist only for organization-owned repositories.
+          create-storage-record: false
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          # The release does not exist yet; publish creates it.
+          upload-release-assets: false
+      - name: attest the SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: sign the image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
   # The chart and the release come last, so neither ever names a missing image.
   publish:
     needs: [check, image]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      packages: write
+      contents: write # creates the GitHub release
+      packages: write # pushes the chart
     env:
       VERSION: ${{ needs.check.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: helm package charts/kuberbacguard
       - name: push the chart
-        if: github.event_name == 'push'
         run: |
           helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
           helm push "kuberbacguard-$VERSION.tgz" "${CHARTS,,}"
       - name: create the GitHub release
-        if: github.event_name == 'push'
         run: gh release create "v$VERSION" "kuberbacguard-$VERSION.tgz" --verify-tag --generate-notes

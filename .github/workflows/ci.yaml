@@ -3,19 +3,27 @@ on:
   push:
     branches: [main]
   pull_request:
-permissions:
-  contents: read
+  # Reruns everything on an idle main, so vulncheck and zizmor report
+  # advisories published since the last push. Only pushes to main save
+  # caches or publish the coverage badge.
+  schedule:
+    - cron: "23 5 * * 1" # Mondays 05:23 UTC
+permissions: {}
 jobs:
   # golangci-lint's govet runs every go vet analyzer, so test has no vet step.
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       coverage: ${{ steps.cover.outputs.total }}
     env:
       # Measured 91.6% across packages on 2026-12-21; raise it as coverage grows.
       COVER_FLOOR: "89.5"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-go
         with:
           cache: test
@@ -33,7 +41,7 @@ jobs:
             echo "::error::coverage ${total}% is below the floor ${COVER_FLOOR}%"
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage
@@ -44,11 +52,13 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # pushes coverage.json to the badges branch
     concurrency:
       group: coverage-badge
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true # zizmor: ignore[artipacked] git push below needs it; the job uploads no artifacts
       - env:
           COVERAGE: ${{ needs.test.outputs.coverage }}
         run: |
@@ -71,14 +81,18 @@ jobs:
           git push origin badges
   lint:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-go
         with:
           cache: lint
           cache-path: ~/.cache/golangci-lint
-      - uses: azure/setup-helm@v4
-      - uses: golangci/golangci-lint-action@v9
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
           # setup-go above caches ~/.cache/golangci-lint, saving on main only.
@@ -88,29 +102,65 @@ jobs:
       - run: make lint-tidy lint-shell lint-actions lint-chart
   vulncheck:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-go
         with:
           cache: vulncheck
       - run: make vulncheck
+  # Audits the workflows; findings go to code scanning and its PR check.
+  zizmor:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # uploads the findings to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+  # Fails a pull request that adds a dependency with a high or critical advisory.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
   fuzz-targets:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       targets: ${{ steps.list.outputs.targets }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: list
         run: echo "targets=$(./hack/fuzz.sh -l | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
   fuzz:
     needs: fuzz-targets
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-go
         with:
           cache: fuzz-${{ matrix.target }}
@@ -118,25 +168,33 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           FUZZTIME: 30s
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: fuzz-failures-${{ matrix.target }}
           path: "**/testdata/fuzz/"
   chart:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: make chart-check
   e2e:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-go
         with:
           cache: e2e
-      - uses: helm/kind-action@v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           install_only: true
       - run: make kind-up e2e

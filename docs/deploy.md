@@ -23,6 +23,32 @@ docker push registry.example.com/kuberbacguard:dev
 
 The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (about 11 MB). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
 
+## Verify a release
+
+Releases after 0.2.0 push three things to GHCR next to the image: a keyless cosign signature, a GitHub artifact attestation of its build provenance, and one of its SPDX SBOM. Each is tied to the release workflow running at the release's tag. Check them with the GitHub CLI and cosign 3 or later:
+
+```bash
+VERSION=0.3.0 # any release after 0.2.0
+IMAGE=ghcr.io/ruslanpylypiuk/kuberbacguard:$VERSION
+WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
+
+# Build provenance
+gh attestation verify "oci://$IMAGE" --repo ruslanpylypiuk/Kube-RBAC-Guard \
+  --signer-workflow "$WORKFLOW" --source-ref "refs/tags/v$VERSION"
+
+# SBOM
+gh attestation verify "oci://$IMAGE" --repo ruslanpylypiuk/Kube-RBAC-Guard \
+  --signer-workflow "$WORKFLOW" --source-ref "refs/tags/v$VERSION" \
+  --predicate-type https://spdx.dev/Document/v2.3
+
+# Signature
+cosign verify "$IMAGE" \
+  --certificate-identity "https://github.com/$WORKFLOW@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+All three name the multi-arch image index, the digest the tag points to. The SBOM lists the linux/amd64 image; the arm64 image is built from the same modules.
+
 ## File mode
 
 ```bash
@@ -513,4 +539,4 @@ groups:
 1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide.
 2. After that is merged, tag the commit on `main`: `git tag v0.2.0 && git push origin v0.2.0`.
 
-The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image, the chart and a GitHub release.
+The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image with its [signature and attestations](#verify-a-release), the chart and a GitHub release.
