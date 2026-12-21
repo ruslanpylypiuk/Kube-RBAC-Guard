@@ -1,0 +1,226 @@
+# Verdicts
+
+A verdict is what the tool concludes about one permission: was it used, and if no use was recorded, can the tool stand behind "unused"?
+
+The tool treats the two possible mistakes differently. Keeping a permission that nobody needs costs you a missed cleanup. Calling a needed permission `Unused` can break a workload the day you act on it. So every rule on this page leans one way. When the audit log could have missed a use, the verdict is `Unobservable`, and nothing is proposed.
+
+The analysis is `analyze.Analyze` in [`internal/analyze/analyze.go`](../../internal/analyze/analyze.go). It is a pure function of the RBAC snapshot, the usage rows, the window, and the options. The tables that say what the log cannot show are in [`internal/analyze/tables.go`](../../internal/analyze/tables.go).
+
+## The five verdicts
+
+| Verdict | Meaning | Proposed for removal |
+|---|---|---|
+| `Used` | The log shows at least one request that this permission allowed | No |
+| `Unused` | The permission was held and observable for the whole window, and no request used it | Yes |
+| `Unobservable` | No use was recorded, and the log could have missed one. The reason is stated | No |
+| `Excepted` | It would read `Unused`, and an active exception keeps it | No |
+| `Redundant` | Applies to a whole grant. Every request it allowed was also allowed by another grant that stays | Yes, while the other grant stays |
+
+`rbac.Verdict` in [`internal/rbac/types.go`](../../internal/rbac/types.go) is a closed set. Its zero value is invalid and refuses to marshal, so a finding that was never given a verdict cannot reach a report as an empty string that a script might read as "fine".
+
+## What gets a verdict
+
+RBAC objects are not the unit of analysis. Three smaller units are.
+
+- A grant is one rule that one binding gives one subject. `rbac.ExpandGrants` in [`internal/rbac/grants.go`](../../internal/rbac/grants.go) produces one grant per subject, per binding, per rule of the bound role. A binding to a role that does not exist grants nothing and produces no grant. Those bindings are listed separately as dangling.
+- A permission is one element of a rule's cross product: one verb on one resource of one API group, or one verb on one non-resource URL (`expand`). The rule `verbs: [get, list]` on `resources: [pods, secrets]` holds four permissions.
+- A finding is a grant with its verdict, the verdict of each of its permissions, and the reasons.
+
+Verdicts are per permission because rules are usually only partly used. A rule that grants `get`, `list`, and `delete` on secrets to a subject that only ever reads them should be narrowed, not kept whole and not removed whole.
+
+## Matching requests to grants
+
+`newPass` matches each usage row to the grants that allowed it. Four checks apply, and each mirrors what the API server does.
+
+| Check | Code | Mirrors |
+|---|---|---|
+| The grant's subject is the requester. For a group grant, the requester was seen in that group | `byUser` and `byGroup` in `newPass` | The authorizer's subject match |
+| The binding's scope admits the request. A RoleBinding applies only to resource requests in its own namespace | `Grant.InScope` | RoleBinding scope |
+| The rule allows the request | `rbac.RuleAllows` | The RBAC authorizer's `RuleAllows` |
+| The same, for each permission of the rule alone | `tuple.rule` and `RuleAllows` | The same |
+
+`RuleAllows` and its helpers in [`internal/rbac/match.go`](../../internal/rbac/match.go) are copied from Kubernetes v1.37.0, with attribution, because that package cannot be imported as a library. Only the input struct differs. A second implementation of wildcard, subresource, and `resourceNames` matching would disagree with the API server somewhere, and any disagreement in the strict direction is a false `Unused`.
+
+Group membership comes from the audit events, not from the identity provider. Each usage row records the groups the requester had. A grant to a group is matched against the rows of every requester seen in that group.
+
+## The order of the decision
+
+`permissions` gives each permission its verdict by the first test that applies.
+
+1. A request used it. The verdict is `Used`.
+2. There is any reason the log could have missed a use. The verdict is `Unobservable`, with the reasons.
+3. An active exception covers it. The verdict is `Excepted`.
+4. The analysis is held. The verdict is `Unobservable`, with the hold reason.
+5. Otherwise the verdict is `Unused`.
+
+`Unused` is the last line. A permission reaches it only by passing every other test.
+
+The order of steps 2 and 3 is deliberate. An exception never hides a reason. A permission the log cannot vouch for reads `Unobservable` whether or not someone excepted it, so removing the exception later cannot turn it into a removal candidate by surprise.
+
+`classify` gives the grant the verdict of its most significant permission: `Used` if any permission was used, else `Unobservable` if any has a reason or is held, else `Excepted` if any is excepted, else `Unused`. A grant reads `Unused` only when every one of its permissions does.
+
+## Rules that prevent a false Unused
+
+The rules fall into six groups, by where the doubt comes from. Each rule names its code and the reason it exists.
+
+### Counting: when in doubt, count
+
+These rules act while events are read. They are in [`internal/audit/normalize.go`](../../internal/audit/normalize.go).
+
+| Situation | Rule | Why |
+|---|---|---|
+| An event has no audit ID, so its stages cannot be paired | `Normalize` counts it at every counted stage | Counting twice raises a count. Skipping could hide the only use |
+| The set of in-flight requests is full | The oldest ID is evicted, and that request's later stage counts again | The same |
+| `get` on `pods/exec`, `pods/attach`, or `pods/portforward` | `impliedChecks` also counts `create` on the same subresource | The API server runs a second authorization for `create` on these connections and does not log it |
+| A `patch` or `update` answered `201`, or one whose status code is missing | `createdObject` also counts `create` | Server-side apply and some updates create a missing object after a second check for `create`. The `201` is the only trace |
+| An impersonated request | The request is credited to the impersonated user. The impersonator is credited with `impersonate` on each impersonated attribute (`impersonation`) | Both grants were needed. Crediting only one would make the other read `Unused` |
+| A request path with percent-encoding or a query string | `NonResourcePath` decodes the path and drops the query | RBAC matches the decoded path. `/api/%76%31` is a use of `/api/v1` |
+| A log line cut short by the log service | `audit.Decode` counts it as allowed when the user, verb, and resource survive | [Truncated lines](sources.md#truncated-lines) |
+| Counts are stored but the cursor is not, or the reverse | Cannot happen. Both commit in one transaction | [Flush](store.md#flush) |
+
+A request counts only when its `authorization.k8s.io/decision` annotation says `allow`. A request the authorizer refused used no permission.
+
+### What the log never shows
+
+Some permissions are checked without leaving an audit record credited to the subject. For these, zero recorded uses is the expected result whether or not the permission is needed. `tupleSpots`, `carriedSpots`, and `platformSpots` in `tables.go` find them.
+
+| Permission | Table | Why the log does not show it |
+|---|---|---|
+| The verbs `bind`, `escalate`, `use`, `approve`, `sign`, `attest`, and `request-serviceaccounts-token-audience` | `unobservableVerbs` | Each is checked inside another request, such as writing a binding or approving a certificate. It is never the verb of a logged request |
+| Constrained impersonation verbs (`impersonate:` and `impersonate-on:` prefixes) | `unobservableVerbs` | Checked inside an impersonated request. They are credited when the event names the constraint, and a literal verb in a rule stays unobservable |
+| Any other verb that is not a request verb | `requestVerbs` | The audit log credits only `get`, `list`, `watch`, `create`, `update`, `patch`, `delete`, `deletecollection`, and `impersonate`. A custom verb is checked by some other component |
+| `*` as the verb, on a resource where one of the verbs above applies | The `Scope` column of `unobservableVerbs` | The wildcard includes the unobservable verb. Only that part of the wildcard is marked |
+| `nodes/metrics`, `nodes/stats`, `nodes/log`, `nodes/spec`, `nodes/checkpoint`, `nodes/pods`, `nodes/configz`, `nodes/healthz` | `unobservableResources` | The kubelet checks them with a SubjectAccessReview. At Metadata level that review has no body in the log, so the subject is not credited |
+| `nodes/proxy` | `unobservableResources` | Access through the API server is logged. Direct access to the kubelet is not |
+| Every non-resource URL | `delegatedURL` in `blindSpots` | A server that delegates authorization to the API server, such as kube-rbac-proxy or a controller's metrics endpoint, checks its own paths with a SubjectAccessReview. The log credits that review to the server, without the path |
+| `update` on `*/finalizers`, `create` on `endpoints/restricted`, and three CertificateSigningRequest subresources | `carriedResources` | Admission or a controller checks them inside another write by the same subject |
+| On EKS: the requests the EKS audit policy does not log | `platformRows` | The platform's policy logs them at level `None`. The rows apply only when the window has an `eks:` source |
+
+Two details show how the tables stay narrow, so that they do not turn everything `Unobservable`.
+
+- A non-resource URL that was requested still reads `Used`. The rule only stops an unseen URL from reading `Unused`.
+- A carried check runs only inside its carrier request, and the carrier is logged. So `carriedSpots` marks the permission only once the subject made a carrier write in the grant's scope. With no such write in the window, the check never ran, and `Unused` stands.
+
+### Classes of request that went missing
+
+`silences` in `tables.go` handles a log that delivers most requests and silently lacks one kind.
+
+- A class gap that a source recorded inside the window makes every permission with that verb `Unobservable`, with the gap's times in the reason.
+- On a platform that can drop a class (`classTracked`, today EKS), a class with no event at all in the window does the same.
+
+A `*` verb is marked for the missing verb only (`silenceSpots`).
+
+### Rules about the whole grant
+
+Three reasons apply to every permission of a grant at once.
+
+| Rule | Code | Why |
+|---|---|---|
+| The binding or the role was created after the window started | `lifetimeReason` | The grant existed for only part of the window. "Unused for seven days" is false for a grant that is two hours old. The later of the two creation times counts |
+| The rule has `resourceNames`, and object names were not recorded for the whole window | `nameReason` | A named grant can only match rows that carry a name ([Object names](window.md#object-names)) |
+| The grant's subject, namespace, or rule holds a NUL or bytes that are not UTF-8 | `textReason` | Usage keys are escaped to text, so no key can ever match such a grant ([Keys are text](store.md#keys-are-text)) |
+
+### Rules about the whole window
+
+Two reasons apply to every grant in the cluster. Both use `Window.Coverage`, which splits the window into covered, unread, and quiet time ([Gaps](window.md#gaps)).
+
+The first is a log that went unread for too long. `unreadReason` makes everything `Unobservable` when the unread time is more than half of the time the log should hold, which is the window's span minus its quiet time. Past that point, an `Unused` verdict would rest more on what was not read than on what was.
+
+A smaller unread gap does not change verdicts. Every restart of a collector leaves a short one, and turning the whole report `Unobservable` for each would make the tool useless. A smaller gap is reported two ways instead. The report's confidence lines list it. And `unreadNotes` adds a note to each subject that made requests both before and after the gap, since a use of its unused permissions inside the gap would not show.
+
+The second is a log that covers less than the idle threshold. `shortReason` makes everything `Unobservable` when the covered time is shorter than `Options.Idle`. `Unused` claims no use for the whole threshold, and a log that covers less cannot show that. Only covered time counts, so a cluster that was off for most of the window does not qualify by its calendar span. The web UI sets `Idle` from its 3, 7, and 30 day presets. `report` and `generate` set no threshold and analyze the stored window as it is.
+
+### Requests that seen requests imply
+
+Some requests happen rarely by design, and a healthy workload can go a whole window without making them. `noteWatch` and `noteUpkeep` recognize two such patterns from the requests that were seen.
+
+| Seen in the window | Implied | Why |
+|---|---|---|
+| A `watch` on a resource | `list` on the same resource | Clients list before they watch, at startup and when a watch expires. A window with no restart shows the watch alone. Remove `list`, and the workload fails at its next restart |
+| A `get` and an `update` of the same object by the same subject | `create` on that resource | Leader election and create-or-update logic get an object, update it, and create it only when it is missing. Remove `create`, and the workload fails the next time the object is deleted or the cluster is rebuilt |
+
+An implied permission reads `Unobservable` with that explanation (`impliedReasons`), and a narrowed rule keeps it.
+
+### Hold: the inputs are too old to act on
+
+A verdict compares two inputs read at different times: the audit log and the RBAC snapshot. If they are far apart, a grant added after the log ended has no request in the log and would read `Unused`.
+
+`Options.Hold` carries the reasons to propose nothing. With a hold, every permission that would read `Unused` reads `Unobservable`, no grant is marked `Redundant`, and no rule edit or plan is produced. The callers set it, because the analysis has no clock.
+
+| Hold | Set by | Condition |
+|---|---|---|
+| Audit lag | `report.AuditLag`, called by `report`, `generate`, and `serve` | The window ends more than `--max-audit-lag` (15 minutes by default) before RBAC was read |
+| Stale RBAC | `Server.held` in [`internal/ui/ui.go`](../../internal/ui/ui.go) | The UI's last good RBAC read is older than `--max-rbac-age` (15 minutes by default), and reads have failed since |
+
+RBAC read from `--snapshot-file` has no known read time, so neither check runs. The report says so in a confidence line (`report.FromFile`).
+
+## No report at all
+
+In two cases the tool refuses to produce verdicts, because every permission would read `Unused` for a reason that has nothing to do with usage. Both are in `inputs.load` in [`cmd/kuberbacguard/report.go`](../../cmd/kuberbacguard/report.go).
+
+- The store has no events for the cluster name. This is nearly always a wrong `--cluster`, and the error lists the names the database does hold.
+- Events were seen and none credited a request (`report.NothingCounted`). This is what a log without the authorizer's decision annotation looks like, or a log read from the wrong place.
+
+The UI shows the same message instead of a view (`Loader.Fetch`).
+
+## What is never proposed
+
+Some findings keep their verdict and still produce no proposal.
+
+- Built-in roles and bindings get no proposal. A role or binding with the label `kubernetes.io/bootstrapping=rbac-defaults` or the annotation `rbac.authorization.kubernetes.io/autoupdate=true` is managed by Kubernetes. The API server restores it at restart, and cluster components depend on it. `suggest` proposes no edit to it, and `removals` leaves its bindings out.
+- A rule that other bindings use stays. One role can be bound many times. `locate` groups every grant that reaches the same physical rule, including through aggregated ClusterRoles. `suggest` proposes removing a rule only when every grant at that location reads `Unused`. If one subject never uses a rule that another subject needs, the finding says to remove the first subject from its binding, and the rule stays in the role.
+- Control-plane identities are hidden by default. `exclusions` in `tables.go` lists them: the system components, nodes, ServiceAccounts in `kube-system`, and members of `system:masters`. Hiding changes no verdict. `--include-system` shows them.
+
+## Excepted
+
+An exception is a person's statement that a permission is needed although the log shows no use, such as one used only by a disaster recovery runbook. `rbac.Exception` in [`internal/rbac/exception.go`](../../internal/rbac/exception.go) has a target, an optional end time, a reason, and an author.
+
+The target names a subject and one of four scopes: one permission of one rule, one rule, one binding, or everything the subject holds.
+
+`except` applies exceptions with two limits.
+
+- An exception changes a verdict only from `Unused` to `Excepted`. It never touches `Used` or `Unobservable`.
+- The caller drops lapsed exceptions before the analysis (`rbac.ActiveExceptions`). A lapsed exception stops protecting, and the permission becomes a candidate again.
+
+When several exceptions cover one permission, the one that lasts longest is reported, so you can see when the permission next becomes a candidate.
+
+A narrowed rule keeps every excepted permission. `--ignore-exceptions` on `report` and `generate` shows the verdicts as they would be without any.
+
+## Redundant
+
+A subject often holds the same permission twice: through its own binding and through a group, or through two roles that overlap. `markRedundant` finds grants that could go without the subject losing anything.
+
+A grant is marked `Redundant` only if all of the following hold.
+
+- It reads `Used`, and none of its permissions has a reason. An `Unobservable` part could be the only source of something the log cannot see.
+- Every usage row it matched is also allowed by another grant.
+- That other grant is not itself marked `Redundant`. Grants are visited least-used first, and a grant is marked only while its covers are still standing, so every request keeps at least one grant.
+- If the other grant is to a group, the subject was in that group on every request of that key (`CommonGroups`), not on some. Group membership can differ between tokens of the same user. A group the user was in only some of the time does not cover the rest.
+
+Nothing is marked `Redundant` while the analysis is held.
+
+## From verdicts to proposals
+
+`suggest` turns verdicts into rule edits.
+
+- `RemoveRule` when every grant at the rule's location reads `Unused`.
+- `NarrowRule` otherwise, when narrowing changes something. `narrow` keeps every permission that is `Unobservable` or `Excepted` exactly as written, wildcards included. It replaces each used permission with the request shapes that were seen. It keeps implied requests. It drops the rest.
+
+A narrowed rule therefore never loses anything the tool could not observe. [Report, generated roles, and the web UI](report-generate-ui.md) describes how proposals are shown and applied.
+
+## What the rules do not cover
+
+The rules above remove the doubts the tool can detect. These are the ones it cannot, and what it tells you instead.
+
+| Limit | What the tool does |
+|---|---|
+| A permission used less often than the window is long, such as by a monthly CronJob | The first confidence line of every report states the window's length and this exact risk. Use an exception for a known rare use |
+| The audit policy skips some requests on a self-managed cluster | A confidence line states that the policy must log every request at Metadata level. The tool cannot read your policy. Only the EKS policy is in `platformRows` |
+| An unread gap shorter than half of the window | A confidence line, and a note on each subject active on both sides of the gap. No verdict changes |
+| Webhook batches that were rejected or throttled on every attempt | A confidence line with the count. No gap, and no verdict changes |
+| EKS records that arrived later than `--late` minus `--margin` | A warning in the collector's log when records approach the bound |
+| Fewer than half of the requests lacked an authorizer decision | Counted in the window. A warning appears only above half (`report.Uncredited`) |
+| RBAC read from a file | No lag check is possible. A confidence line says that a grant changed after the log's end reads `Unused` |
+| A resource permission that some server checks through a SubjectAccessReview, other than the kubelet's | Not in the tables. The tables cover the kubelet's resources and all non-resource URLs |
+
+Read the confidence lines before you act on a report. They are the part of the output that tells you how far the `Unused` verdicts can be trusted for this particular window.
