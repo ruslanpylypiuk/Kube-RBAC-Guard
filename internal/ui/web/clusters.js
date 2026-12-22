@@ -5,18 +5,19 @@ import { lengthOf } from './model.js';
 import { loadClusters } from './data.js';
 
 /* A cluster's two ages in words: its stored RBAC's, and how far its log ends before that. */
-function ages(c) {
-  if (!c.rbacCheckedAt) return 'No view: no RBAC is stored';
+export function ages(c) {
+  if (!c.rbacCheckedAt) return ['No view: no RBAC is stored'];
   const rbac = c.rbacAge == null ? 'RBAC of unknown age' : `RBAC read ${c.rbacAge < 60 ? 'under a minute' : lengthOf(c.rbacAge * 1000)} ago`;
   const log = c.auditLag == null ? 'no log yet' : c.auditLag < 60 ? 'log as recent' : `log ${lengthOf(c.auditLag * 1000)} behind`;
-  return `${c.held ? 'Nothing proposed: ' : ''}${rbac}, ${log}`;
+  return [rbac, log];
 }
-export const clusterRows = (list, current) => list.map(c =>
+/* The overview first, then the clusters. */
+export const clusterRows = (list, current) => !list.length ? '<li class="none">No collector has stored a cluster in this database yet.</li>'
+  : `<li><button type="button" data-cluster=""${current ? '' : ' aria-current="true"'}><i></i><span><b>All clusters</b><small>Which need attention</small></span></button></li>` + list.map(c =>
   `<li><button type="button" data-cluster="${esc(c.name)}"${c.name === current ? ' aria-current="true"' : ''}${c.held ? ` title="${esc(c.held.reasons.join('. '))}"` : ''}>`
-  + `<i class="${c.held ? 'held' : ''}"></i><span><b>${esc(c.name)}</b><small>${esc(ages(c))}</small></span></button></li>`).join('')
-  || '<li class="none">No collector has stored a cluster in this database yet.</li>';
+  + `<i class="${c.held ? 'held' : ''}"></i><span><b>${esc(c.name)}</b><small>${esc((c.held && c.rbacCheckedAt ? 'Nothing proposed: ' : '') + ages(c).join(', '))}</small></span></button></li>`).join('');
 
-/* popover is the page's own. current() is the cluster shown, and open(name) shows another. */
+/* popover is the page's own. current() is the cluster shown, '' for the overview of them all, and open(name) shows another. */
 export function mountSwitcher(popover, current, open) {
   const name = $('#cluster'), root = document.createElement('div');
   root.className = 'clusters';

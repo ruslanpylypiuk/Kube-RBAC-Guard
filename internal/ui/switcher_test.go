@@ -27,14 +27,18 @@ func TestSwitcherRows(t *testing.T) {
 		{Name: "<c>", Held: &Held{Reasons: []string{"There is no view"}}},
 		{Name: "d", RBACCheckedAt: t0, Held: &Held{Reasons: []string{"dated later"}}},
 	}
-	var got struct{ Rows, Empty string }
+	var got struct{ Rows, Overview, Empty string }
 	runModel(t, list, `globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
 const { clusterRows } = await import(`+moduleURL(t, "clusters.js")+`);
-out({ Rows: clusterRows(view, 'b'), Empty: clusterRows([], '') });`, &got)
+out({ Rows: clusterRows(view, 'b'), Overview: clusterRows(view, ''), Empty: clusterRows([], '') });`, &got)
 	rows := strings.Split(strings.TrimSuffix(got.Rows, "</li>"), "</li>")
-	if len(rows) != len(list) {
+	if len(rows) != len(list)+1 || !strings.Contains(rows[0], `data-cluster="">`) || !strings.Contains(rows[0], "All clusters") {
 		t.Fatalf("%d rows: %s", len(rows), got.Rows)
 	}
+	if !strings.Contains(got.Overview, `data-cluster="" aria-current="true"`) || strings.Count(got.Overview, "aria-current") != 1 {
+		t.Errorf("on the overview: %s", got.Overview)
+	}
+	rows = rows[1:]
 	for i, want := range [][]string{
 		{`data-cluster="a">`, `<i class="">`, "RBAC read under a minute ago, log as recent"},
 		{`data-cluster="b" aria-current="true" title="why. and why"`, `<i class="held">`, "Nothing proposed: RBAC read 2h 24m ago, log 3h 5m behind"},
@@ -84,7 +88,7 @@ func TestPreloadIsTheFirstRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got [][2]string
+	var got [][3]string
 	runModel(t, map[string]string{"boot": string(boot)}, `globalThis.localStorage = { getItem: () => null };
 globalThis.matchMedia = () => ({ matches: false });
 let asked;
@@ -94,19 +98,19 @@ const res = [];
 for (const [all, hash, idle, cluster] of [
   [false, '', '7d', ''], [false, '#idle=all&cluster=a', '', ''], [false, '#idle=3d', '3d', ''],
   [true, '', '7d', null], [true, '#cluster=prod%2Feu%26x', '7d', 'prod/eu&x'], [true, '#cluster=a&idle=all', '', 'a']]) {
-  let link;
-  globalThis.document = { documentElement: { dataset: all ? { allClusters: '' } : {} }, createElement: () => (link = {}), head: { append() {} } };
+  const links = [];
+  globalThis.document = { documentElement: { dataset: all ? { allClusters: '' } : {} }, createElement: () => ({}), head: { append: l => links.push(l) } };
   globalThis.location = { hash };
   (0, eval)(view.boot);
   await (cluster === null ? D.loadClusters() : D.loadView(idle, '', cluster));
-  res.push([link.href, asked]);
+  res.push([links.filter(l => l.as === 'fetch').map(l => l.href).join(' '), asked, links.filter(l => l.as !== 'fetch').map(l => l.href).join(' ')]);
 }
 out(res);`, &got)
-	want := []string{"api/v1/view?idle=7d", "api/v1/view", "api/v1/view?idle=3d", "api/v1/clusters",
-		"api/v1/view?idle=7d&cluster=prod%2Feu%26x", "api/v1/view?cluster=a"}
-	for i, w := range want {
-		if i >= len(got) || got[i] != [2]string{w, w} {
-			t.Errorf("case %d: preloaded and asked %q, want %q", i, got, w)
+	// the overview's files are for a page of every cluster only
+	for i, want := range [][2]string{{"api/v1/view?idle=7d"}, {"api/v1/view"}, {"api/v1/view?idle=3d"}, {"api/v1/clusters", "fleet.css fleet.js"},
+		{"api/v1/view?idle=7d&cluster=prod%2Feu%26x", "fleet.css"}, {"api/v1/view?cluster=a", "fleet.css"}} {
+		if i >= len(got) || got[i] != [3]string{want[0], want[0], want[1]} {
+			t.Errorf("case %d: preloaded, asked and loaded beside it %q, want %q", i, got, want)
 		}
 	}
 }

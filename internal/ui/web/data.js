@@ -33,8 +33,12 @@ async function get(url, etag = '') {
   return res;
 }
 
-/* Resolves to { clusters, all }: what the server serves, with how old each cluster's data is. */
-export const loadClusters = async () => (await get(CLUSTERS_URL)).json();
+/* Resolves to { clusters, all, counting, auth }: what the server serves, with how old each cluster's data is and, on a page
+   of every cluster, its summary. counting is set while the server still counts one. */
+export async function loadClusters() {
+  const res = await get(CLUSTERS_URL);
+  return { ...await res.json(), auth: res.headers.get('X-KRG-Auth') || 'none' };
+}
 
 /* Resolves to { view, sig, etag, auth, readOnly }. idle is one of the server's presets, or '' for the whole window; cluster
    is '' on a page of one cluster, here and below. Given the entity tag of the view the page holds, view is null while the
