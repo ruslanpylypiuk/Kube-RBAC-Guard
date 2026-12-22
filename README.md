@@ -6,13 +6,7 @@
 
 **Find the Kubernetes RBAC permissions nobody uses, from what your cluster actually did.**
 
-<img src="docs/images/ui-map.png" width="100%" alt="The web UI in its dark theme: a map of one cluster's workloads by namespace. Each has a ring that shows its share of unused permissions, and a triangle marks dangerous access.">
-
-<sub>Every workload of a cluster. The amber part of a ring is the share of its permissions that went unused, and a triangle marks dangerous access.</sub>
-
-<img src="docs/images/ui-finding.png" width="100%" alt="A ServiceAccount is selected. The map shows its RoleBinding and Role with the used verbs in green and the unused ones in amber, and the panel lists its dangerous permissions with the action for each.">
-
-<sub>One ServiceAccount: how it gets each permission, what it used, and which dangerous ones to remove.</sub>
+**[Documentation](https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/)**
 
 <pre>
 ✅ Built on audit logs          ✅ Read-only, no cluster writes    ✅ Single static binary
@@ -42,6 +36,14 @@
   <a href="docs/architecture.md">Architecture</a> •
   <a href="https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/">Docs</a>
 </p>
+
+<img src="docs/images/ui-map.png" width="100%" alt="The web UI in its dark theme: a map of one cluster's workloads by namespace. Each has a ring that shows its share of unused permissions, and a triangle marks dangerous access.">
+
+<sub>Every workload of a cluster. The amber part of a ring is the share of its permissions that went unused, and a triangle marks dangerous access.</sub>
+
+<img src="docs/images/ui-finding.png" width="100%" alt="A ServiceAccount is selected. The map shows its RoleBinding and Role with the used verbs in green and the unused ones in amber, and the panel lists its dangerous permissions with the action for each.">
+
+<sub>One ServiceAccount: how it gets each permission, what it used, and which dangerous ones to remove.</sub>
 
 &nbsp;
 
