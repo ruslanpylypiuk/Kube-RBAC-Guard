@@ -210,9 +210,7 @@ func (f *Fleet) infos(ctx context.Context) ([]store.ClusterInfo, error) {
 	return nil, dbError(f.DB, err)
 }
 
-// fetch reads a cluster's inputs, its RBAC as its collector stored it. RBAC
-// comes first: read after the usage, it could hold a grant made and used
-// between the two reads, which would look unused.
+// fetch reads a cluster's inputs, its RBAC as its collector stored it.
 func (f *Fleet) fetch(ctx context.Context, cluster string) (Inputs, error) {
 	in := Inputs{Cluster: cluster, Workloads: []kube.Workload{}, At: f.Now().UTC()}
 	st, err := store.OpenReadOnly(f.DB, store.PasswordFile(f.PasswordFile))
@@ -220,25 +218,24 @@ func (f *Fleet) fetch(ctx context.Context, cluster string) (Inputs, error) {
 		return Inputs{}, dbError(f.DB, err)
 	}
 	defer st.Close()
-	stored, found, err := st.Snapshot(ctx, cluster)
+	var stored store.StoredSnapshot
+	in.Usage, in.Window, err = store.UsageAfter(ctx, st, cluster, func(ctx context.Context) (err error) {
+		var found bool
+		if stored, found, err = st.Snapshot(ctx, cluster); err == nil && !found {
+			err = &readError{what: "the cluster's RBAC", err: errors.New(noStoredRBAC)}
+		}
+		return err
+	})
 	if err != nil {
 		return Inputs{}, dbError(f.DB, err)
 	}
-	usage, window, err := st.Usage(ctx, cluster)
-	if err != nil {
-		return Inputs{}, dbError(f.DB, err)
-	}
-	in.Window = window
-	if window.EventsCounted == 0 {
+	if in.Window.EventsCounted == 0 {
 		return in, nil
-	}
-	if !found {
-		return Inputs{}, &readError{what: "the cluster's RBAC", err: errors.New(noStoredRBAC)}
 	}
 	if in.Exceptions, err = st.Exceptions(ctx, cluster); err != nil {
 		return Inputs{}, dbError(f.DB, err)
 	}
-	in.Usage, in.Snapshot, in.WorkloadsRead = usage, stored.RBAC, stored.WorkloadsRead
+	in.Snapshot, in.WorkloadsRead = stored.RBAC, stored.WorkloadsRead
 	if stored.Workloads != nil {
 		in.Workloads = stored.Workloads
 	}
