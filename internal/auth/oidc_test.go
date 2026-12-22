@@ -572,3 +572,36 @@ func TestOIDCConfig(t *testing.T) {
 		}
 	}
 }
+
+// A browser drops a cookie over 4,096 bytes of name and value, so a sealed
+// value either fits or is refused before it is set.
+func TestOIDCSealedCookieFitsABrowser(t *testing.T) {
+	const browserMax = 4096
+	f := newOIDC(t, nil)
+	for _, name := range []string{loginCookie, sessionCookie} {
+		largest := strings.Repeat("x", 2998) // 3,000 bytes of JSON with its quotes
+		v, err := f.o.sealer.seal(name, largest)
+		if err != nil {
+			t.Fatalf("%s: 3,000 bytes refused: %v", name, err)
+		}
+		if n := len(name) + len(v); n > browserMax {
+			t.Errorf("%s: %d bytes of name and value, over %d", name, n, browserMax)
+		}
+		var got string
+		if err := f.o.sealer.open(name, v, &got); err != nil || got != largest {
+			t.Errorf("%s: the largest value does not open: %v", name, err)
+		}
+		if _, err := f.o.sealer.seal(name, largest+"x"); err == nil {
+			t.Errorf("%s: 3,001 bytes sealed", name)
+		}
+	}
+
+	long := "/?focus=" + strings.Repeat("a", 2500)
+	if w := f.signIn(long, alice); w.Code != http.StatusFound || w.Header().Get("Location") != long {
+		t.Errorf("sign-in from a long address: %d %.80q", w.Code, w.Header().Get("Location"))
+	}
+	w := f.get("/auth/login?rd=/" + strings.Repeat("a", browserMax))
+	if w.Code != http.StatusInternalServerError || cookieFrom(w, loginCookie) != nil || !strings.Contains(w.Body.String(), "too large") {
+		t.Errorf("sign-in from an address no cookie can hold: %d %.80q", w.Code, w.Body)
+	}
+}

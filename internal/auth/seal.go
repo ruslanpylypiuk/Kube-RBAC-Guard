@@ -30,10 +30,18 @@ func newSealer(key []byte) (*sealer, error) {
 	return &sealer{aead: aead}, nil
 }
 
+// maxPlain bounds what a cookie holds. A browser drops a cookie over 4,096
+// bytes of name and value; 3,000 bytes seal to 4,038 characters, which leaves
+// 58 for the name.
+const maxPlain = 3000
+
 func (s *sealer) seal(name string, v any) (string, error) {
 	plain, err := json.Marshal(v)
 	if err != nil {
 		return "", err
+	}
+	if len(plain) > maxPlain {
+		return "", fmt.Errorf("cookie %s is too large: %d bytes, at most %d", name, len(plain), maxPlain)
 	}
 	nonce := make([]byte, s.aead.NonceSize(), s.aead.NonceSize()+len(plain)+s.aead.Overhead())
 	rand.Read(nonce)
