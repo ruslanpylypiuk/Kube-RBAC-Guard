@@ -35,7 +35,7 @@ export function mountSwitcher(popover, current, open) {
   async function refresh() {
     try {
       const { clusters } = await loadClusters();
-      rows = () => clusterRows(clusters, current());
+      rows = () => `<li><button type="button" data-cluster=""${current() ? '' : ' aria-current="true"'}><i></i><span><b>All clusters</b><small>The overview</small></span></button></li>` + clusterRows(clusters, current());
     } catch (err) {
       rows = () => `<li class="none">${esc(err.message || err)}</li>`;
     }

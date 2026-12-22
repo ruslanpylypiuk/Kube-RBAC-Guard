@@ -178,7 +178,8 @@ function redraw() {
   drawMap(mapEl, L);
   roveAfterDraw();
   zoomReadout();
-  $('#crumb').hidden = !L.single;
+  $('#crumb').hidden = !L.single && !ALL;
+  if (ALL) $('#up').lastChild.textContent = L.single ? 'All namespaces' : 'All clusters';
   focusKey = null; focusEl = null;
   applySearch();
   applyFocus();
@@ -931,7 +932,7 @@ async function removeException(button) {
 }
 
 /* ---------- controls ---------- */
-$('#up').addEventListener('click', () => openNamespace(null));
+$('#up').addEventListener('click', () => { if (ALL && !(L && L.single)) openCluster(''); else openNamespace(null); });
 $('#sys').addEventListener('change', e => { if (M) { setHideSystem(e.target.checked); redraw(); } else st.hideSystem = e.target.checked; });
 idleSel.addEventListener('change', () => {
   idleHints(false);
@@ -1252,7 +1253,8 @@ addEventListener('keydown', e => {
   if (e.key === 'Escape' && open) { open.show(false); open.btn.focus(); return; }
   if (e.key === 'Escape' && menuOpen()) { showMenu(false); menuBtn.focus(); return; }
   if (e.key === '/' && !typing) { e.preventDefault(); search.focus(); }
-  else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); }
+  else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); else if (ALL) openCluster(''); }
+  else if (e.key === 'Escape' && ALL && st.cluster && !typing) openCluster('');
   else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
     e.preventDefault();
     const next = nextItem(active, e.key);
@@ -1272,7 +1274,7 @@ addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = re
 addEventListener('hashchange', () => {
   const { cluster } = st;
   readHash();
-  if (st.cluster !== cluster) showCluster();
+  if (st.cluster !== cluster) { if (!st.cluster) fleetFrom = cluster; showCluster(); }
   else if (raw && st.idle !== rawIdle) load().catch(() => {});
   else if (raw) render();
 });
@@ -1293,6 +1295,7 @@ $('#staleRetry').addEventListener('click', () => { clearTimeout(pollTimer); refr
 
 /* Another cluster, from its first request on: nothing of the last one stays on the page. */
 function showCluster() {
+  if (fleet && st.cluster) { fleet.hide(); document.body.classList.remove('fleet'); }
   closeExcept(false);
   // one still being generated is dropped when it comes
   if (planDlg.open) closePlan();
@@ -1308,12 +1311,13 @@ function showCluster() {
 }
 function openCluster(name) {
   if (name === st.cluster) return;
+  if (!name) fleetFrom = st.cluster;
   Object.assign(st, { cluster: name, hover: null, pin: null, ns: null, query: '', cam: null });
   writeHash();
   showCluster();
 }
 
-let loads = 0;
+let loads = 0, fleet = null, fleetFrom = '';
 let rawSig = ''; // the view without the time it was made, to tell a new view from the same one made again
 const icons = loadIcons().catch(() => { /* without the sprite the map still works, its rings just stay empty */ });
 /* force redraws even an unchanged view, after a change made here. settled: the threshold was already picked for this
@@ -1321,11 +1325,15 @@ const icons = loadIcons().catch(() => { /* without the sprite the map still work
 async function load(force = false, settled = false) {
   const seq = ++loads;
   if (ALL && !st.cluster) {
-    const { clusters } = await loadClusters();
+    // PROTOTYPE (6.15): no cluster named is the fleet overview
+    if (!fleet) fleet = (await import('./fleet.js')).mountFleet();
     if (seq !== loads) return;
-    if (!clusters.length) { showStatus('waiting', 'Waiting for the collector', 'No collector has stored a cluster in this database yet; this page checks again every few seconds.'); return; }
-    st.cluster = clusters[0].name;
-    writeHash();
+    loaded();
+    nameCluster('All clusters');
+    document.body.classList.add('fleet');
+    fleet.show(fleetFrom);
+    fleetFrom = '';
+    return;
   }
   if (ALL && !raw) nameCluster(st.cluster);
   const { idle, cluster } = st;
