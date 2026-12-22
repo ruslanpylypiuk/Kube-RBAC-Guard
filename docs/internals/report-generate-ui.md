@@ -10,11 +10,13 @@ All three read the same inputs and call the same analysis, so they cannot disagr
 
 `report`, `generate`, and `mcp` load their inputs with `inputs.load` in [`cmd/kuberbacguard/report.go`](../../cmd/kuberbacguard/report.go). The UI does the same in `Loader.Fetch` in [`internal/ui/ui.go`](../../internal/ui/ui.go).
 
-1. Open the store read-only and read the usage rows and the window in one read ([Reads](store.md#reads)).
-2. Stop if the window has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).
-3. Read the exceptions and drop the ones that lapsed.
-4. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), parse them from `--snapshot-file`, or, in `report` and `generate`, read what the collector stored (`--rbac stored`).
+1. Open the store read-only and read the window. Stop if it has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).
+2. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), parse them from `--snapshot-file`, or read what the collector stored (`--rbac stored`).
+3. Read the usage rows and the window in one read ([Reads](store.md#reads)).
+4. Read the exceptions and drop the ones that lapsed.
 5. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
+
+RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 3 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`.
 
 ### Where RBAC comes from
 
@@ -145,7 +147,7 @@ The UI never shows removal candidates computed from grants it could not confirm 
 
 `serve` serves the cluster of `--cluster` and reads its RBAC from the API. With `--all-clusters` it runs `ui.Fleet` ([`internal/ui/clusters.go`](../../internal/ui/clusters.go)), which serves every cluster in the database and asks no Kubernetes API.
 
-- **RBAC and workloads** are what each cluster's collector stored with `--publish-snapshot` ([Where RBAC comes from](#where-rbac-comes-from)). They are read before the usage: read after it, they could hold a grant made and used between the two reads, which would look unused.
+- **RBAC and workloads** are what each cluster's collector stored with `--publish-snapshot` ([Where RBAC comes from](#where-rbac-comes-from)).
 - **Each cluster is a `Server` of its own,** with its own inputs, views, and exceptions. An exception written in one cluster leaves the views of every other as they were.
 - **`--clusters-in-memory`** (3 by default) bounds how many keep their inputs and views. One more drops the cluster asked for least recently, and the next request for that one reads it again. A name the database does not hold never takes a place.
 - **Both holds apply.** The RBAC's age is counted from the time its collector last read the API, so a collector that stopped holds its cluster's views once `--max-rbac-age` has passed. The RBAC is read again when it reaches that age, and every 10 seconds while it is past it, so a view recovers soon after the collector does.

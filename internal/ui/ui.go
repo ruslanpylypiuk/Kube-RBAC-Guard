@@ -225,24 +225,42 @@ type Loader struct {
 // workloads are read.
 func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	in := Inputs{Cluster: l.Cluster, Window: rbac.Window{Cluster: l.Cluster}, Workloads: []kube.Workload{}, At: l.Now().UTC()}
-	usage, window, exceptions, others, err := readStore(ctx, l.DB, l.Cluster, store.PasswordFile(l.PasswordFile))
+	st, err := store.OpenReadOnly(l.DB, store.PasswordFile(l.PasswordFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return in, nil
 	}
 	if err != nil {
 		return Inputs{}, dbError(l.DB, err)
 	}
-	if window.EventsCounted == 0 {
-		in.Window = window
-		if window.EventsSeen == 0 {
-			in.Window = rbac.Window{Cluster: l.Cluster}
-			in.OtherClusters = others
-			l.tell(others)
-		}
+	defer st.Close()
+	usage, window, err := store.UsageAfter(ctx, st, l.Cluster, func(ctx context.Context) error { return l.readCluster(ctx, &in) })
+	// The collector creates the file a moment before its schema.
+	if errors.Is(err, store.ErrNoSchema) {
 		return in, nil
 	}
-	// The snapshot and the workloads are read at once; without the snapshot
-	// there is no view, so its failure stops the workloads.
+	if err != nil {
+		return Inputs{}, dbError(l.DB, err)
+	}
+	in.Usage, in.Window = usage, window
+	if window.EventsSeen == 0 {
+		in.Window = rbac.Window{Cluster: l.Cluster}
+		if in.OtherClusters, err = st.Clusters(ctx); err != nil {
+			return Inputs{}, dbError(l.DB, err)
+		}
+		l.tell(in.OtherClusters)
+	}
+	if window.EventsCounted == 0 {
+		return in, nil
+	}
+	if in.Exceptions, err = st.Exceptions(ctx, l.Cluster); err != nil {
+		return Inputs{}, dbError(l.DB, err)
+	}
+	return in, nil
+}
+
+// readCluster reads the snapshot and the workloads into in, at once. Without
+// the snapshot there is no view, so its failure stops the workloads.
+func (l *Loader) readCluster(ctx context.Context, in *Inputs) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var workloads []kube.Workload
@@ -251,13 +269,14 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	if l.Workloads != nil {
 		wg.Go(func() { workloads, werr = l.Workloads(ctx) })
 	}
+	var err error
 	in.Snapshot, err = l.Snapshot(ctx)
 	if err != nil {
 		cancel()
 	}
 	wg.Wait()
 	if err != nil {
-		return Inputs{}, &readError{what: "the cluster's RBAC", err: err}
+		return &readError{what: "the cluster's RBAC", err: err}
 	}
 	switch {
 	case l.Workloads == nil:
@@ -269,8 +288,7 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 			in.Workloads = workloads
 		}
 	}
-	in.Usage, in.Window, in.Exceptions = usage, window, exceptions
-	return in, nil
+	return nil
 }
 
 // tell logs the clusters the database holds instead of the served one, once
@@ -340,30 +358,6 @@ func markSystem(subjects []report.SubjectReport) {
 			subjects[i].System = true
 		}
 	}
-}
-
-func readStore(ctx context.Context, path, cluster string, opts ...store.Option) ([]rbac.Usage, rbac.Window, []rbac.Exception, []string, error) {
-	st, err := store.OpenReadOnly(path, opts...)
-	if err != nil {
-		return nil, rbac.Window{}, nil, nil, err
-	}
-	defer st.Close()
-	usage, w, err := st.Usage(ctx, cluster)
-	// The collector creates the file a moment before its schema.
-	if errors.Is(err, store.ErrNoSchema) {
-		return nil, rbac.Window{}, nil, nil, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
-	}
-	if err != nil {
-		return nil, w, nil, nil, err
-	}
-	var others []string
-	if w.EventsSeen == 0 {
-		if others, err = st.Clusters(ctx); err != nil {
-			return nil, w, nil, nil, err
-		}
-	}
-	exceptions, err := st.Exceptions(ctx, cluster)
-	return usage, w, exceptions, others, err
 }
 
 const (
@@ -695,7 +689,12 @@ type readError struct {
 	db bool
 }
 
+// dbError is err as a failed read of the database, unless it already says
+// what could not be read.
 func dbError(db string, err error) error {
+	if _, ok := errors.AsType[*readError](err); ok {
+		return err
+	}
 	return &readError{what: "the collector's database " + db, err: err, db: true}
 }
 

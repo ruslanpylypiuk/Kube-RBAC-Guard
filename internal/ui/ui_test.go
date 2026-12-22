@@ -474,6 +474,34 @@ func TestLoaderEmptyStates(t *testing.T) {
 	check("database without events", v, err)
 }
 
+// A permission first used while the loader reads RBAC, whose request the
+// collector has stored by the time the API answers, reads Used.
+func TestLoaderSeesWhatIsUsedWhileRBACIsRead(t *testing.T) {
+	path := collected(t)
+	l := loader(t, path)
+	read := l.Snapshot
+	l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) {
+		st, err := store.Open(path)
+		if err != nil {
+			return rbac.Snapshot{}, err
+		}
+		defer st.Close()
+		excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
+		if err := st.Flush(ctx, []rbac.Usage{use(excess, "list", "pods", "demo")},
+			rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(73 * time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
+			return rbac.Snapshot{}, err
+		}
+		return read(ctx)
+	}
+	v, err := load(l, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := excessVerdicts(v); got["list"] != "Used" || got["delete"] != "Unused" {
+		t.Errorf("demo/excess's permissions %v, want list Used and delete Unused", got)
+	}
+}
+
 func TestLoaderBuildsTheView(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "kbg.db")
