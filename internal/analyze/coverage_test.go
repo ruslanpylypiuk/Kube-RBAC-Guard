@@ -152,3 +152,22 @@ func TestUnusedAcrossAReadGapIsFlagged(t *testing.T) {
 		})
 	}
 }
+
+// "Idle for 3d" means three days of log: the idle window walks back over
+// the time the log covered, past a stretch it was not read or held nothing.
+func TestIdleWindowWalksBackOverCoveredTime(t *testing.T) {
+	const end = 240
+	at := func(verb string, last int) rbac.Usage {
+		return rbac.Usage{AccessKey: rbac.AccessKey{Verb: verb, Resource: "pods"}, LastSeen: start.Add(hours(last))}
+	}
+	for _, gap := range []rbac.Gap{quietGap(end-50, end-31), lostGap(end-50, end-31)} {
+		w := coverageWindow(end, gap)
+		kept, older, got := Recent([]rbac.Usage{at("get", end-80), at("list", end-95)}, w, hours(72))
+		if !got.Start.Equal(start.Add(hours(end-91))) || !got.ObservedFrom.Equal(w.Start) || !got.End.Equal(w.End) {
+			t.Errorf("quiet %t: idle window %s to %s (observed from %s), want 3d19h before the end", gap.Quiet, got.Start, got.End, got.ObservedFrom)
+		}
+		if len(kept) != 1 || kept[0].Verb != "get" || len(older) != 1 || older[0].Verb != "list" {
+			t.Errorf("quiet %t: kept %+v, older %+v", gap.Quiet, kept, older)
+		}
+	}
+}

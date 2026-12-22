@@ -32,24 +32,26 @@ func runGenerate(ctx context.Context, args []string, stdout io.Writer) error {
 	if (*subject == "") == !*all {
 		return usageError{"generate", errors.New("pass --subject <identity> or --all")}
 	}
-	var subjects []rbac.Subject
+	var id rbac.Subject
 	if *subject != "" {
-		id, err := rbac.ParseSubject(*subject)
-		if err != nil {
+		var err error
+		if id, err = rbac.ParseSubject(*subject); err != nil {
 			return usageError{"generate", fmt.Errorf("--subject: %w", err)}
 		}
-		subjects = []rbac.Subject{id}
 	}
 	l, err := in.load(ctx, "generate")
 	if err != nil {
 		return err
 	}
-	plans := analyze.Generate(l.snap, l.usage, l.window, analyze.Options{Exceptions: l.exceptions, Hold: l.hold}, subjects)
-	if *subject != "" && plans[0].Skipped != "" {
-		return fmt.Errorf("generate: %s: no plan: %s", plans[0].Subject, plans[0].Skipped)
-	}
+	var plans []rbac.Plan
 	if *all {
-		plans = takingAway(plans)
+		plans = takingAway(analyze.Generate(l.snap, l.usage, l.window, l.options(), nil))
+	} else {
+		p, err := l.plan(id)
+		if err != nil {
+			return fmt.Errorf("generate: %w", err)
+		}
+		plans = []rbac.Plan{p}
 	}
 
 	file := defaultPlanFile

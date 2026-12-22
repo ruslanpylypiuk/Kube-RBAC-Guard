@@ -106,6 +106,7 @@ Several need no cluster. They feed the binary recorded audit events.
 | `hack/e2e-gaps.sh` | A window lists its gaps in one order, whichever collector flushed first |
 | `hack/e2e-quiet.sh` | A collector that receives nothing while another writer is busy records no quiet gap |
 | `hack/e2e-identity.sh` | A collector of another cluster under the same name stops, and changes nothing |
+| `hack/e2e-mcp.sh` | The official MCP inspector talks to `kuberbacguard mcp` over stdio and gets what `report` and `generate` write. Needs `jq` and `npx` |
 | `hack/e2e-pg.sh` | Two webhook collectors share a Postgres database. One is killed and restarted. The password rotates. The report equals a SQLite run's. Run it under `hack/pg.sh` |
 
 The others need a local cluster with audit logging on. The Makefile creates one.
@@ -124,6 +125,8 @@ Every cluster script runs the same scenario from `hack/lib/demo.sh`: a ServiceAc
 `make e2e-k3s-incluster` builds the image, imports it into k3d, and installs the chart once per mode. In file mode it stops the collector pod during the run and makes a watch request while no collector runs. The report must still read that watch as `Used`, which proves the restarted pod resumed from its cursor.
 
 `hack/e2e-stored.sh` compares the report from [stored RBAC](internals/store.md#rbac-snapshots) with the live one, measures what publishing costs the collector, then stops the cluster and checks that the stored report outlives it and is refused past `--max-rbac-age`. Run it after `make build kind-up`, or with `RUNTIME=k3d` after `make k3s-up`. It needs `/usr/bin/time`.
+
+`make e2e-central` installs the chart in two clusters, one after the other, that collect into one Postgres container, and a [central page](deploy.md#central-page) in the second. The first cluster is deleted, so the page must hold it once its RBAC is 15 minutes old, while the second passes the scenario's checks. The database, the logins, and the removal of the first cluster come from the SQL in the deployment guide. It creates and deletes the clusters itself, on kind or with `RUNTIME=k3d`, and takes about 20 minutes.
 
 `ALL_CLUSTERS=1 DB=<file> hack/e2e-ui.sh` checks `serve --all-clusters` with no cluster running. The database holds two clusters or more, each collected with `--publish-snapshot` after the shared scenario. It compares each view with `report --rbac stored` and with its summary in the overview's list, writes an exception in one cluster, and holds every view with `--max-rbac-age 1m`, which must leave no removal count in the list. Set `SYSTEM_DEPLOYMENT=coredns` for kind.
 

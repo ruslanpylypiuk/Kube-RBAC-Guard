@@ -47,7 +47,7 @@ func (s *Server) servePlan(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusConflict, "no plan: "+why)
 		return
 	}
-	usage, _, window := recent(in.Usage, in.Window, idle)
+	usage, _, window := analyze.Recent(in.Usage, in.Window, idle)
 	opts := analyze.Options{Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle}
 	p := analyze.Generate(in.Snapshot, usage, window, opts, []rbac.Subject{id})[0]
 	if p.Skipped != "" {

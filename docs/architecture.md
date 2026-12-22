@@ -6,7 +6,7 @@ The worst mistake the tool can make is a false `Unused`. It would tell you to re
 
 This page describes the parts and how they connect. The [internals pages](README.md#internals) describe each part in depth. To install and run the tool, read the [deployment guide](deploy.md). The design history and the review record are in [plan.md](plan.md).
 
-## One binary, four jobs
+## One binary, five jobs
 
 `kuberbacguard` is one binary. `cmd/kuberbacguard/main.go` dispatches its commands.
 
@@ -16,8 +16,9 @@ This page describes the parts and how they connect. The [internals pages](README
 | `report` | Writes the report as JSON or Markdown | `store.Reader` | Lists RBAC objects, or reads them from `--snapshot-file`. With `--rbac stored` it reads nothing from the cluster, only what `collect --publish-snapshot` stored |
 | `generate` | Writes least-privilege roles and the steps to switch to them | `store.Reader` | The same as `report` |
 | `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs. None with `--all-clusters` |
+| `mcp` | Answers an [AI assistant](mcp.md) from the report, over stdin and stdout | `store.Reader`, and `store.ExceptionWriter` for an exception with `--allow-writes` | The same as `report`. Nothing with `--all-clusters` |
 
-The fifth command, `version`, prints the build version.
+The sixth command, `version`, prints the build version.
 
 Only `collect` writes usage. The other commands open the store through handles that cannot change a count. [The store](internals/store.md#three-handles) explains the split.
 
@@ -88,6 +89,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 | `internal/risk` | The catalogue of dangerous permissions | yes |
 | `internal/report` | Building and rendering the report and the plan | yes |
 | `internal/ui` | The `serve` command: the cached view, the exceptions API, the plan API, security headers, and the embedded front end | no |
+| `internal/mcpserver` | The tools of `mcp`: which part of a report answers each question, pages, and size limits | no |
 | `internal/auth` | The sign-in modes of the UI: `none`, `basic`, `oidc`, and `proxy` | no |
 | `internal/metrics` | Prometheus metrics and `/healthz` for `collect` | no |
 
@@ -201,7 +203,38 @@ A few rules follow from the code.
 - Several clusters can share one database. Every row carries the cluster's name, and the window carries the cluster's UID, so a flush from another cluster under the same name is refused. See [cluster identity](internals/window.md#cluster-identity).
 - An EKS log has one collector. The store does not enforce that. A second collector on the same log would count every record twice. That raises counts and cannot create an `Unused`.
 
-The Helm chart in `charts/kuberbacguard` installs the SQLite shape. It runs `collect` as a DaemonSet in file mode, or as a single-replica Deployment in webhook and EKS mode, with the database on a ReadWriteOnce volume (`templates/_helpers.tpl` passes `--db=/data/kuberbacguard.db`). To write Postgres, you run the binary with a `postgres://` target yourself.
+The Helm chart in `charts/kuberbacguard` installs three shapes.
+
+| Values | Installs |
+|---|---|
+| The defaults | `collect` as a DaemonSet in file mode, or as a single-replica Deployment in webhook and EKS mode, with SQLite on a ReadWriteOnce volume. With `ui.enabled`, `serve` runs in the same pod |
+| `database.url` | `collect` as a Deployment that writes Postgres, with no volume. Webhook mode can run several replicas. With `ui.enabled`, `serve` is a Deployment of its own |
+| `central.enabled`, with `database.url` | `serve --all-clusters` alone, for every cluster in the database |
+
+### Many clusters, one page
+
+Each cluster runs its own collector, and all of them write one Postgres database. With `publishSnapshot` a collector also stores the RBAC and the workloads it lists. The central page reads all of it from the database.
+
+```mermaid
+flowchart LR
+  subgraph a["cluster a"]
+    ca["collect<br/>--publish-snapshot"]
+  end
+  subgraph b["cluster b"]
+    cb["collect<br/>--publish-snapshot"]
+  end
+  db[("Postgres")]
+  ui["serve --all-clusters"]
+  browser["Browser"]
+  ca -- "counts, window, RBAC" --> db
+  cb -- "counts, window, RBAC" --> db
+  db --> ui
+  ui -- "one view per cluster" --> browser
+```
+
+- **Data only leaves a cluster.** The central page has no login to any API server and needs no route to one. The chart gives its pod no ServiceAccount token.
+- **A cluster that is not current proposes nothing.** Stored RBAC can be old, so every view checks its age and how far the audit log ends before it. Past either limit, 15 minutes by default, the view is held: what would read `Unused` reads `Unobservable`. [The hold](internals/verdicts.md#hold-the-inputs-are-too-old-to-act-on) describes the rule.
+- **One database is one trust domain.** Every collector's login can write every cluster's rows. [Security model](internals/security.md#trust-boundaries) says what that allows.
 
 The [deployment guide](deploy.md) covers installation, the webhook kubeconfig, the EKS IAM policy, the web UI, and metrics.
 

@@ -1,3 +1,20 @@
+{{- if .Values.central.enabled -}}
+{{- $a := .Values.ui.auth.mode -}}
+The central page shows every cluster whose collector writes to
+{{ .Values.database.url }}, by the RBAC that collector stores.
+Each cluster needs a release of its own that collects into this database,
+with a cluster name of its own and publishSnapshot=true. A cluster whose RBAC
+was last read more than 15 minutes ago, or whose audit log ends that long
+before, is held: the page proposes no removal in it.
+{{ if eq $a "none" }}
+Open it through a port-forward (auth none):
+
+  kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "kuberbacguard.fullname" . }}-ui 8080:{{ .Values.ui.port }}
+  open http://localhost:8080/
+{{- else }}
+Service {{ include "kuberbacguard.fullname" . }}-ui, port {{ .Values.ui.service.port }} (auth {{ $a }}); put an Ingress with TLS in front of it.
+{{- end }}
+{{- else -}}
 KubeRBACGuard is collecting in {{ .Values.mode }} mode for cluster "{{ .Values.cluster }}".
 {{- if eq .Values.mode "eks" }}
 
@@ -68,5 +85,6 @@ Write the report from inside the collector pod:
   kubectl -n {{ .Release.Namespace }} port-forward {{ if $d.url }}deployment/{{ include "kuberbacguard.fullname" . }}-ui{{ else }}"$POD"{{ end }} 8080:{{ .Values.ui.port }}
   open http://localhost:8080/
 {{- else }} Service {{ include "kuberbacguard.fullname" . }}-ui, port {{ .Values.ui.service.port }}; put an Ingress with TLS in front of it.
+{{- end }}
 {{- end }}
 {{- end }}

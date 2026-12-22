@@ -1,6 +1,6 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead: webhook mode can then run several replicas, the UI runs as a Deployment of its own, and `report` runs from anywhere that reaches the database, with [a login that only reads](#a-login-for-each-component).
+The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead: webhook mode can then run several replicas, the UI runs as a Deployment of its own, and `report` runs from anywhere that reaches the database, with [a login that only reads](#a-login-for-each-component). When several clusters write one database, a [central page](#central-page) shows them all.
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
@@ -360,7 +360,7 @@ The collectors still list ClusterRoles, which give them the cluster's [identity]
 
 Each collector holds one connection. The UI opens a pool of at most four connections for each view it builds (once per `ui.refresh`) and each read of the exception list, one for each exception write, and closes each when done, so it holds none between reads. The store keeps no session state, and a flush's lock and timeout live in its transaction, so PgBouncer in transaction mode can sit in front of a database many clusters share (by design; not run in this repo's tests). One database is one trust domain: every collector login can write every cluster's rows.
 
-The UI in this chart uses the collector's login, which can write counts, as it can write the SQLite file today. A chart value for [a login of its own](#a-login-for-each-component) comes with the central page.
+The UI of a collector's release uses the collector's login, which can write counts, as it can write the SQLite file. The [central page](#central-page) is a release of its own, so its `database.url` can name [a login that writes exceptions alone](#a-login-for-each-component).
 
 Moving a release from SQLite to Postgres with `helm upgrade` deletes the release's PersistentVolumeClaim and the SQLite database on it. [Copy the cluster to Postgres](#from-sqlite-to-postgres) first, or the collector starts a new window there.
 
@@ -373,7 +373,7 @@ CREATE ROLE krg_report LOGIN PASSWORD '...';
 CREATE ROLE krg_ui LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_report, krg_ui;
 GRANT USAGE ON SCHEMA public TO krg_report, krg_ui;
-GRANT SELECT ON usage, windows, exceptions, meta TO krg_report, krg_ui;
+GRANT SELECT ON usage, windows, exceptions, snapshots, meta TO krg_report, krg_ui;
 GRANT INSERT, DELETE ON exceptions TO krg_ui;
 ```
 
@@ -381,7 +381,7 @@ GRANT INSERT, DELETE ON exceptions TO krg_ui;
 |---|---|---|
 | `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns after an upgrade, and read and write every row |
 | `krg_report` | `report`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
-| `krg_ui` | `serve` | Read, and add and remove exceptions. It cannot change a count or a window |
+| `krg_ui` | `serve`, and so the [central page](#central-page) | Read, and add and remove exceptions. It cannot change a count or a window |
 
 Keep `meta` in the list. It holds the oldest version that may open the database, and a login without `SELECT` on it skips that check.
 
@@ -391,7 +391,7 @@ When several clusters write one database, each collector can have a login that d
 CREATE ROLE krg_collector LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_collector;
 GRANT USAGE, CREATE ON SCHEMA public TO krg_collector;
-GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors TO krg_collector;
+GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors, snapshots TO krg_collector;
 GRANT SELECT, INSERT ON meta TO krg_collector;
 ```
 
@@ -480,6 +480,67 @@ The replicas share the webhook source ID, and with it one cursor row. A request'
 A cluster's flushes run one at a time, so keep the database close to the collectors, within about 2 ms (inferred from flush times measured on a loopback Postgres).
 
 Verified on 21 Dec 2026 with `make kind-incluster-up e2e-kind-incluster` (kind v0.31.0, Kubernetes v1.35.0, `postgres:18` as one pod with TLS, `verify-full`), in three runs of its `webhook-ha` mode: two collectors, the demo/excess scenario, and the replica the API server was sending to deleted while the scenario's watch was open. Each report from Postgres passed the predicate with no gap and no rejected batch, the API server gave up on no event once delivery had begun, and every count equalled what one collector counted in file mode: the watch ended within the deleted replica's 5s, so both its stages reached it. The UI's own Deployment served the same view, and the replacement replica received batches too (one flush each run). Flush p99, interpolated in the histogram as Prometheus's `histogram_quantile` does, was 16 to 58 ms on the deleted collector and 16 to 231 ms on the survivor. The 229 and 231 ms came from one or two flushes in the 64 to 256 ms bucket, which the buckets cannot place more closely; the SQLite collector of webhook mode, the baseline, had such a flush in one of four runs, and a run with Postgres logging lock waits over 20 ms had none, so the cause is likely the shared test machine, not Postgres. No batch was answered `429`, and peak memory (`memory.peak`) was at most 15 MiB on the deleted collector and 21 MiB on the survivor (baseline 28 MiB). Before the `preStop` sleep, one run in three lost a batch of 5 events: its last retry reached the deleted replica after it had closed its listener.
+
+## Central page
+
+One page can show every cluster whose collector writes to one Postgres database. Each cluster's collector stores that cluster's RBAC beside its counts (`publishSnapshot=true`), and a release of its own, `central.enabled=true`, runs `kuberbacguard serve --all-clusters` on that database. The page asks no Kubernetes API, so it holds no login to any cluster and needs no route to one.
+
+`publishSnapshot` and `central.enabled` came after release 0.2.0. Its chart ignores them, and would install a file-mode collector in place of the page, so use the next release in the commands below.
+
+1. In each cluster, run a collector on [Postgres](#postgres), in webhook or eks mode, with a [cluster name of its own](#one-cluster-per-name) and `publishSnapshot=true`:
+
+   ```bash
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+     --set mode=webhook --set cluster=prod-eu --set webhook.tls.secretName=kbg-webhook-tls --set publishSnapshot=true \
+     --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
+     --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
+   ```
+
+   At every `snapshotRefresh` (5m) the collector then also lists pods, ReplicaSets and Jobs, which the ClusterRole allows it, and stores them with the RBAC.
+
+2. Create the login `krg_ui` as in [a login for each component](#a-login-for-each-component), and store its password and the CA where the page will run, in one of the clusters or in another:
+
+   ```bash
+   kubectl create namespace kuberbacguard-central
+   kubectl -n kuberbacguard-central create secret generic central-db --from-file=password=./ui-password
+   kubectl -n kuberbacguard-central create secret generic kbg-db-ca --from-file=ca.crt=./ca.crt
+   ```
+
+3. Install the page, and open it:
+
+   ```bash
+   helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard-central \
+     --set central.enabled=true --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
+     --set database.passwordSecret.name=central-db --set database.caSecret.name=kbg-db-ca
+   kubectl -n kuberbacguard-central port-forward deployment/central-kuberbacguard-ui 8080:8080
+   open http://localhost:8080/
+   ```
+
+The release renders one Deployment, `central-kuberbacguard-ui`, and nothing that collects: no collector, no ClusterRole, no ServiceAccount and no volume claim. Its pod runs as the namespace's `default` ServiceAccount, or the one `serviceAccount.name` gives, with no API token mounted. The `ui` values work as for [one cluster](#web-ui), and need no `ui.enabled`: a sign-in mode adds the Service, and `networkPolicy.enabled` the NetworkPolicy. `mode`, `cluster` and `publishSnapshot` belong to the collectors' releases and are refused here, so `helm upgrade --set central.enabled=true` on such a release fails and does not remove its collector.
+
+The page opens on a [card per cluster](internals/report-generate-ui.md#the-overview), the ones that need attention first. A card opens the cluster's map, where the cluster's name in the header is the switcher. A cluster is listed once its collector has written to the database. One whose collector does not publish has no view, and its card says so.
+
+**A cluster that is not current proposes nothing.** When its RBAC was last read more than 15 minutes ago, because the collector or the cluster is gone, or when its audit log ends that long before the RBAC was read, the cluster is held: the map stays, every permission that would read `Unused` reads `Unobservable`, the page says why and how old the RBAC is, and `GET /api/v1/plan` answers `409`. Keep `snapshotRefresh` well below 15 minutes, or the page holds that cluster between reads.
+
+Everyone who signs in sees every cluster of the database, and can except in every one unless `ui.readOnly` is set. Run one database and one central page for each group of clusters whose operators may see each other's access.
+
+### Remove a retired cluster
+
+A cluster that is gone stays on the page, held, and after an hour as one that stopped reporting, until its rows are deleted. Uninstall its collector first: one that still runs would start a new window for the cluster at its next flush. Then run this as the tables' owner, with the cluster's name in all five lines:
+
+```sql
+BEGIN;
+DELETE FROM windows WHERE cluster = 'old-prod';
+DELETE FROM usage WHERE cluster = 'old-prod';
+DELETE FROM cursors WHERE cluster = 'old-prod';
+DELETE FROM snapshots WHERE cluster = 'old-prod';
+DELETE FROM exceptions WHERE cluster = 'old-prod';
+COMMIT;
+```
+
+Keep it one transaction, with `windows` first. A window whose usage is gone would say that nobody used anything, and every grant of the cluster would read `Unused`. Deleting the window first also takes the lock a flush of that cluster takes. This cannot be undone: take a backup if the cluster's history matters.
+
+Verified on 22 Dec 2026 with `make e2e-central` (kind v0.31.0, Kubernetes v1.35.0, Helm 4.3.3, `postgres:18` as a container beside the clusters, TLS with `verify-full`), two runs that passed every check. Cluster `a` collected as `kuberbacguard` and was deleted. Cluster `b` collected as `krg_collector`, and the page ran there as `krg_ui`. The page listed both. `b` read as `report --rbac stored` read it. Fifteen minutes after its last RBAC read `a` was held, with the reason and the age: nothing read `Unused`, nothing was proposed, and its plan answered `409`. The central pod had no token, and its ServiceAccount could do no more than one nobody granted anything. The SQL above, taken from this page, removed `a`. CI runs it on Postgres 18 too. k3s was not run.
 
 ## Web UI
 
@@ -652,6 +713,8 @@ For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trus
 ### UI memory
 
 Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes. Each idle threshold the page asks for is one more view, built on its first request and cached until the same refresh, so at most four are held (16 KB gzipped each here); two thresholds asked for at the same moment are built at the same time, which can double the peak (inferred).
+
+The [central page](#central-page) keeps the views of the three clusters opened last. Measured on 22 Dec 2026 on kind with two clusters of 62 subjects and 279 grants, every view opened: a `memory.peak` of 19 and 20 MiB, against 16 MiB for the one-cluster UI measured the same day. The kernel charges a file's pages to the container that reads them first. A central pod that was the first on its node to read the 37 MiB binary peaked at 45 MiB, 28 MiB of them the binary's pages, which the kernel can drop. The one-cluster UI on Postgres reached 43 MiB once and 15 to 16 MiB in two other runs.
 
 ## Report
 

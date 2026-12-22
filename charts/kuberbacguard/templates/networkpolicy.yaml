@@ -1,7 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $webhook := and (eq .Values.mode "webhook") .Values.networkPolicy.webhookFrom }}
-{{- $metrics := .Values.networkPolicy.metricsFrom }}
-{{- $ui := and .Values.ui.enabled (ne .Values.ui.auth.mode "none") .Values.networkPolicy.uiFrom }}
+{{- $metrics := ternary (list) .Values.networkPolicy.metricsFrom .Values.central.enabled }}
+{{- $ui := and (include "kuberbacguard.uiEnabled" .) (ne .Values.ui.auth.mode "none") .Values.networkPolicy.uiFrom }}
 # Admits only the listed peers on each port. A port whose list is empty gets
 # no rule, so nothing can reach it: a rule without `from` would admit every
 # peer.

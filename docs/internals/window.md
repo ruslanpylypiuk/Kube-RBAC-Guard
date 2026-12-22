@@ -133,6 +133,6 @@ Two things are not shared and are accepted as they are. The two stages of one re
 
 `report` and `generate` analyze the whole stored window.
 
-The web UI offers idle presets of 3, 7, and 30 days. For a preset, `recent` in [`internal/ui/ui.go`](../../internal/ui/ui.go) keeps only the usage last seen in the most recent stretch of covered time of that length, and moves the window's `Start` forward to match. It uses `Window.CoveredSince`, which walks back from the end and skips over gaps, so "the last 7 days" means seven days of covered log, not seven days on the calendar. The original start is kept in `ObservedFrom`.
+The web UI offers idle presets of 3, 7, and 30 days, and `mcp` takes `--idle`. For either, `analyze.Recent` in [`internal/analyze/analyze.go`](../../internal/analyze/analyze.go) keeps only the usage last seen in the most recent stretch of covered time of that length, and moves the window's `Start` forward to match. It uses `Window.CoveredSince`, which walks back from the end and skips over gaps, so "the last 7 days" means seven days of covered log, not seven days on the calendar. The original start is kept in `ObservedFrom`.
 
 A stored window that covers less than the preset cannot show that a permission was idle for that long. The short-window rule then turns every would-be `Unused` into `Unobservable` ([rules about the whole window](verdicts.md#rules-about-the-whole-window)).
