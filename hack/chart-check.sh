@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lints and renders the chart in both modes and checks the rendered RBAC.
+# Lints and renders the chart in every mode and checks the rendered RBAC.
 set -euo pipefail
 
 CHART=$(cd "$(dirname "$0")/.." && pwd)/charts/kuberbacguard
@@ -253,6 +253,23 @@ check "no Postgres rendering grants a verb other than list" test -z "$(for out i
 	yq -N 'select(.kind == "ClusterRole" or .kind == "Role") | .rules[].verbs[]' <<<"$out"
 done | { grep -vx list || true; })"
 check "with a URL the UI's ports may repeat the collector's" bash -c "helm template kbg '$CHART' ${ha[*]} --set ui.enabled=true --set ui.port=9090 >/dev/null"
+
+# publishSnapshot: the collector stores its RBAC and workloads, so it lists the
+# pods, ReplicaSets and Jobs the UI lists, and nothing more.
+check "publishSnapshot is off by default" \
+	test "$(for out in "$file" "$hook" "$eks" "$ui_none" "$pg_ha" "$pg_eks"; do grep -c -- --publish-snapshot <<<"$out"; done | sort -u)" = 0
+publish_ok() { # helm args...; the collector alone publishes, with the UI's ClusterRole
+	local out
+	out=$(helm template kbg "$CHART" --set publishSnapshot=true "$@") || return 1
+	[[ $(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$out") == "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" ]] &&
+		[[ $(yq -N 'select(.kind == "Deployment" or .kind == "DaemonSet") | .spec.template.spec.containers[] | select(.args[] == "--publish-snapshot") | .name' <<<"$out") == collect ]]
+}
+check "publishSnapshot adds list on pods, replicasets, jobs and no other verb: file" publish_ok --set mode=file
+check "publishSnapshot adds the same in webhook HA on Postgres" publish_ok "${ha[@]}"
+check "publishSnapshot adds the same in eks on Postgres" publish_ok --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 "${pg[@]}"
+check "publishSnapshot with the UI adds nothing twice" publish_ok "${ha[@]}" --set ui.enabled=true
+check "publishSnapshot that is not a boolean is refused" \
+	bash -c "! helm template kbg '$CHART' --set-string publishSnapshot=true >/dev/null 2>&1"
 
 # NOTES print the scheme the webhook serves. The inner bash expands $1.
 notes() { KUBECONFIG=/dev/null helm install kbg "$CHART" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }

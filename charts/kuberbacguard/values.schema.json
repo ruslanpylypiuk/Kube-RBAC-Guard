@@ -9,6 +9,7 @@
     "mode": {"enum": ["file", "webhook", "eks"]},
     "cluster": {"type": "string", "minLength": 1},
     "extraArgs": {"type": "array", "items": {"type": "string"}},
+    "publishSnapshot": {"type": "boolean"},
     "goMemLimit": {"type": "string"},
     "database": {
       "type": "object",

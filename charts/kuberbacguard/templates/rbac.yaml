@@ -11,8 +11,8 @@ metadata:
   {{- end }}
 ---
 # Read-only, and only list: the code lists the RBAC snapshot used for object
-# names and by `report`, and with the UI the pods, ReplicaSets and Jobs that
-# resolve to workloads. It never gets or watches.
+# names and by `report`, and with the UI or publishSnapshot the pods,
+# ReplicaSets and Jobs that resolve to workloads. It never gets or watches.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -23,7 +23,7 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, clusterroles, rolebindings, clusterrolebindings]
     verbs: [list]
-  {{- if .Values.ui.enabled }}
+  {{- if or .Values.ui.enabled .Values.publishSnapshot }}
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]

@@ -17,6 +17,12 @@ imagePullSecrets: []
 
 flushInterval: 10s
 snapshotRefresh: 5m
+# Store the cluster's RBAC and workloads in the database at every
+# snapshotRefresh, for the central page and `report --rbac
+# stored`. The ClusterRole then also lists pods, ReplicaSets and Jobs. A
+# reader proposes nothing from RBAC older than 15m, so keep snapshotRefresh
+# well below that.
+publishSnapshot: false
 extraArgs: []
 
 # SQLite database. One collector writes it, so the volume is ReadWriteOnce.

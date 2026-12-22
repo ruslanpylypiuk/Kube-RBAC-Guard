@@ -250,6 +250,9 @@ inject. */}}
     {{- include "kuberbacguard.dbArgs" . | trim | nindent 4 }}
     - {{ printf "--flush-interval=%s" .Values.flushInterval | quote }}
     - {{ printf "--snapshot-refresh=%s" .Values.snapshotRefresh | quote }}
+    {{- if .Values.publishSnapshot }}
+    - "--publish-snapshot"
+    {{- end }}
     - {{ printf "--metrics-listen=:%v" .Values.metrics.port | quote }}
     {{- if eq .Values.mode "file" }}
     - {{ printf "--audit-log=%s/%s" (trimSuffix "/" .Values.file.auditLogDir) .Values.file.auditLogFile | quote }}
