@@ -485,6 +485,8 @@ Verified on 21 Dec 2026 with `make kind-incluster-up e2e-kind-incluster` (kind v
 
 One page can show every cluster whose collector writes to one Postgres database. Each cluster's collector stores that cluster's RBAC beside its counts (`publishSnapshot=true`), and a release of its own, `central.enabled=true`, runs `kuberbacguard serve --all-clusters` on that database. The page asks no Kubernetes API, so it holds no login to any cluster and needs no route to one.
 
+`publishSnapshot` and `central.enabled` came after release 0.2.0. Its chart ignores them, and would install a file-mode collector in place of the page, so use the next release in the commands below.
+
 1. In each cluster, run a collector on [Postgres](#postgres), in webhook or eks mode, with a [cluster name of its own](#one-cluster-per-name) and `publishSnapshot=true`:
 
    ```bash

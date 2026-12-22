@@ -319,7 +319,7 @@ helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version
   --set database.passwordSecret.name=central-db
 ```
 
-That release has no collector, no ClusterRole and no ServiceAccount token. A cluster whose collector stopped more than 15 minutes ago stays on the page and is held: nothing in it reads `Unused`, and nothing is proposed for removal. [Set up the central page](docs/deploy.md#central-page)
+That release has no collector, no ClusterRole and no ServiceAccount token. A cluster whose collector stopped more than 15 minutes ago stays on the page and is held: nothing in it reads `Unused`, and nothing is proposed for removal. Both values came after release 0.2.0, whose chart ignores them and would install a collector here, so use the next release. [Set up the central page](docs/deploy.md#central-page)
 
 &nbsp;
 
