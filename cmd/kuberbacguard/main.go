@@ -22,6 +22,7 @@ commands:
   report    compare recorded usage with the cluster's RBAC
   generate  least-privilege roles and bindings for an identity, and the steps to move it to them
   serve     serve the web UI and its API
+  mcp       answer an AI assistant's questions about the report, over stdin and stdout (MCP)
   copy      copy one cluster's usage, window, cursors and exceptions to another database
   version   print the version
 
@@ -66,6 +67,8 @@ func run() int {
 		err = runGenerate(ctx, os.Args[2:], os.Stdout)
 	case "serve":
 		err = runServe(ctx, os.Args[2:])
+	case "mcp":
+		err = runMCP(ctx, os.Args[2:])
 	case "copy":
 		err = runCopy(ctx, os.Args[2:])
 	case "version", "-version", "--version":

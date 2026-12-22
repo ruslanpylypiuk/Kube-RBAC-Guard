@@ -115,10 +115,14 @@ type loaded struct {
 	hold []string
 	// fromFile is set when RBAC came from --snapshot-file.
 	fromFile bool
+	// idle is mcp's --idle. usage and window are then narrowed to it, and
+	// older is the usage before it.
+	idle  time.Duration
+	older []rbac.Usage
 }
 
 func (l loaded) options() analyze.Options {
-	return analyze.Options{Exceptions: l.exceptions, Hold: l.hold}
+	return analyze.Options{Exceptions: l.exceptions, Idle: l.idle, Hold: l.hold}
 }
 
 // report analyzes what was loaded and arranges it as report writes it.
