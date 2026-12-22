@@ -1,13 +1,14 @@
-// Package store persists usage, the observation window, source cursors and
-// exceptions. Each capability has a handle of its own: the collector's
-// Writer, the Reader of report, generate and serve, and the UI's
-// ExceptionWriter.
+// Package store persists usage, the observation window, source cursors,
+// exceptions and the RBAC snapshots that collectors publish. Each capability
+// has a handle of its own: the collector's Writer, the Reader of report,
+// generate and serve, and the UI's ExceptionWriter.
 package store
 
 import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
@@ -32,6 +33,12 @@ type Writer interface {
 	// Window returns the cluster's stored window, one with only its cluster
 	// set when it has none.
 	Window(ctx context.Context, cluster string) (rbac.Window, error)
+	// PutSnapshot stores s for readers with no route to the cluster, whose
+	// identity is clusterUID and whose API was read from readAt on. RBAC
+	// equal to the stored one is not written again, only its CheckedAt moves.
+	// A snapshot read before the stored one changes nothing. One without an
+	// identity is refused, and so is one where a flush with it is refused.
+	PutSnapshot(ctx context.Context, s Snapshot, clusterUID string, readAt time.Time) error
 	Close() error
 }
 
@@ -45,6 +52,10 @@ type Reader interface {
 	// Exceptions returns every exception stored for the cluster, lapsed ones
 	// included, ordered by creation. A database without the table has none.
 	Exceptions(ctx context.Context, cluster string) ([]rbac.Exception, error)
+	// Snapshot returns the cluster's stored snapshot with its age. found is
+	// false when no collector stored one, or the database has no table for
+	// them.
+	Snapshot(ctx context.Context, cluster string) (s StoredSnapshot, found bool, err error)
 	Close() error
 }
 

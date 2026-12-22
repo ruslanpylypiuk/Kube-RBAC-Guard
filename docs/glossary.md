@@ -106,7 +106,7 @@ The time before which a source that reads out of order has read every record. On
 
 ## Snapshot
 
-The RBAC objects of a cluster at one moment: Roles, ClusterRoles, RoleBindings, and ClusterRoleBindings. It is read fresh for every analysis and never stored. The type is `rbac.Snapshot`.
+The RBAC objects of a cluster at one moment: Roles, ClusterRoles, RoleBindings, and ClusterRoleBindings. It is read fresh for every analysis, unless `report` or `generate` runs with `--rbac stored` and reads the one that `collect --publish-snapshot` stored. The type is `rbac.Snapshot`. See [RBAC snapshots](internals/store.md#rbac-snapshots).
 
 ## Source
 

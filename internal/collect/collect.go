@@ -17,6 +17,7 @@ import (
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
@@ -60,6 +61,12 @@ type Config struct {
 	// which resources need object names. Without it no new names are recorded.
 	Snapshot        func(ctx context.Context) (rbac.Snapshot, error)
 	SnapshotRefresh time.Duration
+	// Workloads, when set, makes the collector publish: it lists them after
+	// each Snapshot and stores both, for readers with no route to the
+	// cluster. A failure to list or to store them is logged and does not
+	// stop the collector: the stored snapshot grows old, and its readers
+	// refuse it.
+	Workloads func(ctx context.Context) ([]kube.Workload, error)
 	// ClusterUID is the cluster's identity, sent with every window delta so
 	// the store refuses to merge another cluster's window under this name.
 	// When it is empty, Identity reads it from each snapshot.
@@ -455,20 +462,48 @@ func (c *Collector) keepName(apiGroup, resource, subresource string) bool {
 	return rbac.KeepName(c.patterns, apiGroup, resource, subresource)
 }
 
-// refreshSnapshot learns the cluster's identity from the current RBAC
-// snapshot, unless one was given, and adds its name patterns. Patterns
-// are never dropped while collecting, so names already being recorded stay
-// recorded. A pattern added after events were seen starts at the last event,
-// which keeps its resourceNames rules Unobservable for this window.
+// refreshSnapshot reads the current RBAC snapshot, learns from it, and
+// publishes it when the collector is set to.
 func (c *Collector) refreshSnapshot(ctx context.Context) {
 	if c.cfg.Snapshot == nil {
 		return
 	}
+	readAt := time.Now()
 	snap, err := c.cfg.Snapshot(ctx)
 	if err != nil {
 		c.cfg.Logf("RBAC snapshot unavailable, object names are recorded only for known patterns: %v", err)
 		return
 	}
+	c.learn(snap)
+	if c.cfg.Workloads != nil {
+		c.publish(ctx, snap, readAt)
+	}
+}
+
+// publish stores snap, read from readAt on, with the cluster's workloads. It
+// does not hold the collector's lock, so events are taken in meanwhile.
+func (c *Collector) publish(ctx context.Context, snap rbac.Snapshot, readAt time.Time) {
+	s := store.Snapshot{Cluster: c.cfg.Cluster, RBAC: snap}
+	workloads, err := c.cfg.Workloads(ctx)
+	if err != nil {
+		c.cfg.Logf("workloads unavailable, storing the RBAC snapshot without them: %v", err)
+	} else {
+		s.Workloads, s.WorkloadsRead = workloads, true
+	}
+	c.mu.Lock()
+	uid := c.clusterUID
+	c.mu.Unlock()
+	if err := c.store.PutSnapshot(ctx, s, uid, readAt); err != nil && ctx.Err() == nil {
+		c.cfg.Logf("RBAC snapshot not stored, readers of the stored one will refuse it once it is too old: %v", err)
+	}
+}
+
+// learn takes the cluster's identity from snap, unless one was given, and
+// adds its name patterns. Patterns are never dropped while collecting, so
+// names already being recorded stay recorded. A pattern added after events
+// were seen starts at the last event, which keeps its resourceNames rules
+// Unobservable for this window.
+func (c *Collector) learn(snap rbac.Snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.cfg.ClusterUID == "" && c.cfg.Identity != nil {

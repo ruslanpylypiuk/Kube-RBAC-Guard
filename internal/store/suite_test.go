@@ -59,6 +59,25 @@ func TestCopyRefusesATargetThatHoldsTheCluster(t *testing.T) {
 func TestCopyThatFailsWritesNothing(t *testing.T) { eachPair(t, storetest.CopyThatFailsWritesNothing) }
 func TestExportReadsOneMoment(t *testing.T)       { each(t, storetest.ExportReadsOneMoment) }
 func TestCopyMakesKeysText(t *testing.T)          { each(t, storetest.CopyMakesKeysText) }
+func TestCopyLeavesTheSnapshotBehind(t *testing.T) {
+	eachPair(t, storetest.CopyLeavesTheSnapshotBehind)
+}
+
+func TestSnapshotRoundTrips(t *testing.T) { each(t, storetest.SnapshotRoundTrips) }
+func TestUnchangedSnapshotMovesItsCheck(t *testing.T) {
+	each(t, storetest.UnchangedSnapshotMovesItsCheck)
+}
+func TestLaterCheckWins(t *testing.T) { each(t, storetest.LaterCheckWins) }
+func TestConcurrentSnapshotsKeepTheLatest(t *testing.T) {
+	each(t, storetest.ConcurrentSnapshotsKeepTheLatest)
+}
+func TestSnapshotAgeCountsFromTheRead(t *testing.T) {
+	each(t, storetest.SnapshotAgeCountsFromTheRead)
+}
+func TestMisdatedSnapshotIsReplaced(t *testing.T) { each(t, storetest.MisdatedSnapshotIsReplaced) }
+func TestSnapshotOfAnotherClusterIsRefused(t *testing.T) {
+	each(t, storetest.SnapshotOfAnotherClusterIsRefused)
+}
 
 // Random flush sequences give the same rows, in the same order, on SQLite
 // and on Postgres.

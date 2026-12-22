@@ -43,9 +43,8 @@ func flush(ctx context.Context, db *sql.DB, st statements, name string, deltas [
 	if err != nil {
 		return err
 	}
-	if w.ClusterUID != "" && stored.ClusterUID != "" && w.ClusterUID != stored.ClusterUID {
-		return fmt.Errorf("cluster %q in %s belongs to another cluster (UID %s); this one is %s: pass --cluster a name of its own",
-			w.Cluster, name, stored.ClusterUID, w.ClusterUID)
+	if err := sameCluster(name, stored, w.ClusterUID); err != nil {
+		return err
 	}
 
 	keys := make([]rbac.AccessKey, len(deltas))
@@ -90,6 +89,16 @@ func flush(ctx context.Context, db *sql.DB, st statements, name string, deltas [
 		return commitError{err}
 	}
 	return nil
+}
+
+// sameCluster refuses a write by cluster uid when the stored window belongs
+// to another cluster. name is the database, for the message.
+func sameCluster(name string, stored rbac.Window, uid string) error {
+	if uid == "" || stored.ClusterUID == "" || uid == stored.ClusterUID {
+		return nil
+	}
+	return fmt.Errorf("cluster %q in %s belongs to another cluster (UID %s); this one is %s: pass --cluster a name of its own",
+		stored.Cluster, name, stored.ClusterUID, uid)
 }
 
 // commitError is a COMMIT that failed or whose answer was lost. The flush may

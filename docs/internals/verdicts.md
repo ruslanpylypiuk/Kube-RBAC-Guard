@@ -152,6 +152,8 @@ A verdict compares two inputs read at different times: the audit log and the RBA
 | Audit lag | `report.AuditLag`, called by `report`, `generate`, and `serve` | The window ends more than `--max-audit-lag` (15 minutes by default) before RBAC was read |
 | Stale RBAC | `Server.held` in [`internal/ui/ui.go`](../../internal/ui/ui.go) | The UI's last good RBAC read is older than `--max-rbac-age` (15 minutes by default), and reads have failed since |
 
+With `--rbac stored`, RBAC was read when the collector last read it from the API, by the database's clock. `report` and `generate` refuse RBAC older than `--max-rbac-age` and write nothing ([Where RBAC comes from](report-generate-ui.md#where-rbac-comes-from)).
+
 RBAC read from `--snapshot-file` has no known read time, so neither check runs. The report says so in a confidence line (`report.FromFile`).
 
 ## No report at all

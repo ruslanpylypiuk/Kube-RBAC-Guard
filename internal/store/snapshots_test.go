@@ -1,0 +1,195 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+)
+
+// eachStore runs a test on a new database of each store, through the
+// collector's handle and the database behind it.
+func eachStore(t *testing.T, test func(t *testing.T, target string, w Writer, db *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) {
+		s := open(t)
+		test(t, s.path, s, s.db)
+	})
+	t.Run("postgres", func(t *testing.T) {
+		target := pgTarget(t)
+		s := openPG(t, target)
+		test(t, target, s, s.db)
+	})
+}
+
+func oneRole(name string) Snapshot {
+	return Snapshot{Cluster: "kind", WorkloadsRead: true,
+		RBAC: rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{{ObjectMeta: metav1.ObjectMeta{Name: name}}}}}
+}
+
+func read(t *testing.T, target string) (StoredSnapshot, bool, error) {
+	t.Helper()
+	r, err := OpenReadOnly(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	return r.Snapshot(context.Background(), "kind")
+}
+
+// The bodies of an unchanged snapshot are not written again: a mark a test
+// leaves in the stored RBAC outlives the check, also when a pod came or went,
+// and goes with a new grant.
+func TestUnchangedSnapshotKeepsItsBody(t *testing.T) {
+	eachStore(t, func(t *testing.T, _ string, w Writer, db *sql.DB) {
+		put := func(name string, pods ...string) (body []byte) {
+			t.Helper()
+			s := oneRole(name)
+			s.Workloads = []kube.Workload{{Namespace: "demo", Kind: "CronJob", Name: "nightly", Pods: pods}}
+			if err := w.PutSnapshot(context.Background(), s, "uid-a", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT rbac FROM snapshots`).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			return body
+		}
+		put("a", "nightly-1")
+		if _, err := db.Exec(`UPDATE snapshots SET rbac = sha256`); err != nil {
+			t.Fatal(err)
+		}
+		if got := put("a", "nightly-1"); len(got) != sha256.Size {
+			t.Errorf("storing the same snapshot wrote its RBAC again: %d bytes", len(got))
+		}
+		if got := put("a", "nightly-2"); len(got) != sha256.Size {
+			t.Errorf("another pod wrote the RBAC again: %d bytes", len(got))
+		}
+		if got := put("b", "nightly-2"); len(got) == sha256.Size {
+			t.Error("storing another role kept the old RBAC")
+		}
+	})
+}
+
+// A database that no collector of this version has opened has no table for
+// snapshots, and so no snapshot.
+func TestSnapshotBeforeTheCollectorMigrates(t *testing.T) {
+	eachStore(t, func(t *testing.T, target string, _ Writer, db *sql.DB) {
+		if _, err := db.Exec(`DROP TABLE snapshots`); err != nil {
+			t.Fatal(err)
+		}
+		if s, found, err := read(t, target); found || err != nil {
+			t.Errorf("got %+v, %v, %v; want none", s, found, err)
+		}
+	})
+}
+
+// A stored body that does not decode is an error, never a cluster with less
+// RBAC than it has.
+func TestDamagedSnapshotIsAnError(t *testing.T) {
+	eachStore(t, func(t *testing.T, target string, w Writer, db *sql.DB) {
+		for column, what := range map[string]string{"rbac": "stored RBAC", "workloads": "stored workloads"} {
+			if err := w.PutSnapshot(context.Background(), oneRole(column), "uid-a", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE snapshots SET ` + column + ` = sha256`); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := read(t, target); err == nil || !strings.Contains(err.Error(), what+` of cluster "kind"`) {
+				t.Errorf("damaged %s: %v", column, err)
+			}
+			if _, err := db.Exec(`DELETE FROM snapshots`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// A snapshot whose connection ends is stored on a new one, also when only
+// the answer to its COMMIT was lost, since storing it again changes nothing.
+func TestPostgresSnapshotAfterTheConnectionEnded(t *testing.T) {
+	for _, c := range []struct {
+		at  string
+		how cut
+	}{{"INSERT INTO snapshots", before}, {"COMMIT", before}, {"COMMIT", answerLost}} {
+		p, target := newProxy(t, pgTarget(t))
+		s := openPG(t, target)
+		cuts := 0
+		p.set(func(sql string) cut {
+			if strings.HasPrefix(sql, c.at) && cuts == 0 {
+				cuts++
+				return c.how
+			}
+			return pass
+		})
+		err := s.PutSnapshot(context.Background(), oneRole("a"), "uid-a", time.Now())
+		p.set(nil)
+		if err != nil || cuts != 1 {
+			t.Errorf("%s cut %d times: %v, want the snapshot stored after one", c.at, cuts, err)
+		}
+		if got, found, err := read(t, target); err != nil || !found || got.RBAC.ClusterRoles[0].Name != "a" || got.Age > time.Minute {
+			t.Errorf("%s: read back %+v, %v, %v", c.at, got, found, err)
+		}
+	}
+}
+
+// A database that does not answer costs the collector readTimeout, not its
+// connection: the next flush commits.
+func TestPostgresSnapshotTimeout(t *testing.T) {
+	target := pgTarget(t)
+	s := openPG(t, target)
+	defer func(d time.Duration) { readTimeout = d }(readTimeout)
+	readTimeout = 300 * time.Millisecond
+	tx, err := adminDB(t).Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`LOCK TABLE ` + schemaName(t, target) + `.snapshots IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := s.PutSnapshot(context.Background(), oneRole("a"), "uid-a", time.Now()); err == nil || time.Since(began) > 5*time.Second {
+		t.Fatalf("PutSnapshot under a lock: %v after %v, want an error after about %v", err, time.Since(began), readTimeout)
+	}
+	if err := pgFlush(s, 1, 2); err != nil {
+		t.Fatalf("the flush after it: %v", err)
+	}
+}
+
+// The age is the database's, whatever the process's clock says: with the two
+// three hours apart either way, RBAC read ten minutes ago is ten minutes old.
+func TestPostgresSnapshotAgeIgnoresTheProcessClock(t *testing.T) {
+	for _, skew := range []time.Duration{-3 * time.Hour, 3 * time.Hour} {
+		target := pgTarget(t)
+		schema := schemaName(t, target)
+		// The schema's clock_timestamp hides the server's from the store.
+		if _, err := adminDB(t).Exec(fmt.Sprintf(`CREATE FUNCTION %s.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE
+			AS $$ SELECT pg_catalog.clock_timestamp() + interval '%d seconds' $$`, schema, int(skew.Seconds()))); err != nil {
+			t.Fatal(err)
+		}
+		target = withParam(t, target, "search_path", schema+",pg_catalog")
+		s := openPG(t, target)
+		readAt := time.Now().Add(-10 * time.Minute)
+		if err := s.PutSnapshot(context.Background(), oneRole("a"), "uid-a", readAt); err != nil {
+			t.Fatal(err)
+		}
+		got, found, err := read(t, target)
+		if err != nil || !found {
+			t.Fatal(found, err)
+		}
+		if off := got.CheckedAt.Sub(readAt.Add(skew)); off.Abs() > time.Minute {
+			t.Fatalf("checked at %v, want the database's time of the read, %v", got.CheckedAt, readAt.Add(skew))
+		}
+		if got.Age < 10*time.Minute || got.Age > 11*time.Minute {
+			t.Errorf("database's clock off by %v: age %v, want 10m", skew, got.Age)
+		}
+	}
+}

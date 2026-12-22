@@ -11,7 +11,7 @@ The tool never writes to the cluster. Every Kubernetes call it makes is a `list`
 | Reads | Who | Why | Code |
 |---|---|---|---|
 | Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | `collect`, `report`, `generate`, `serve` | The RBAC snapshot | `LoadSnapshot` in [`internal/kube/snapshot.go`](../../internal/kube/snapshot.go) |
-| Pods, ReplicaSets, Jobs | `serve` only | To show which workload runs as each ServiceAccount | `ListWorkloads` in [`internal/kube/workloads.go`](../../internal/kube/workloads.go) |
+| Pods, ReplicaSets, Jobs | `serve`, and `collect` with `--publish-snapshot` | To show which workload runs as each ServiceAccount | `ListWorkloads` in [`internal/kube/workloads.go`](../../internal/kube/workloads.go) |
 
 The chart's ClusterRole grants exactly that and nothing else ([`templates/rbac.yaml`](../../charts/kuberbacguard/templates/rbac.yaml)). It has no `get`, no `watch`, and no write verb. The pod, ReplicaSet, and Job rules are added only when the UI is enabled. `hack/chart-check.sh` compares the rendered ClusterRole of every mode with that exact rule, and checks that no rendering grants a verb other than `list`.
 
@@ -36,6 +36,7 @@ The store holds metadata, not content.
 - One row per distinct request shape: the subject, verb, API group, resource, subresource, namespace, and a count with first and last times. The groups the subject was seen in are stored with it.
 - An object name only for resources that some rule restricts by `resourceNames` ([Object names](window.md#object-names)). Other object names are never stored.
 - The observation window, the cursors, and the exceptions with their author and reason.
+- With `collect --publish-snapshot`, the cluster's RBAC objects as the API returns them, labels and annotations included, and per workload its namespace, kind, name, ServiceAccount, and pod names.
 
 That is still sensitive. It tells a reader which identities exist and what each can reach. Protect the database as you would protect an RBAC export.
 
@@ -47,7 +48,7 @@ A verdict rests on two inputs: the audit log and the RBAC snapshot. Anyone who c
 |---|---|---|
 | Send events to the webhook port | Add counts, so that an unused permission reads `Used` and stays | Remove a count. No event lowers one |
 | Send malformed or oversized batches | Raise the rejected and throttled counters, which the report shows | Exhaust memory. The body size and the number of concurrent batches are capped |
-| Write to the database with the collector's access | Change any count, window, or cursor | n/a |
+| Write to the database with the collector's access | Change any count, window, cursor, or stored RBAC snapshot | n/a |
 | Write exceptions through the UI | Keep an unused permission from being proposed, under their own name | Change a count, hide a dangerous permission from the report, or except access nobody holds yet |
 | Read the database or the UI | Learn who can do what, and who does it | Change anything |
 

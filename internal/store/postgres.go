@@ -32,8 +32,9 @@ const storeVersion = 1
 // create or migrate the schema, since many start at once.
 const migrationLock = 0x6b7267_736368 // "krg" "sch"
 
-// readTimeout bounds each read of the collector's handle, so a slow database
-// fails the read and the collector takes its failure path.
+// readTimeout bounds each read of the collector's handle, and each snapshot it
+// stores, so a slow database fails that and the collector takes its failure
+// path.
 var readTimeout = 10 * time.Second
 
 // openTimeout bounds connecting, and creating or checking the schema.
