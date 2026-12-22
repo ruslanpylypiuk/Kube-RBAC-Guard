@@ -447,6 +447,36 @@ func TestMCPEveryCluster(t *testing.T) {
 	})
 }
 
+// What --all-clusters says of a cluster it cannot report on names no flag that
+// it refuses, and says how to serve that cluster from its API instead.
+func TestMCPEveryClusterSuggestsFlagsThatApply(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "kbg.db")
+	seedStored(t, db, time.Now(), time.Now())
+	addCluster(t, db, "bare", time.Time{})
+	w, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.PutSnapshot(context.Background(), store.Snapshot{Cluster: "silent"}, "uid-silent", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a := askMCP(t, "--db", db, "--all-clusters")
+	for cluster, want := range map[string]string{
+		"bare":   `run its collector with --publish-snapshot, or start mcp with --cluster "bare" in place of --all-clusters to read RBAC from its API`,
+		"silent": `no events recorded for cluster "silent" in ` + db,
+	} {
+		_, _, err := a.try("find_subject", args{"cluster": cluster})
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s: %v, want it to end %q", cluster, err, want)
+		}
+	}
+
+	if _, err := runStored(t, "report", db, 0, "--cluster", "bare"); err == nil || !strings.HasSuffix(err.Error(), "or pass --rbac live") {
+		t.Errorf("report --rbac stored: %v, want it to suggest --rbac live", err)
+	}
+}
+
 func tools(a assistant) []string {
 	a.t.Helper()
 	list, err := a.ListTools(context.Background(), nil)

@@ -58,6 +58,9 @@ type inputs struct {
 	db, dbPasswordFile, cluster, kubeconfig, kubeContext, snapshotFile, rbac *string
 	ignoreExceptions                                                         *bool
 	maxAuditLag, maxRBACAge                                                  *time.Duration
+	// all is mcp's --all-clusters, which refuses --cluster and --rbac live, so
+	// no error may suggest them beside it.
+	all bool
 }
 
 func inputFlags(fs *flag.FlagSet) inputs {
@@ -226,7 +229,11 @@ func (in inputs) storedRBAC(ctx context.Context, st store.Reader) (rbac.Snapshot
 func (in inputs) checkStored(found bool, checkedAt time.Time, age time.Duration) error {
 	switch {
 	case !found:
-		return fmt.Errorf("%s holds no stored RBAC of cluster %q: run its collector with --publish-snapshot, or pass --rbac live", *in.db, *in.cluster)
+		or := "pass --rbac live"
+		if in.all {
+			or = fmt.Sprintf("start mcp with --cluster %q in place of --all-clusters to read RBAC from its API", *in.cluster)
+		}
+		return fmt.Errorf("%s holds no stored RBAC of cluster %q: run its collector with --publish-snapshot, or %s", *in.db, *in.cluster, or)
 	case age < 0:
 		return fmt.Errorf("the stored RBAC of cluster %q is dated %s, after the database's own time, so its age is not known: the collector dates it again at its next refresh",
 			*in.cluster, report.Stamp(checkedAt))
@@ -252,7 +259,11 @@ func writeOutput(path string, stdout io.Writer, write func(io.Writer) error) err
 }
 
 func (in inputs) noEvents(ctx context.Context, st store.Reader) error {
-	return fmt.Errorf("no events recorded for cluster %q in %s%s", *in.cluster, *in.db, otherClusters(ctx, st, *in.cluster))
+	others := ""
+	if !in.all {
+		others = otherClusters(ctx, st, *in.cluster)
+	}
+	return fmt.Errorf("no events recorded for cluster %q in %s%s", *in.cluster, *in.db, others)
 }
 
 // otherClusters names the clusters the database has events for, when the
