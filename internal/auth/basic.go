@@ -43,7 +43,8 @@ type Basic struct {
 
 // NewBasic parses an htpasswd file. Every entry must be a bcrypt hash
 // ($2a$, $2b$ or $2y$, as `htpasswd -B` writes); any other hash type is
-// refused, as is a file without users.
+// refused, as is a file without users. An error names the line and never
+// quotes it: with the fields swapped, the user is a password or a hash.
 func NewBasic(htpasswd []byte) (*Basic, error) {
 	b := &Basic{
 		users:    map[string][]byte{},
@@ -64,14 +65,14 @@ func NewBasic(htpasswd []byte) (*Basic, error) {
 			return nil, fmt.Errorf("htpasswd line %d: want user:hash", n)
 		}
 		if _, dup := b.users[user]; dup {
-			return nil, fmt.Errorf("htpasswd line %d: user %q listed twice", n, user)
+			return nil, fmt.Errorf("htpasswd line %d: the user is already listed above", n)
 		}
 		if !strings.HasPrefix(hash, "$2a$") && !strings.HasPrefix(hash, "$2b$") && !strings.HasPrefix(hash, "$2y$") {
-			return nil, fmt.Errorf("htpasswd line %d: user %q does not have a bcrypt hash; only bcrypt is accepted (htpasswd -B)", n, user)
+			return nil, fmt.Errorf("htpasswd line %d: no bcrypt hash after the user; only bcrypt is accepted (htpasswd -B)", n)
 		}
 		c, err := bcrypt.Cost([]byte(hash))
 		if err != nil {
-			return nil, fmt.Errorf("htpasswd line %d: user %q: %w", n, user, err)
+			return nil, fmt.Errorf("htpasswd line %d: %w", n, err)
 		}
 		cost = max(cost, c)
 		b.users[user] = []byte(hash)

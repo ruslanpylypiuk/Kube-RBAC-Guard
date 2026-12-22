@@ -37,14 +37,17 @@ func TestBasicAcceptsOnlyBcrypt(t *testing.T) {
 		"duplicate user":   "alice:" + good + "\nalice:" + good,
 		"no user":          ":" + good,
 		"no hash":          "alice",
+		"hash first":       good + ":alice",
+		"password first":   "s3cret:alice",
+		"password as user": "s3cret:" + good + "\ns3cret:" + good,
 		"empty":            "",
 		"comments only":    "# nobody\n",
 		"one bad of two":   "alice:" + good + "\nbob:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=",
 	} {
 		if _, err := NewBasic([]byte(file)); err == nil {
 			t.Errorf("%s: accepted", name)
-		} else if strings.Contains(err.Error(), "W6ph5") || strings.Contains(err.Error(), good[7:]) {
-			t.Errorf("%s: the error leaks the hash: %v", name, err)
+		} else if strings.Contains(err.Error(), "W6ph5") || strings.Contains(err.Error(), good[7:]) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: the error leaks the file: %v", name, err)
 		}
 	}
 }

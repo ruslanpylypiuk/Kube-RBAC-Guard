@@ -104,6 +104,33 @@ func get(t *testing.T, url string, edit func(*http.Request)) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+// A malformed htpasswd line may hold a password or a hash anywhere, also
+// where the user belongs, so the log names the line and quotes none of it.
+func TestServeKeepsHtpasswdOutOfTheLog(t *testing.T) {
+	raw, err := bcrypt.GenerateFromPassword([]byte("hunter2"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := string(raw)
+	for name, line := range map[string]string{
+		"password first":   "hunter2:alice",
+		"hash first":       hash + ":alice",
+		"password alone":   "hunter2",
+		"plain password":   "alice:hunter2",
+		"password as user": "hunter2:" + hash + "\nhunter2:" + hash,
+		"truncated hash":   "hunter2:" + hash[:20],
+	} {
+		dir := t.TempDir()
+		stdout, stderr, code := kbg(t, dir, "serve", "--auth", "basic", "--htpasswd-file", writeFile(t, "htpasswd", line+"\n"), "--db", filepath.Join(dir, "kbg.db"))
+		if code != 1 || !strings.Contains(stderr, "serve: htpasswd line ") {
+			t.Errorf("%s: exit %d, stderr %q, want the line named", name, code, stderr)
+		}
+		if out := stdout + stderr; strings.Contains(out, "hunter2") || strings.Contains(out, hash[7:20]) {
+			t.Errorf("%s: the output holds the secret: %q", name, out)
+		}
+	}
+}
+
 // serve --auth basic lets in only the users of its htpasswd file, answers
 // /healthz on its own port without sign-in, and stops serving when its
 // context ends.
