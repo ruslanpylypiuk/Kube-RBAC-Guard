@@ -373,7 +373,7 @@ CREATE ROLE krg_report LOGIN PASSWORD '...';
 CREATE ROLE krg_ui LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_report, krg_ui;
 GRANT USAGE ON SCHEMA public TO krg_report, krg_ui;
-GRANT SELECT ON usage, windows, exceptions, meta TO krg_report, krg_ui;
+GRANT SELECT ON usage, windows, exceptions, snapshots, meta TO krg_report, krg_ui;
 GRANT INSERT, DELETE ON exceptions TO krg_ui;
 ```
 
@@ -391,7 +391,7 @@ When several clusters write one database, each collector can have a login that d
 CREATE ROLE krg_collector LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_collector;
 GRANT USAGE, CREATE ON SCHEMA public TO krg_collector;
-GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors TO krg_collector;
+GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors, snapshots TO krg_collector;
 GRANT SELECT, INSERT ON meta TO krg_collector;
 ```
 

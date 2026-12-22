@@ -283,9 +283,9 @@ func guideSQL(t *testing.T, heading string) []string {
 }
 
 // The deployment guide's SQL gives each login what its command needs, on a
-// server that grants PUBLIC nothing: collectors flush, whether or not they
-// own the tables, report reads, and the UI also writes exceptions. Postgres
-// refuses them every other write.
+// server that grants PUBLIC nothing: collectors flush and store their RBAC,
+// whether or not they own the tables, report reads, and the UI also writes
+// exceptions. Postgres refuses them every other write.
 func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	admin := adminDB(t)
 	id, password := strings.ToLower(rand.Text()), rand.Text()
@@ -337,8 +337,12 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	}
 	collect := func(login string, i int) {
 		t.Helper()
-		if err := pgFlush(open(openPostgres, login), i, 2); err != nil {
+		s := open(openPostgres, login)
+		if err := pgFlush(s, i, 2); err != nil {
 			t.Fatalf("flush as %s: %v", login, err)
+		}
+		if err := s.PutSnapshot(context.Background(), oneRole(login), "uid-a", time.Now()); err != nil {
+			t.Fatalf("store RBAC as %s: %v", login, err)
 		}
 	}
 	collect(owner, 1)
@@ -360,6 +364,12 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		if es, err := r.Exceptions(ctx, "kind"); err != nil || len(es) != 1 || es[0].ID != "b" {
 			t.Errorf("%s: exceptions %v, %v; want b alone", r.name, es, err)
 		}
+		if snap, found, err := r.Snapshot(ctx, "kind"); err != nil || !found || snap.RBAC.ClusterRoles[0].Name != collector {
+			t.Errorf("%s: stored RBAC found %v, %v; want the last collector's", r.name, found, err)
+		}
+		if infos, err := r.ClusterInfos(ctx); err != nil || len(infos) != 1 || infos[0].RBACCheckedAt.IsZero() {
+			t.Errorf("%s: clusters %+v, %v; want one with stored RBAC", r.name, infos, err)
+		}
 	}
 	if ok, err := writer.Delete(ctx, "kind", "b"); err != nil || !ok {
 		t.Errorf("delete as %s: %v, %v", ui, ok, err)
@@ -377,7 +387,7 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		refused("collect as "+login, err)
 		s := open(openPostgresReadOnly, login)
 		for _, q := range []string{`UPDATE usage SET count = 0`, `DELETE FROM usage`, `UPDATE windows SET events_counted = 0`,
-			`DELETE FROM cursors`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
+			`DELETE FROM cursors`, `UPDATE snapshots SET checked_at = 0`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
 			_, err := s.db.Exec(q)
 			refused(q+" as "+login, err)
 		}
