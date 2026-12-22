@@ -107,9 +107,9 @@ func (x *Exceptions) remove(ctx context.Context, ids []string) ([]string, error)
 	return found, nil
 }
 
-// exceptionRequest is the body of POST /api/v1/exceptions. It lapses after
+// ExceptionRequest is the body of POST /api/v1/exceptions. It lapses after
 // Duration, or at Until, which restores a removed exception (Undo).
-type exceptionRequest struct {
+type ExceptionRequest struct {
 	rbac.Target
 	Duration string    `json:"duration,omitempty"`
 	Until    time.Time `json:"until,omitzero"`
@@ -118,7 +118,7 @@ type exceptionRequest struct {
 
 // end is when the exception lapses, zero for never: Duration from now, or
 // Until, which must come within the longest duration that lapses.
-func (r exceptionRequest) end(now time.Time) (time.Time, error) {
+func (r ExceptionRequest) end(now time.Time) (time.Time, error) {
 	if r.Until.IsZero() {
 		d, ok := exceptionDurations[r.Duration]
 		if !ok {
@@ -202,13 +202,13 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, http.StatusBadRequest, "body: "+err.Error())
 		return
 	}
-	var reqs []exceptionRequest
+	var reqs []ExceptionRequest
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if batch {
 		err = dec.Decode(&reqs)
 	} else {
-		reqs = make([]exceptionRequest, 1)
+		reqs = make([]ExceptionRequest, 1)
 		err = dec.Decode(&reqs[0])
 	}
 	if err != nil {
@@ -231,7 +231,7 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		if batch {
 			which = fmt.Sprintf("exception %d: ", i+1)
 		}
-		e, err := req.exception(now)
+		e, err := req.Exception(now)
 		if err != nil {
 			jsonError(w, http.StatusBadRequest, which+err.Error())
 			return
@@ -275,9 +275,9 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 	writeJSON(w, http.StatusCreated, list[0])
 }
 
-// exception checks the request and returns the exception it asks for,
+// Exception checks the request and returns the exception it asks for,
 // without its id and author.
-func (r exceptionRequest) exception(now time.Time) (rbac.Exception, error) {
+func (r ExceptionRequest) Exception(now time.Time) (rbac.Exception, error) {
 	until, err := r.end(now)
 	if err != nil {
 		return rbac.Exception{}, err

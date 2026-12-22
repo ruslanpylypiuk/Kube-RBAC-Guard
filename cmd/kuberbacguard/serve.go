@@ -83,10 +83,8 @@ func runServe(ctx context.Context, args []string) error {
 	if *inMemory < 1 {
 		return fmt.Errorf("serve: --clusters-in-memory must be at least 1")
 	}
-	for _, n := range []string{"cluster", "kubeconfig", "context", "snapshot-file"} {
-		if *allClusters && set[n] {
-			return fmt.Errorf("serve: --%s does not apply to --all-clusters, which serves every cluster in the database by its stored RBAC", n)
-		}
+	if err := checkAllClusters(*allClusters, set); err != nil {
+		return fmt.Errorf("serve: %w", err)
 	}
 	for m, names := range authFlags {
 		if m == *mode {
@@ -183,6 +181,16 @@ func runServe(ctx context.Context, args []string) error {
 	}
 	log.Printf("serving the UI on %s (auth %s, %s) from %s for %s", addr, guard.Name(), writes, *db, what)
 	<-ctx.Done()
+	return nil
+}
+
+// checkAllClusters refuses the flags that --all-clusters has no use for.
+func checkAllClusters(all bool, set map[string]bool) error {
+	for _, n := range []string{"cluster", "kubeconfig", "context", "snapshot-file"} {
+		if all && set[n] {
+			return fmt.Errorf("--%s does not apply to --all-clusters, which serves every cluster in the database by its stored RBAC", n)
+		}
+	}
 	return nil
 }
 
