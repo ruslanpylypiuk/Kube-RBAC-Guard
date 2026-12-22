@@ -7,6 +7,8 @@ on:
       - docs/**
       - hack/docs/**
       - assets/icon.svg
+      - assets/social-preview.png
+      - charts/kuberbacguard/values.yaml
       - mkdocs.yml
       - .github/workflows/docs.yml
   pull_request:
@@ -14,6 +16,8 @@ on:
       - docs/**
       - hack/docs/**
       - assets/icon.svg
+      - assets/social-preview.png
+      - charts/kuberbacguard/values.yaml
       - mkdocs.yml
       - .github/workflows/docs.yml
 permissions: {}

@@ -9,31 +9,68 @@ from mkdocs.structure.files import File
 
 ROOT = Path(__file__).parents[2]
 LINK_UP = re.compile(r"\]\(((?:\.\./)+[^)#\s]+)")
+ALERT = re.compile(r"> \[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$")
+ADMONITION = {"IMPORTANT": "info", "CAUTION": "danger"}  # the others have the name Material gives them
 log = logging.getLogger("mkdocs.hooks.docs")
 
 
 def on_files(files, config):
-    files.append(File.generated(config, "assets/icon.svg", abs_src_path=str(ROOT / "assets/icon.svg")))
+    for asset in ("assets/icon.svg", "assets/social-preview.png"):
+        files.append(File.generated(config, asset, abs_src_path=str(ROOT / asset)))
     return files
 
 
 def on_page_markdown(markdown, page, config, files):
-    if page.parent is None:  # a tab of one page has no sidebar to show
-        page.meta["hide"] = ["navigation"]
+    if page.file.src_uri == "index.md":  # the site's own page, in Material's Markdown
+        return markdown
     if page.file.src_uri == "plan.md":  # its working notes would crowd out the pages that explain
         page.meta["search"] = {"exclude": True}
-    return links_to_github(indent_list_content(markdown), page.file.src_uri, config.repo_url)
+    markdown = tabs(alerts(indent_list_content(markdown)))
+    return links_to_github(markdown, page.file.src_uri, config.repo_url)
 
 
 def indent_list_content(markdown):
     """Under a numbered item GitHub takes content indented by 3 spaces, Python-Markdown only by 4."""
-    lines, fenced = markdown.split("\n"), False
-    for i, line in enumerate(lines):
-        if line.startswith("```"):
-            fenced = not fenced
-        elif not fenced and line.startswith("   "):
-            lines[i] = " " + line
-    return "\n".join(lines)
+    return "\n".join(
+        " " + line if not fenced and line.startswith("   ") else line for line, fenced in with_fences(markdown)
+    )
+
+
+def alerts(markdown):
+    """Turns a GitHub alert (> [!NOTE]) into the admonition of the same kind."""
+    out, inside = [], False
+    for line, fenced in with_fences(markdown):
+        if not fenced and (m := ALERT.match(line)):
+            inside = True
+            out.append(f'!!! {ADMONITION.get(m[1], m[1].lower())} "{m[1].capitalize()}"')
+        elif inside and line.startswith(">"):
+            out.append("    " + line[1:].removeprefix(" "))
+        else:
+            inside = False
+            out.append(line)
+    return "\n".join(out)
+
+
+def tabs(markdown):
+    """Turns the #### sections between <!-- tabs --> and <!-- /tabs --> into tabs. GitHub shows them as sections."""
+    out, inside = [], False
+    for line, fenced in with_fences(markdown):
+        if line in ("<!-- tabs -->", "<!-- /tabs -->"):
+            inside = line == "<!-- tabs -->"
+        elif inside and not fenced and line.startswith("#### "):
+            out.append(f'=== "{line[5:]}"')
+        else:
+            out.append("    " + line if inside and line else line)
+    return "\n".join(out)
+
+
+def with_fences(markdown):
+    """Yields each line, and whether it belongs to a fenced code block."""
+    fenced = False
+    for line in markdown.split("\n"):
+        fence = line.startswith("```")
+        yield line, fenced or fence
+        fenced ^= fence
 
 
 def links_to_github(markdown, src, repo_url):

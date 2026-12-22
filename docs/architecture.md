@@ -4,7 +4,7 @@ KubeRBACGuard reads the Kubernetes audit log, counts the requests each subject m
 
 The worst mistake the tool can make is a false `Unused`. It would tell you to remove a permission that something still needs. Most of the design exists to prevent that. When the tool cannot show that a permission went unused, it reports `Unobservable` and proposes nothing. [Verdicts](internals/verdicts.md) lists every rule behind that.
 
-This page describes the parts and how they connect. The [internals pages](README.md#internals) describe each part in depth. To install and run the tool, read the [deployment guide](deploy.md). The design history and the review record are in [plan.md](plan.md).
+This page describes the parts and how they connect. The [internals pages](internals/README.md) describe each part in depth. To install and run the tool, read the [deployment guide](deploy.md). The design history and the review record are in the [design notes](plan.md).
 
 ## One binary, five jobs
 

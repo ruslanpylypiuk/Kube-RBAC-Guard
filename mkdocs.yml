@@ -6,32 +6,50 @@ site_description: Find the Kubernetes RBAC permissions nobody uses, from what yo
 repo_url: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard
 repo_name: Kube-RBAC-Guard
 edit_uri: edit/main/docs/
-copyright: Apache 2.0. The Kubernetes logo is a registered trademark of The Linux Foundation. Not affiliated with the CNCF.
+copyright: >-
+  Copyright &copy; 2026 Ruslan Pylypiuk. Apache License 2.0.<br>
+  The Kubernetes logo is a registered trademark of The Linux Foundation. Not affiliated with the CNCF.
 
 docs_dir: docs
 site_dir: site
-exclude_docs: "*.excalidraw"
+# docs/README.md is the index for readers on GitHub. The site's home page is docs/index.md.
+exclude_docs: |
+  /README.md
+  *.excalidraw
+watch:
+  - hack/docs/hooks.py
+  - charts/kuberbacguard/values.yaml
 
 nav:
-  - Home: README.md
+  - Home: index.md
   - Getting started:
       - Quick start: getting-started.md
-      - Deployment guide: deploy.md
-      - AI assistants (MCP): mcp.md
-  - Architecture: architecture.md
-  - Internals:
-      - Audit sources and cursors: internals/sources.md
-      - The observation window: internals/window.md
-      - The store: internals/store.md
+      - How it works: how-it-works.md
+  - Guides:
+      - guides/README.md
+      - Review a report: guides/review-a-report.md
+      - Generate least-privilege roles: guides/generate-roles.md
+      - Run it in a cluster: deploy.md
+      - Ask an AI assistant (MCP): mcp.md
+  - Concepts:
+      - Architecture: architecture.md
       - Verdicts: internals/verdicts.md
-      - Report, generated roles, and the web UI: internals/report-generate-ui.md
-  - Security:
+      - The observation window: internals/window.md
       - Security model: internals/security.md
-      - Report a vulnerability: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/security/policy
-  - Glossary: glossary.md
+  - Internals:
+      - internals/README.md
+      - Audit sources and cursors: internals/sources.md
+      - The store: internals/store.md
+      - Report, generated roles, and the web UI: internals/report-generate-ui.md
+  - Reference:
+      - reference/README.md
+      - Command line: reference/cli.md
+      - Helm chart values: reference/helm-values.md
+      - Glossary: glossary.md
   - Contributing:
       - Contributing: contributing.md
       - Roadmap (design notes): plan.md
+      - Report a vulnerability: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/security/policy
 
 validation:
   omitted_files: warn
@@ -44,16 +62,17 @@ theme:
   custom_dir: hack/docs/theme
   logo: assets/icon.svg
   favicon: assets/icon.svg
-  font: false # the web UI's system fonts, set in site.css
+  font: # the privacy plugin serves both from the site
+    text: Inter
+    code: JetBrains Mono
   icon:
     repo: fontawesome/brands/github
   palette:
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
+    - media: "(prefers-color-scheme)"
       primary: custom
       accent: custom
       toggle:
-        icon: material/weather-night
+        icon: material/brightness-auto
         name: Switch to light mode
     - media: "(prefers-color-scheme: light)"
       scheme: default
@@ -62,28 +81,50 @@ theme:
       toggle:
         icon: material/weather-sunny
         name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to system preference
   features:
     - content.action.edit
+    - content.action.view
+    - content.code.annotate
     - content.code.copy
+    - content.tabs.link
     - navigation.footer
+    - navigation.indexes
+    - navigation.sections
     - navigation.tabs
     - navigation.tabs.sticky
     - navigation.top
+    - navigation.tracking
     - search.highlight
+    - search.share
     - search.suggest
     - toc.follow
 
 extra_css:
-  - assets/site.css
+  - assets/site.css # the palette, on every page
+  - stylesheets/extra.css # the home page and cards
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard
+      name: KubeRBACGuard on GitHub
 
 hooks:
   - hack/docs/hooks.py
 
 plugins:
   - search
-  - privacy # serves Mermaid from the site, so a page loads no third-party script
+  - privacy # serves the fonts and Mermaid from the site, not from Google and unpkg
 
 markdown_extensions:
+  - admonition
   - attr_list
   - md_in_html
   - tables
@@ -93,12 +134,22 @@ markdown_extensions:
       slugify: !!python/object/apply:pymdownx.slugs.slugify
         kwds:
           case: lower
-  - pymdownx.highlight
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight:
+      anchor_linenums: true
   - pymdownx.inlinehilite
   - pymdownx.magiclink
-  - pymdownx.tasklist
+  - pymdownx.snippets:
+      base_path: [charts/kuberbacguard]
+      check_paths: true # a snippet that is gone fails the build
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist

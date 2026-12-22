@@ -4,11 +4,19 @@ The collector runs inside the cluster in one of three modes, installed by the He
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
-| `file` | DaemonSet on control-plane nodes | `/var/log/kubernetes/audit.log` through a read-only `hostPath` | `--audit-log-path` (already set for phase 1) |
+| `file` | DaemonSet on control-plane nodes | `/var/log/kubernetes/audit.log` through a read-only `hostPath` | `--audit-log-path` |
 | `webhook` | Deployment and a NodePort Service: one replica on SQLite, `webhook.replicas` on [Postgres](#webhook-ha) | audit batches POSTed by the API server | `--audit-webhook-config-file` pointing at the Service |
 | `eks` | single-replica Deployment, no Service but metrics | the EKS audit log in CloudWatch Logs | nothing: turn on control-plane logging type `audit` ([EKS](#eks)) |
 
 `file` and `webhook` need the audit policy from [`hack/kind/audit-policy.yaml`](../hack/kind/audit-policy.yaml): every request at `level: Metadata`, `omitStages: [RequestReceived]`. On EKS, AWS sets the policy.
+
+## Supported clusters
+
+| Cluster | Audit source | Status |
+|---|---|---|
+| kind, k3s, k3d, kubeadm | Log file or webhook | Tested |
+| EKS | CloudWatch Logs | Tested on EKS 1.35 with the collector outside the cluster. A collector in the cluster with its own IAM role is not tested yet |
+| AKS, GKE | | Not supported yet |
 
 ## Image
 
@@ -153,6 +161,7 @@ k3s's network policy controller (kube-router) always admits traffic whose source
 
 ## EKS
 
+> [!NOTE]
 > Run once against a real EKS 1.35 cluster, with the collector on a laptop: every check of the demo scenario passed ([results](plan.md#first-real-run-14-dec-2026-eks-135-a-busy-dev-cluster-laptop-collector)). Not tested yet: the collector in the cluster with IRSA or Pod Identity, and the minimal IAM policy below. The run used an admin profile.
 
 On EKS the API server is AWS's, so neither its log file nor its webhook flags are yours. EKS ships the audit log to CloudWatch Logs, log group `/aws/eks/<cluster>/cluster`, streams `kube-apiserver-audit-*`. The collector reads it with `FilterLogEvents`, the one AWS permission it needs, and reads RBAC from the Kubernetes API as in the other modes. It runs in the cluster from the chart, or on a laptop.
@@ -485,7 +494,8 @@ Verified on 21 Dec 2026 with `make kind-incluster-up e2e-kind-incluster` (kind v
 
 One page can show every cluster whose collector writes to one Postgres database. Each cluster's collector stores that cluster's RBAC beside its counts (`publishSnapshot=true`), and a release of its own, `central.enabled=true`, runs `kuberbacguard serve --all-clusters` on that database. The page asks no Kubernetes API, so it holds no login to any cluster and needs no route to one.
 
-`publishSnapshot` and `central.enabled` came after release 0.2.0. Its chart ignores them, and would install a file-mode collector in place of the page, so use the next release in the commands below.
+> [!IMPORTANT]
+> `publishSnapshot` and `central.enabled` came after release 0.2.0. Its chart ignores them, and would install a file-mode collector in place of the page, so use the next release in the commands below.
 
 1. In each cluster, run a collector on [Postgres](#postgres), in webhook or eks mode, with a [cluster name of its own](#one-cluster-per-name) and `publishSnapshot=true`:
 
@@ -538,7 +548,10 @@ DELETE FROM exceptions WHERE cluster = 'old-prod';
 COMMIT;
 ```
 
-Keep it one transaction, with `windows` first. A window whose usage is gone would say that nobody used anything, and every grant of the cluster would read `Unused`. Deleting the window first also takes the lock a flush of that cluster takes. This cannot be undone: take a backup if the cluster's history matters.
+Keep it one transaction, with `windows` first. A window whose usage is gone would say that nobody used anything, and every grant of the cluster would read `Unused`. Deleting the window first also takes the lock a flush of that cluster takes.
+
+> [!CAUTION]
+> This cannot be undone. Take a backup if the cluster's history matters.
 
 Verified on 22 Dec 2026 with `make e2e-central` (kind v0.31.0, Kubernetes v1.35.0, Helm 4.3.3, `postgres:18` as a container beside the clusters, TLS with `verify-full`), two runs that passed every check. Cluster `a` collected as `kuberbacguard` and was deleted. Cluster `b` collected as `krg_collector`, and the page ran there as `krg_ui`. The page listed both. `b` read as `report --rbac stored` read it. Fifteen minutes after its last RBAC read `a` was held, with the reason and the age: nothing read `Unused`, nothing was proposed, and its plan answered `409`. The central pod had no token, and its ServiceAccount could do no more than one nobody granted anything. The SQL above, taken from this page, removed `a`. CI runs it on Postgres 18 too. k3s was not run.
 

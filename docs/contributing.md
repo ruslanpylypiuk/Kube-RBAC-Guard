@@ -187,9 +187,18 @@ The pages in `docs/` are also the site at <https://ruslanpylypiuk.github.io/Kube
 ```bash
 make docs-serve   # preview on http://127.0.0.1:8000
 make docs         # build into site/, and fail on a broken link, a broken anchor, or a page missing from the navigation
+make docs-cli     # rewrite the command-line reference after you change a flag
 ```
 
-Write pages for GitHub's Markdown. Link to code with a relative path, such as `../../internal/store/flush.go`. The build points that link at the file on `main` and fails if the file does not exist (`hack/docs/hooks.py`).
+Write pages for GitHub's Markdown, so that they read well in the repository too. `hack/docs/hooks.py` adapts three things when it builds the site.
+
+- **Links to code.** Use a relative path, such as `../../internal/store/flush.go`. The site links to the file on `main`, and the build fails if the file does not exist.
+- **Callouts.** Use [GitHub's alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts), such as `> [!WARNING]`. The site shows them as admonitions.
+- **Tabs.** Put `<!-- tabs -->` and `<!-- /tabs -->` around a run of `####` sections. The site shows each section as a tab.
+
+The home page of the site, `docs/index.md`, is the exception. It uses the Markdown of [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/reference/), and `docs/README.md` is the index for readers on GitHub.
+
+`docs/reference/helm-values.md` includes the chart's `values.yaml` when the site is built, so a comment there is documentation too.
 
 ## Commits and pull requests
 

@@ -1,22 +1,18 @@
 {% extends "base.html" %}
 
-{% block hero %}
-  {% if page and page.is_homepage %}
-    <section class="kbg-hero">
-      <div class="kbg-hero__inner md-grid">
-        <div class="kbg-hero__text">
-          <img class="kbg-hero__logo" src="{{ 'assets/icon.svg' | url }}" width="96" height="89" alt="">
-          <p class="kbg-hero__title">Find the Kubernetes RBAC permissions nobody uses</p>
-          <p class="kbg-hero__lead">KubeRBACGuard reads the API server's audit log, compares what each subject did with what it may do, and says rule by rule what can go. It never writes to your cluster.</p>
-          <p>
-            <a class="md-button md-button--primary" href="{{ 'getting-started/' | url }}">Quick start</a>
-            <a class="md-button" href="{{ config.repo_url }}">GitHub</a>
-          </p>
-        </div>
-        <a class="kbg-hero__shot" href="{{ 'getting-started/#open-the-web-ui' | url }}">
-          <img src="{{ 'images/ui-map.png' | url }}" width="1440" height="900" alt="The web UI: a map of one cluster's workloads by namespace. Each has a ring that shows its share of unused permissions, and a triangle marks dangerous access.">
-        </a>
-      </div>
-    </section>
+{% block extrahead %}
+  {% set title = page.title ~ " - " ~ config.site_name if page and page.title and not page.is_homepage else config.site_name %}
+  {% set description = page.meta.description if page and page.meta and page.meta.description else config.site_description %}
+  {% set image = config.site_url ~ "assets/social-preview.png" %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ config.site_name }}">
+  <meta property="og:title" content="{{ title | striptags | e }}">
+  <meta property="og:description" content="{{ description | e }}">
+  <meta property="og:image" content="{{ image }}">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  {% if page and page.canonical_url %}
+    <meta property="og:url" content="{{ page.canonical_url }}">
   {% endif %}
+  <meta name="twitter:card" content="summary_large_image">
 {% endblock %}
