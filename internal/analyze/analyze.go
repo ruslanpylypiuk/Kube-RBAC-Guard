@@ -42,6 +42,28 @@ type Options struct {
 	Hold []string
 }
 
+// Recent keeps the usage last seen within idle of covered time before the
+// window's end and starts the window there; older is the rest. Stretches the
+// log was not read or held nothing do not count toward idle. The end, not
+// the clock, anchors it, so a stopped collector still gives a meaningful report.
+// Pass idle on as Options.Idle, so that a window shorter than it shows
+// nothing Unused.
+func Recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) (kept, older []rbac.Usage, _ rbac.Window) {
+	from := w.CoveredSince(idle)
+	if idle <= 0 || !from.After(w.Start) {
+		return usage, nil, w
+	}
+	for _, u := range usage {
+		if u.LastSeen.Before(from) {
+			older = append(older, u)
+		} else {
+			kept = append(kept, u)
+		}
+	}
+	w.ObservedFrom, w.Start = w.Start, from
+	return kept, older, w
+}
+
 type Result struct {
 	Window   rbac.Window
 	Findings []rbac.Finding

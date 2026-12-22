@@ -10,10 +10,10 @@ The tool never writes to the cluster. Every Kubernetes call it makes is a `list`
 
 | Reads | Who | Why | Code |
 |---|---|---|---|
-| Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | `collect`, `report`, `generate`, `serve` | The RBAC snapshot | `LoadSnapshot` in [`internal/kube/snapshot.go`](../../internal/kube/snapshot.go) |
+| Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | `collect`, `report`, `generate`, `serve`, `mcp` | The RBAC snapshot | `LoadSnapshot` in [`internal/kube/snapshot.go`](../../internal/kube/snapshot.go) |
 | Pods, ReplicaSets, Jobs | `serve`, and `collect` with `--publish-snapshot` | To show which workload runs as each ServiceAccount | `ListWorkloads` in [`internal/kube/workloads.go`](../../internal/kube/workloads.go) |
 
-`serve --all-clusters` makes no Kubernetes call. It reads what the collectors stored.
+`serve --all-clusters` and `mcp --all-clusters` make no Kubernetes call. They read what the collectors stored.
 
 The chart's ClusterRole grants exactly that and nothing else ([`templates/rbac.yaml`](../../charts/kuberbacguard/templates/rbac.yaml)). It has no `get`, no `watch`, and no write verb. The pod, ReplicaSet, and Job rules are added only when the UI is enabled. `hack/chart-check.sh` compares the rendered ClusterRole of every mode with that exact rule, and checks that no rendering grants a verb other than `list`.
 
@@ -79,8 +79,8 @@ The three store handles map to three levels of access ([Three handles](store.md#
 | Command | Needs |
 |---|---|
 | `collect` | To create and alter the tables, and to read and write all of them |
-| `report`, `generate`, and `serve` for reading | `SELECT` |
-| `serve` for exceptions | `SELECT` on everything, and `INSERT` and `DELETE` on `exceptions` |
+| `report`, `generate`, `serve`, and `mcp` for reading | `SELECT` |
+| `serve` and `mcp --allow-writes` for exceptions | `SELECT` on everything, and `INSERT` and `DELETE` on `exceptions` |
 
 On Postgres the code does not create these roles and does not check them. The read-only handle is an ordinary connection that happens to run only reads. If you give `serve` the collector's login, the Go types still stop the UI code from writing usage, but the database would not stop anything else that obtained that login. Create a separate login for each command and grant it only its row of the table. The deployment guide has [the SQL](../deploy.md#a-login-for-each-component).
 
@@ -123,6 +123,14 @@ The front end is embedded in the binary. The page loads nothing from another ori
 The only write a browser can make is an exception. [Writing an exception](report-generate-ui.md#writing-an-exception) lists the checks: read-only mode, a signed-in user, a matching `Origin`, a size limit, strict JSON, and a target that some grant holds now. Names in RBAC objects and exception reasons are treated as untrusted text. A name with a control character is refused, so nobody can forge a line in the exception log.
 
 `serve --read-only` turns every write off.
+
+## AI assistants
+
+`mcp` hands parts of the report to a local MCP client, and most clients send them to a model provider. [What leaves your machine](../mcp.md#what-leaves-your-machine) lists what that includes. The command opens no port. It speaks over the stdin and stdout of the process that started it, so it has no sign-in: whoever can start it can already read the database.
+
+It only reads unless it was started with `--allow-writes`, which adds the exception tools ([Let it write exceptions](../mcp.md#let-it-write-exceptions)). The author of such an exception is what the assistant says, marked `(via MCP)`, and not a verified user as in the UI. To rule writes out in the database too, give it a login that can only `SELECT`.
+
+`public` in [`cmd/kuberbacguard/mcp.go`](../../cmd/kuberbacguard/mcp.go) takes the database's URL and any network address out of an error before the client gets it.
 
 ## The Helm chart
 

@@ -41,11 +41,7 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res := analyze.Analyze(l.snap, l.usage, l.window, analyze.Options{IncludeSystem: *includeSystem, Exceptions: l.exceptions, Hold: l.hold})
-	r := report.Build(res, now())
-	if *in.snapshotFile != "" {
-		report.FromFile(&r)
-	}
+	_, r := l.report(*includeSystem)
 
 	return writeOutput(*out, stdout, func(w io.Writer) error {
 		if *format == "json" {
@@ -117,6 +113,37 @@ type loaded struct {
 	// hold says why nothing may be proposed: the log ends too long before
 	// RBAC was read.
 	hold []string
+	// fromFile is set when RBAC came from --snapshot-file.
+	fromFile bool
+	// idle is mcp's --idle. usage and window are then narrowed to it, and
+	// older is the usage before it.
+	idle  time.Duration
+	older []rbac.Usage
+}
+
+func (l loaded) options() analyze.Options {
+	return analyze.Options{Exceptions: l.exceptions, Idle: l.idle, Hold: l.hold}
+}
+
+// report analyzes what was loaded and arranges it as report writes it.
+func (l loaded) report(includeSystem bool) (analyze.Result, report.Report) {
+	opts := l.options()
+	opts.IncludeSystem = includeSystem
+	res := analyze.Analyze(l.snap, l.usage, l.window, opts)
+	r := report.Build(res, now())
+	if l.fromFile {
+		report.FromFile(&r)
+	}
+	return res, r
+}
+
+// plan is the plan of one identity, or why there is none.
+func (l loaded) plan(id rbac.Subject) (rbac.Plan, error) {
+	p := analyze.Generate(l.snap, l.usage, l.window, l.options(), []rbac.Subject{id})[0]
+	if p.Skipped != "" {
+		return p, fmt.Errorf("%s: no plan: %s", p.Subject, p.Skipped)
+	}
+	return p, nil
 }
 
 // load reads the usage and the exceptions in force from the database and
@@ -137,7 +164,7 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 		return l, err
 	}
 	if l.window.EventsSeen == 0 {
-		return l, fmt.Errorf("%s: no events recorded for cluster %q in %s%s", cmd, *in.cluster, *in.db, otherClusters(ctx, st, *in.cluster))
+		return l, fmt.Errorf("%s: %w", cmd, in.noEvents(ctx, st))
 	}
 	if why := report.NothingCounted(l.window); why != "" {
 		return l, fmt.Errorf("%s: cluster %q in %s: %s", cmd, *in.cluster, *in.db, why)
@@ -153,6 +180,7 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	var readAt time.Time // stays zero for a file, which has no time it was read at: the report says so instead
 	switch {
 	case *in.snapshotFile != "":
+		l.fromFile = true
 		l.snap, err = kube.ReadSnapshotFile(*in.snapshotFile)
 	case *in.rbac == "stored":
 		l.snap, readAt, err = in.storedRBAC(ctx, st)
@@ -179,19 +207,27 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 // machine's clock does not matter.
 func (in inputs) storedRBAC(ctx context.Context, st store.Reader) (rbac.Snapshot, time.Time, error) {
 	s, found, err := st.Snapshot(ctx, *in.cluster)
-	switch {
-	case err != nil:
-	case !found:
-		err = fmt.Errorf("%s holds no stored RBAC of cluster %q: run its collector with --publish-snapshot, or pass --rbac live", *in.db, *in.cluster)
-	case s.Age < 0:
-		err = fmt.Errorf("the stored RBAC of cluster %q is dated %s, after the database's own time, so its age is not known: the collector dates it again at its next refresh",
-			*in.cluster, report.Stamp(s.CheckedAt))
-	case s.Age > *in.maxRBACAge:
-		err = fmt.Errorf("the stored RBAC of cluster %q was last read from the API at %s, %s ago, so the grants may have changed: "+
-			"check that its collector runs with --publish-snapshot and reaches the API, or pass --max-rbac-age %dh to accept that",
-			*in.cluster, report.Stamp(s.CheckedAt), analyze.Short(s.Age), s.Age/time.Hour+1)
+	if err == nil {
+		err = in.checkStored(found, s.CheckedAt, s.Age)
 	}
 	return s.RBAC, s.CheckedAt, err
+}
+
+// checkStored says why stored RBAC last read from the API at checkedAt, age
+// ago, gives no report.
+func (in inputs) checkStored(found bool, checkedAt time.Time, age time.Duration) error {
+	switch {
+	case !found:
+		return fmt.Errorf("%s holds no stored RBAC of cluster %q: run its collector with --publish-snapshot, or pass --rbac live", *in.db, *in.cluster)
+	case age < 0:
+		return fmt.Errorf("the stored RBAC of cluster %q is dated %s, after the database's own time, so its age is not known: the collector dates it again at its next refresh",
+			*in.cluster, report.Stamp(checkedAt))
+	case age > *in.maxRBACAge:
+		return fmt.Errorf("the stored RBAC of cluster %q was last read from the API at %s, %s ago, so the grants may have changed: "+
+			"check that its collector runs with --publish-snapshot and reaches the API, or pass --max-rbac-age %dh to accept that",
+			*in.cluster, report.Stamp(checkedAt), analyze.Short(age), age/time.Hour+1)
+	}
+	return nil
 }
 
 // writeOutput runs write on the file at path, or on stdout when path is
@@ -205,6 +241,10 @@ func writeOutput(path string, stdout io.Writer, write func(io.Writer) error) err
 		return err
 	}
 	return errors.Join(write(f), f.Close())
+}
+
+func (in inputs) noEvents(ctx context.Context, st store.Reader) error {
+	return fmt.Errorf("no events recorded for cluster %q in %s%s", *in.cluster, *in.db, otherClusters(ctx, st, *in.cluster))
 }
 
 // otherClusters names the clusters the database has events for, when the

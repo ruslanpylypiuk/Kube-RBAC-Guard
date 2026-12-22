@@ -17,6 +17,7 @@ nav:
   - Getting started:
       - Quick start: getting-started.md
       - Deployment guide: deploy.md
+      - AI assistants (MCP): mcp.md
   - Architecture: architecture.md
   - Internals:
       - Audit sources and cursors: internals/sources.md

@@ -279,6 +279,21 @@ The steps create first, check, take the identity out of its old bindings with pa
 
 ----
 
+## AI assistants (MCP)
+
+`kuberbacguard mcp` lets Claude Desktop, Claude Code, Cursor, or another [MCP](https://modelcontextprotocol.io) client answer questions from the same report. It is optional, opens no port, and only reads unless you pass `--allow-writes`.
+
+```bash
+claude mcp add kuberbacguard -- kuberbacguard mcp --db "$PWD/kuberbacguard.db"
+# then ask: "Which ServiceAccounts can read Secrets and never did?"
+```
+
+The assistant sees the names in your RBAC and who did what, and most assistants send that to a model provider. [Set it up, and read what leaves your machine](docs/mcp.md)
+
+&nbsp;
+
+----
+
 ## Run it in your cluster
 
 The Helm chart runs the collector in one of three modes:
