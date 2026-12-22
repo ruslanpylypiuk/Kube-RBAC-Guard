@@ -337,8 +337,9 @@ func AuditLag(w rbac.Window, readAt time.Time, limit time.Duration) string {
 	if limit <= 0 || w.End.IsZero() || lag <= limit {
 		return ""
 	}
-	return fmt.Sprintf("The audit log ends at %s, %s before RBAC was read: grants and requests since then are not in it. Run collect, or pass --max-audit-lag %s to accept that",
-		Stamp(w.End), analyze.Short(lag), analyze.Short(lag.Truncate(time.Hour)+time.Hour))
+	// the limit is in hours: Go's duration flags take no days
+	return fmt.Sprintf("The audit log ends at %s, %s before RBAC was read: grants and requests since then are not in it. Run collect, or pass --max-audit-lag %dh to accept that",
+		Stamp(w.End), analyze.Short(lag), lag/time.Hour+1)
 }
 
 // FromFile adds the confidence line of RBAC read from a file, after the

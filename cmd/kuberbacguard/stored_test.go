@@ -236,6 +236,27 @@ func TestOldStoredRBACIsRefused(t *testing.T) {
 	})
 }
 
+// The --max-rbac-age that a refusal suggests is one report and generate
+// parse, and it accepts the stored RBAC, also where it comes to whole days.
+func TestSuggestedMaxRBACAgeIsAccepted(t *testing.T) {
+	for _, age := range []time.Duration{20 * time.Minute, 24 * time.Hour, 47*time.Hour + 10*time.Minute, 72 * time.Hour} {
+		db := filepath.Join(t.TempDir(), "kbg.db")
+		read := time.Now().Add(-age)
+		seedStored(t, db, read, read)
+		for _, cmd := range []string{"report", "generate"} {
+			_, err := runStored(t, cmd, db, 0)
+			if err == nil {
+				t.Errorf("%s of RBAC %s old is not refused", cmd, age)
+				continue
+			}
+			value := suggested(t, err.Error(), "--max-rbac-age")
+			if _, err := runStored(t, cmd, db, 0, "--max-rbac-age", value); err != nil {
+				t.Errorf("RBAC %s old: %s --max-rbac-age %s: %v", age, cmd, value, err)
+			}
+		}
+	}
+}
+
 // A cluster whose collector stored no RBAC, or stored it under a later time
 // than the database has now, is refused.
 func TestStoredRBACOfNoKnownAgeIsRefused(t *testing.T) {
