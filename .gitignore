@@ -9,3 +9,7 @@ bin/
 node_modules/
 .k3s-ui/
 cover.out
+/site/
+/.cache/
+.venv/
+__pycache__/

@@ -6,6 +6,14 @@
 
 **Find the Kubernetes RBAC permissions nobody uses, from what your cluster actually did.**
 
+<img src="docs/images/ui-map.png" width="100%" alt="The web UI in its dark theme: a map of one cluster's workloads by namespace. Each has a ring that shows its share of unused permissions, and a triangle marks dangerous access.">
+
+<sub>Every workload of a cluster. The amber part of a ring is the share of its permissions that went unused, and a triangle marks dangerous access.</sub>
+
+<img src="docs/images/ui-finding.png" width="100%" alt="A ServiceAccount is selected. The map shows its RoleBinding and Role with the used verbs in green and the unused ones in amber, and the panel lists its dangerous permissions with the action for each.">
+
+<sub>One ServiceAccount: how it gets each permission, what it used, and which dangerous ones to remove.</sub>
+
 <pre>
 ✅ Built on audit logs          ✅ Read-only, no cluster writes    ✅ Single static binary
 ✅ File or webhook collection   ✅ Helm chart + Prometheus         ✅ Narrower-rule suggestions
@@ -18,6 +26,7 @@
 [![CI](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml/badge.svg)](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ruslanpylypiuk/Kube-RBAC-Guard/badges/coverage.json)](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/actions/workflows/ci.yaml?query=branch%3Amain)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ruslanpylypiuk/Kube-RBAC-Guard/badge)](https://scorecard.dev/viewer/?uri=github.com/ruslanpylypiuk/Kube-RBAC-Guard)
+[![Docs](https://img.shields.io/badge/Docs-website-f2b53a)](https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-1.35%2B-326CE5?logo=kubernetes&logoColor=white)
@@ -31,7 +40,7 @@
   <a href="#safety-first-verdicts">Safety</a> •
   <a href="#roadmap">Roadmap</a> •
   <a href="docs/architecture.md">Architecture</a> •
-  <a href="docs/README.md">Docs</a>
+  <a href="https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/">Docs</a>
 </p>
 
 &nbsp;
@@ -294,8 +303,6 @@ kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
 
 Webhook mode needs a serving certificate and a webhook kubeconfig on each API server. EKS mode needs control-plane `audit` logging turned on and one IAM permission. [Read the deployment guide](docs/deploy.md)
 
-<img src="docs/images/web-ui.png" alt="The web UI: a workload is pinned, its access chain shows each rule's verbs as used with request counts or never used (highlighted yellow), and the side panel shows the rule grid and the narrowed rule as YAML." width="100%">
-
 `--set ui.enabled=true` adds a web UI next to the collector, reached with `kubectl port-forward` by default, or through an Ingress with basic auth, OIDC (Dex, Keycloak, Google, Entra ID, Okta) or an authenticating proxy. [Set up the web UI](docs/deploy.md#web-ui)
 
 The page proposes nothing from RBAC it could not read lately. When RBAC was last read with success longer ago than `serve --max-rbac-age` (default 15m), a request waits for a read. If that read fails as well, the map stays as last read, every permission that would read `Unused` reads `Unobservable`, the page says first why nothing is proposed, and `/api/v1/plan` answers `409`. `serve` refuses a `--refresh` longer than `--max-rbac-age`. RBAC read from `--snapshot-file` has no age.
@@ -435,9 +442,12 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 
 # Documentation
 
+Read it at [ruslanpylypiuk.github.io/Kube-RBAC-Guard](https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/), with search, or here in the repository:
+
 | Document | What's in it |
 |---|---|
 | [Documentation index](docs/README.md) | Every page, by what you want to learn |
+| [Quick start](docs/getting-started.md) | Install the tool, record usage, read the report, and open the web UI |
 | [Architecture](docs/architecture.md) | Components, the path from an audit event to a verdict, state ownership, deployment shapes |
 | [Verdicts](docs/internals/verdicts.md) | How each verdict is decided, and every rule that prevents a false `Unused` |
 | [Audit sources and cursors](docs/internals/sources.md) | The log file, webhook and EKS sources: resuming, rotation, late records, and how a gap is recorded |
