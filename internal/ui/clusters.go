@@ -258,10 +258,15 @@ func (f *Fleet) infos(ctx context.Context) ([]store.ClusterInfo, error) {
 	return nil, dbError(f.DB, err)
 }
 
-// fetch reads a cluster's inputs, its RBAC as its collector stored it.
+// openReader opens the database fetch reads. A variable, so a test can write
+// to the store between the reads.
+var openReader = store.OpenReadOnly
+
+// fetch reads a cluster's inputs, its RBAC as its collector stored it. The
+// cluster's views and its summary both come from it.
 func (f *Fleet) fetch(ctx context.Context, cluster string) (Inputs, error) {
 	in := Inputs{Cluster: cluster, Workloads: []kube.Workload{}, At: f.Now().UTC()}
-	st, err := store.OpenReadOnly(f.DB, store.PasswordFile(f.PasswordFile))
+	st, err := openReader(f.DB, store.PasswordFile(f.PasswordFile))
 	if err != nil {
 		return Inputs{}, dbError(f.DB, err)
 	}

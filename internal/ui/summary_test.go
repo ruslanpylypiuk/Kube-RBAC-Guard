@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
 // madeUp is a cluster drawn from rnd: accounts, users and groups, system ones
@@ -214,6 +216,47 @@ func TestSummariesAreCountedInTheBackground(t *testing.T) {
 	}
 	if len(ft.f.open) != 1 || ft.f.open[0].Cluster != "e" {
 		t.Errorf("a count changed what is in memory: %d clusters", len(ft.f.open))
+	}
+}
+
+// lateReader is a store in which something happens just before a cluster's
+// RBAC is read.
+type lateReader struct {
+	store.Reader
+	before func()
+}
+
+func (r lateReader) Snapshot(ctx context.Context, cluster string) (store.StoredSnapshot, bool, error) {
+	r.before()
+	return r.Reader.Snapshot(ctx, cluster)
+}
+
+// demo/excess is granted list secrets and uses it while the summary's inputs
+// are read, and the collector has stored both by the time RBAC is. The
+// summary does not count the grant as unused.
+func TestSummarySeesWhatIsUsedWhileRBACIsRead(t *testing.T) {
+	ft := newFleet(t, "a")
+	reads := 0
+	openReader = func(path string, opts ...store.Option) (store.Reader, error) {
+		r, err := store.OpenReadOnly(path, opts...)
+		return lateReader{r, func() {
+			reads++
+			ft.publishRBAC(t, "a", strings.Replace(snapshotYAML, "[pods]", "[pods, secrets]", 1))
+			st := ft.open(t)
+			defer st.Close()
+			now := time.Now()
+			u := use(rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}, "list", "secrets", "demo")
+			u.Cluster, u.FirstSeen, u.LastSeen = "a", now, now
+			if err := st.Flush(t.Context(), []rbac.Usage{u}, rbac.Window{Cluster: "a", Start: now, End: now, EventsSeen: 1, EventsCounted: 1},
+				rbac.Cursor{Source: "a"}); err != nil {
+				t.Error(err)
+			}
+		}}, err
+	}
+	t.Cleanup(func() { openReader = store.OpenReadOnly })
+	// of get, list and delete on pods and secrets, get pods and list secrets are used
+	if got := removals(ft.summaries(t)["a"]); got != "4 of 6, 1" || reads != 1 {
+		t.Errorf("%s after %d reads of RBAC, want 4 of 6, 1 after one", got, reads)
 	}
 }
 

@@ -16,7 +16,7 @@ All three read the same inputs and call the same analysis, so they cannot disagr
 4. Read the exceptions and drop the ones that lapsed.
 5. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
 
-RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 3 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`.
+RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 3 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`, which the overview's summaries also read through.
 
 ### Where RBAC comes from
 
