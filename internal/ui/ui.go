@@ -312,7 +312,7 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 	if held != nil {
 		hold, v.Held = held.Reasons, held
 	}
-	usage, older, window := recent(in.Usage, in.Window, idle)
+	usage, older, window := analyze.Recent(in.Usage, in.Window, idle)
 	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold})
 	v.Report = report.Build(res, in.At)
 	v.DataLoss = report.DataLoss(window)
@@ -321,26 +321,6 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 	}
 	v.Used = ruleUses(res, shown(res, v.Earlier))
 	return v
-}
-
-// recent keeps the usage last seen within idle of covered time before the
-// window's end and starts the window there; older is the rest. Stretches the
-// log was not read or held nothing do not count toward idle. The end, not
-// the clock, anchors it, so a stopped collector still gives a meaningful view.
-func recent(usage []rbac.Usage, w rbac.Window, idle time.Duration) (kept, older []rbac.Usage, _ rbac.Window) {
-	from := w.CoveredSince(idle)
-	if idle <= 0 || !from.After(w.Start) {
-		return usage, nil, w
-	}
-	for _, u := range usage {
-		if u.LastSeen.Before(from) {
-			older = append(older, u)
-		} else {
-			kept = append(kept, u)
-		}
-	}
-	w.ObservedFrom, w.Start = w.Start, from
-	return kept, older, w
 }
 
 func readStore(ctx context.Context, path, cluster string, opts ...store.Option) ([]rbac.Usage, rbac.Window, []rbac.Exception, []string, error) {
