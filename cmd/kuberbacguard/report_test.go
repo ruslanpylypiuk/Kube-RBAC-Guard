@@ -365,6 +365,41 @@ func TestLaggingLogHoldsReportAndGenerate(t *testing.T) {
 	}
 }
 
+// suggested is the value that msg tells the operator to pass flag.
+func suggested(t *testing.T, msg, flag string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(msg, "pass "+flag+" ")
+	if !ok {
+		t.Fatalf("%q suggests no %s", msg, flag)
+	}
+	value, _, _ := strings.Cut(rest, " ")
+	return value
+}
+
+// The --max-audit-lag that a held report suggests is one report and generate
+// parse, and it lifts the hold, also where it comes to whole days.
+func TestSuggestedMaxAuditLagIsAccepted(t *testing.T) {
+	snapshot := lagSnapshot(t)
+	for _, lag := range []time.Duration{16 * time.Minute, 24 * time.Hour, 47*time.Hour + 10*time.Minute, 72 * time.Hour, 30*24*time.Hour - time.Second} {
+		at := fixtureEnd.Add(lag)
+		r := lagReport(t, snapshot, at)
+		if len(r.Warnings) == 0 {
+			t.Errorf("a lag of %s: the report is not held", lag)
+			continue
+		}
+		value := suggested(t, r.Warnings[0], "--max-audit-lag")
+		for _, cmd := range []string{"report", "generate"} {
+			args := []string{"--format", "json", "--max-audit-lag", value}
+			if cmd == "generate" {
+				args = append(args, "--all")
+			}
+			if out, err := lagRun(t, snapshot, cmd, at, args...); err != nil || strings.Contains(out, "The audit log ends at") {
+				t.Errorf("a lag of %s: %s --max-audit-lag %s: error %v; want no error and no hold", lag, cmd, value, err)
+			}
+		}
+	}
+}
+
 // lagSum is the sum of the JSON and the Markdown report at the clock at.
 func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
 	t.Helper()
