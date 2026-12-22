@@ -271,6 +271,38 @@ check "publishSnapshot with the UI adds nothing twice" publish_ok "${ha[@]}" --s
 check "publishSnapshot that is not a boolean is refused" \
 	bash -c "! helm template kbg '$CHART' --set-string publishSnapshot=true >/dev/null 2>&1"
 
+# central.enabled: only the UI, its Service and its NetworkPolicy. It serves
+# every cluster from the database and holds no login to the cluster it is in.
+central=(--set central.enabled=true "${pg[@]}")
+central_none=$(helm template central "$CHART" "${central[@]}")
+central_basic=$(helm template central "$CHART" "${central[@]}" "${basic_ui[@]}" --set networkPolicy.enabled=true \
+	--set 'networkPolicy.uiFrom[0].podSelector.matchLabels.app=ingress' --set 'networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prom')
+check "helm lint the central page with auth none and basic" bash -c "helm lint --quiet '$CHART' ${central[*]} >/dev/null &&
+	helm lint --quiet '$CHART' ${central[*]} ${basic_ui[*]} >/dev/null"
+check "the central page renders a Deployment alone, with sign-in and a policy also those" \
+	test "$(yq -N '.kind' <<<"$central_none" | sort | tr '\n' ' ')/$(yq -N '.kind' <<<"$central_basic" | sort | tr '\n' ' ')" = "Deployment /Deployment NetworkPolicy Service "
+check "the central pod runs the UI alone, for every cluster" \
+	test "$(yq -o=json -I=0 'select(.kind == "Deployment") | [.metadata.name, .spec.replicas, [.spec.template.spec.containers[].name], [.spec.template.spec.containers[0].args[] | select(test("^(serve|--all-clusters|--db=.*|--cluster.*)$"))]]' <<<"$central_none")" = \
+	'["central-kuberbacguard-ui",1,["ui"],["serve","--all-clusters","--db=postgres://krg@db.example.com:5432/krg"]]'
+check "the central pod mounts no ServiceAccount token" \
+	test "$(yq -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec | [.automountServiceAccountToken, has("serviceAccountName"), [.volumes[].name]]' <<<"$central_none")" = '[false,false,["db-password","db-ca","tmp"]]'
+check "the central pod runs as a ServiceAccount named in values, still with no token" \
+	test "$(helm template central "$CHART" "${central[@]}" --set serviceAccount.name=viewer | yq -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec | [.serviceAccountName, .automountServiceAccountToken]')" = '["viewer",false]'
+check "a one-cluster UI keeps its token and serves its cluster" \
+	test "$(deploy kbg-kuberbacguard-ui "$pg_ha" | yq -o=json -I=0 '[(.spec.template.spec | has("automountServiceAccountToken")), .spec.template.spec.serviceAccountName, [.spec.template.spec.containers[0].args[] | select(test("cluster"))]]')" = '[false,"kbg-kuberbacguard",["--cluster=default"]]'
+check "the central Service and NetworkPolicy reach only its UI port" \
+	test "$(yq 'select(.kind == "Service") | .spec.selector["app.kubernetes.io/name"] + " " + .spec.ports[0].targetPort' <<<"$central_basic")/$(yq 'select(.kind == "NetworkPolicy") | .spec' <<<"$central_basic" | yq -o=json -I=0 '.ingress')" = \
+	'kuberbacguard-ui ui/[{"ports":[{"port":"ui"}],"from":[{"podSelector":{"matchLabels":{"app":"ingress"}}}]}]'
+check "the central page checks sign-in values without ui.enabled" \
+	bash -c "helm template central '$CHART' ${central[*]} --set ui.auth.mode=basic 2>&1 | grep -q 'needs ui.auth.secretName'"
+check "the central page without a URL is refused" \
+	bash -c "helm template central '$CHART' --set central.enabled=true 2>&1 | grep -q 'central.enabled needs database.url'"
+# On a collector's release, central.enabled would delete the collector.
+check "the central page is refused on a collector's release" bash -c "for set in mode=webhook,webhook.insecureHTTP=true \
+	mode=eks,eks.clusterName=demo,eks.region=us-west-2 cluster=prod publishSnapshot=true; do
+	helm template central '$CHART' ${central[*]} --set \"\$set\" 2>&1 | grep -q 'install the central page as a release of its own' || exit 1
+done"
+
 # NOTES print the scheme the webhook serves. The inner bash expands $1.
 notes() { KUBECONFIG=/dev/null helm install kbg "$CHART" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }
 http_notes=$(notes --set mode=webhook --set webhook.insecureHTTP=true)
@@ -292,6 +324,11 @@ check "NOTES with a URL report from a collector with the URL and password file" 
 		grep -q -- "--db '"'"'postgres://krg@db.example.com:5432/krg'"'"' --db-password-file /etc/kuberbacguard/db/password" <<<"$1" &&
 		grep -q "port-forward deployment/kbg-kuberbacguard-ui" <<<"$1"' _ \
 	"$(notes "${ha[@]}" --set ui.enabled=true)"
+
+# shellcheck disable=SC2016
+check "NOTES for the central page name publishSnapshot and no collector" \
+	bash -c 'grep -q "publishSnapshot=true" <<<"$1" && grep -q "port-forward deployment/kbg-kuberbacguard-ui" <<<"$1" && ! grep -q "is collecting" <<<"$1"' _ \
+	"$(notes "${central[@]}")"
 
 # The webhook address in NOTES follows the Service: a NodePort on loopback
 # only when there is one to name.

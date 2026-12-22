@@ -25,6 +25,7 @@ modes=(
 	"--set mode=webhook --set webhook.tls.secretName=kbg-webhook-tls --set webhook.replicas=2 ${pg[*]}"
 	"--set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 ${pg[*]}"
 	"--set mode=webhook --set webhook.insecureHTTP=true --set publishSnapshot=true ${pg[*]}"
+	"--set central.enabled=true ${pg[*]}"
 )
 uis=("" "${basic_ui[*]}" "${oidc_ui[*]}" "${proxy_ui[*]}" "--set ui.enabled=true")
 

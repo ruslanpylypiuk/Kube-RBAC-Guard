@@ -1,3 +1,4 @@
+{{- if not .Values.central.enabled -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -32,7 +33,8 @@ spec:
       nodePort: {{ .Values.webhook.service.nodePort }}
       {{- end }}
 {{- end }}
-{{- if and .Values.ui.enabled (ne .Values.ui.auth.mode "none") }}
+{{- end }}
+{{- if and (include "kuberbacguard.uiEnabled" .) (ne .Values.ui.auth.mode "none") }}
 ---
 apiVersion: v1
 kind: Service

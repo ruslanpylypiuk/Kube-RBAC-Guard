@@ -18,7 +18,7 @@ imagePullSecrets: []
 flushInterval: 10s
 snapshotRefresh: 5m
 # Store the cluster's RBAC and workloads in the database at every
-# snapshotRefresh, for the central page and `report --rbac
+# snapshotRefresh, for the central page (central.enabled) and `report --rbac
 # stored`. The ClusterRole then also lists pods, ReplicaSets and Jobs. A
 # reader proposes nothing from RBAC older than 15m, so keep snapshotRefresh
 # well below that.
@@ -53,6 +53,15 @@ database:
   caSecret:
     name: ""
     key: ca.crt
+
+# The central page: a UI-only release that shows every cluster whose collector
+# writes to database.url, each by the RBAC publishSnapshot stores there
+# (docs/deploy.md#central-page). It renders no collector, no ClusterRole and
+# no ServiceAccount, and its pod gets no API token. The ui values apply, with
+# or without ui.enabled. mode, cluster and publishSnapshot belong to each
+# cluster's own release and are refused here.
+central:
+  enabled: false
 
 file:
   # Host directory holding the audit log (--audit-log-path), mounted read-only.
@@ -220,6 +229,8 @@ networkPolicy:
   #  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
 
 serviceAccount:
+  # Default: the release's full name. With central.enabled, an existing
+  # ServiceAccount, the namespace's default when empty.
   name: ""
   # For eks mode with IRSA: eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>.
   # EKS Pod Identity needs no annotation, only an association for this ServiceAccount.
