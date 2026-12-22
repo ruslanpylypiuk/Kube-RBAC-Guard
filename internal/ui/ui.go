@@ -61,6 +61,9 @@ type View struct {
 	GeneratedAt time.Time `json:"generatedAt"`
 	// IdlePresets are the thresholds ?idle= accepts, shortest first.
 	IdlePresets []Length `json:"idlePresets"`
+	// DefaultIdle is the threshold the page opens on when its link names none,
+	// one of IdlePresets, or empty for the whole window.
+	DefaultIdle string `json:"defaultIdle"`
 	// ExceptionDurations are the durations an exception may be set for,
 	// shortest first; 0 seconds never lapses.
 	ExceptionDurations []Length `json:"exceptionDurations"`
@@ -290,7 +293,7 @@ func (in Inputs) View(idle time.Duration) View { return in.view(idle, nil) }
 // view derives the view, which proposes nothing when held is set.
 func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 	v = View{Workloads: in.Workloads, WorkloadsRead: in.WorkloadsRead, Coverage: coverage(in.Window), GeneratedAt: in.At,
-		IdlePresets: idleList, ExceptionDurations: durationList}
+		IdlePresets: idleList, DefaultIdle: defaultIdle(in.Window), ExceptionDurations: durationList}
 	defer func() {
 		if in.Warning == "" {
 			return
@@ -315,12 +318,25 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 	usage, older, window := recent(in.Usage, in.Window, idle)
 	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold})
 	v.Report = report.Build(res, in.At)
+	markSystem(v.Report.Subjects)
 	v.DataLoss = report.DataLoss(window)
 	if len(older) > 0 {
 		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true}), all)
 	}
 	v.Used = ruleUses(res, shown(res, v.Earlier))
 	return v
+}
+
+// markSystem widens the report's system subjects to what the page hides until
+// asked: every user and group named with the prefix Kubernetes keeps for
+// itself, such as system:authenticated. The page and the overview's summaries
+// both go by this mark alone.
+func markSystem(subjects []report.SubjectReport) {
+	for i, s := range subjects {
+		if s.Subject.Kind != rbac.KindServiceAccount && strings.HasPrefix(s.Subject.Name, "system:") {
+			subjects[i].System = true
+		}
+	}
 }
 
 // recent keeps the usage last seen within idle of covered time before the
@@ -376,13 +392,25 @@ const (
 )
 
 // idleList holds the thresholds GET /api/v1/view?idle= accepts. The list is
-// fixed, so the cache holds at most one view per preset. A week is the page's
-// default: weekly jobs are the longest common regular cadence, so 3 days
-// flags them and a month delays every finding by a month.
+// fixed, so the cache holds at most one view per preset.
 var (
 	idleList    = []Length{{"3d", 3 * 24 * 3600}, {"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}}
 	idlePresets = lengths(idleList)
 )
+
+// week is the page's default threshold. Weekly jobs are the longest common
+// regular cadence, so 3 days flags them and a month delays every finding by
+// a month.
+const week = "7d"
+
+// defaultIdle is a week once the log covers one. Until then it is the whole
+// window: a week would call nothing unused.
+func defaultIdle(w rbac.Window) string {
+	if covered, _, _ := w.Coverage(); covered < idlePresets[week] {
+		return ""
+	}
+	return week
+}
 
 // Config is what every cluster is served with.
 type Config struct {

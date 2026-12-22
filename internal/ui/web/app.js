@@ -2,7 +2,7 @@
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, loadClusters, changeException, loadPlan } from './data.js';
 import {
-  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, coveredOf, rankCandidates, candidateText, search as searchNodes,
+  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
   lengthText, heldHead,
 } from './model.js';
@@ -12,10 +12,8 @@ import { drawChain } from './chain.js';
 import { drawPanel, handleCopy, copyWith, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY, planSubject, planHtml } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed', LOSS_KEY = 'krg-loss-open';
-/* The idle threshold with none in the link, once the audit log covers it. Weekly jobs, such as backups and reports, are
-   the longest common regular cadence: 3 days flags them as unused, and a month delays every finding by a month. Until the
-   log covers a week the whole window is shown instead, since a week would call nothing unused. 'all' in the link is the
-   whole window. */
+/* The idle threshold asked for first with none in the link. Each view then names the one to open on: this, or '' for the
+   whole window while the audit log covers less. 'all' in the link is the whole window. */
 // boot.js asks for the view with it before this module runs
 const DEFAULT_IDLE = '7d', DEFAULT_IDLE_MS = 7 * 24 * 3600e3;
 // shorter than this, the audit window misses permissions used daily or weekly
@@ -37,7 +35,7 @@ let rawTag = '';  // its entity tag, sent with each poll
 let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
 let readOnly = false; // the server refuses exceptions, so the page offers none
-let covered = NaN;    // how long the audit log covered, in ms, once a view has said
+let autoIdle = DEFAULT_IDLE; // the threshold with none in the link, as the last view named it
 let pollTimer = 0, statusAction = null;
 
 const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -48,7 +46,6 @@ const lightScheme = matchMedia('(prefers-color-scheme: light)');
 const systemTheme = () => lightScheme.matches ? 'light' : 'dark';
 // picked here before, or named by the link: until then the theme follows the system's and the link leaves it out
 const themePicked = () => !!storedTheme() || new URLSearchParams(location.hash.slice(1)).has('theme');
-const autoIdle = () => covered < DEFAULT_IDLE_MS ? '' : DEFAULT_IDLE;
 function readHash() {
   const o = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
   st.theme = [o.theme, storedTheme()].find(t => t === 'dark' || t === 'light') || systemTheme();
@@ -61,7 +58,7 @@ function readHash() {
   // checked against the server's presets once a view has them; before, a wrong one is answered 400 and dropped
   const known = !!o.idle && o.idle !== 'all' && (!M || M.idlePresets.some(p => p.name === o.idle));
   st.idleAuto = o.idle !== 'all' && !known;
-  st.idle = o.idle === 'all' ? '' : known ? o.idle : autoIdle();
+  st.idle = o.idle === 'all' ? '' : known ? o.idle : autoIdle;
   const k = +o.zoom, at = (o.at || '').split(',').map(Number);
   st.cam = k > 0 && at.length === 2 && at.every(Number.isFinite) ? { k, cx: at[0], cy: at[1] } : null;
   document.documentElement.dataset.theme = st.theme;
@@ -201,7 +198,7 @@ function showSystem() {
    header keeps its room. */
 function drawIdle() {
   const ms = M.coveredMs;
-  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) { st.idle = autoIdle(); st.idleAuto = true; }
+  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) { st.idle = autoIdle; st.idleAuto = true; }
   idleSel.innerHTML = '<option value="all">never in the log</option>' + M.idlePresets.map(p => `<option value="${esc(p.name)}" data-short="idle ${esc(p.label)}"`
     + ` data-long="${esc(`idle ${p.label}` + (ms > 0 && p.ms >= ms ? ` (longer than the ${M.observed} the log covers)` : ''))}">idle ${esc(p.label)}</option>`).join('');
   idleSel.value = st.idle || 'all';
@@ -1299,9 +1296,9 @@ function showCluster() {
   hideToast();
   for (const p of popovers) p.show(false);
   raw = M = null;
-  covered = NaN;
+  autoIdle = DEFAULT_IDLE;
   held = false;
-  if (st.idleAuto) st.idle = autoIdle();
+  if (st.idleAuto) st.idle = autoIdle;
   showStatus('waiting', 'Loading the cluster view…', 'Reading the audit data and the cluster\'s RBAC.');
   nameCluster(st.cluster);
   refresh();
@@ -1344,10 +1341,10 @@ async function load(force = false, settled = false) {
   $('#stale').hidden = true;
   // a held view ages while its bytes stay the same
   if (!next.view) { if (stale && M && L) redraw(); else if (M && M.held) drawLoss(); return; }
-  if (!isEmpty(next.view) && !next.view.unusable) covered = coveredOf(next.view);
+  if (!isEmpty(next.view) && !next.view.unusable) autoIdle = next.view.defaultIdle;
   // no threshold in the link and nothing drawn yet: a log shorter than a week opens on the whole window
-  if (!M && !settled && st.idleAuto && idle !== autoIdle()) {
-    st.idle = autoIdle();
+  if (!M && !settled && st.idleAuto && idle !== autoIdle) {
+    st.idle = autoIdle;
     return load(force, true);
   }
   await icons;
