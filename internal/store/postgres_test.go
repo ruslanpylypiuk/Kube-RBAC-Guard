@@ -436,6 +436,9 @@ func TestPostgresReadBeforeTheSchema(t *testing.T) {
 	if _, err := r.Clusters(context.Background()); !errors.Is(err, ErrNoSchema) {
 		t.Errorf("Clusters: %v, want ErrNoSchema", err)
 	}
+	if _, err := r.ClusterInfos(context.Background()); !errors.Is(err, ErrNoSchema) {
+		t.Errorf("ClusterInfos: %v, want ErrNoSchema", err)
+	}
 	if es, err := r.Exceptions(context.Background(), "kind"); es != nil || err != nil {
 		t.Errorf("Exceptions: %v, %v", es, err)
 	}

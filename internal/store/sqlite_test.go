@@ -421,7 +421,8 @@ func TestReadBeforeTheSchemaIsErrNoSchema(t *testing.T) {
 	ctx := context.Background()
 	_, _, uerr := ro.Usage(ctx, "kind")
 	_, cerr := ro.Clusters(ctx)
-	for _, err := range []error{uerr, cerr} {
+	_, ierr := ro.ClusterInfos(ctx)
+	for _, err := range []error{uerr, cerr, ierr} {
 		if !errors.Is(err, ErrNoSchema) || !strings.Contains(err.Error(), "no such table") {
 			t.Errorf("read before the schema: %v, want ErrNoSchema with the database's message", err)
 		}

@@ -63,6 +63,8 @@ func TestCopyLeavesTheSnapshotBehind(t *testing.T) {
 	eachPair(t, storetest.CopyLeavesTheSnapshotBehind)
 }
 
+func TestClusterInfosTellBothAges(t *testing.T) { each(t, storetest.ClusterInfosTellBothAges) }
+
 func TestSnapshotRoundTrips(t *testing.T) { each(t, storetest.SnapshotRoundTrips) }
 func TestUnchangedSnapshotMovesItsCheck(t *testing.T) {
 	each(t, storetest.UnchangedSnapshotMovesItsCheck)
