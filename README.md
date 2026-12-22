@@ -168,6 +168,7 @@ kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # rec
 kuberbacguard  report   --format markdown                                  # or --format json
 kuberbacguard  generate --subject ServiceAccount:demo/excess --out plan.yaml  # its own least-privilege roles
 kuberbacguard  serve    --listen 127.0.0.1:8080                            # web UI, /api/v1/view and exceptions
+kuberbacguard  serve    --all-clusters --db postgres://krg_ui@db/krg       # the same for every cluster in one database
 ```
 
 &nbsp;
@@ -300,6 +301,19 @@ Webhook mode needs a serving certificate and a webhook kubeconfig on each API se
 
 The page proposes nothing from RBAC it could not read lately. When RBAC was last read with success longer ago than `serve --max-rbac-age` (default 15m), a request waits for a read. If that read fails as well, the map stays as last read, every permission that would read `Unused` reads `Unobservable`, the page says first why nothing is proposed, and `/api/v1/plan` answers `409`. `serve` refuses a `--refresh` longer than `--max-rbac-age`. RBAC read from `--snapshot-file` has no age.
 
+### Several clusters, one page
+
+`serve --all-clusters` shows every cluster in one database, with a switcher in the page's header. It asks no Kubernetes API: each cluster's collector stores its RBAC beside its counts (`collect --publish-snapshot`). In the chart, `publishSnapshot=true` turns that on for a collector that writes Postgres, and `central.enabled=true` installs the page as a release of its own:
+
+```bash
+helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 \
+  -n kuberbacguard-central --create-namespace --set central.enabled=true \
+  --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
+  --set database.passwordSecret.name=central-db
+```
+
+That release has no collector, no ClusterRole and no ServiceAccount token. A cluster whose collector stopped more than 15 minutes ago stays on the page and is held: nothing in it reads `Unused`, and nothing is proposed for removal. [Set up the central page](docs/deploy.md#central-page)
+
 &nbsp;
 
 ----
@@ -316,6 +330,7 @@ make fuzz                  # each fuzz target for 30s (FUZZTIME=...); ./hack/fuz
 make e2e-k3s               # grant, use some, collect, assert the report
 make e2e-k3s-ui            # the same, then serve the database and check the UI's view against the report
 make e2e-k3s-incluster     # the same with the chart installed, in file mode with the UI and in webhook mode
+make e2e-central           # two clusters on kind collect into one Postgres, and the central page shows both
 ```
 
 &nbsp;
@@ -337,6 +352,17 @@ cluster: default
 # How often counts and the resume cursor are committed, and how often RBAC is re-read.
 flushInterval: 10s
 snapshotRefresh: 5m
+
+# Postgres instead of SQLite on the volume, without a password in the URL.
+database:
+  url: ""
+
+# Store the cluster's RBAC in the database, for the central page.
+publishSnapshot: false
+
+# The central page: a release that runs only the UI, for every cluster in database.url.
+central:
+  enabled: false
 
 file:
   # Host directory with the audit log, mounted read-only.
@@ -429,7 +455,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [ ] **Phase 3.** EKS log source from CloudWatch Logs (done). Still to do: a run in an EKS cluster with its own IAM role. AKS and GKE later
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [x] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button
-- [ ] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, and `copy` between SQLite and Postgres (done, 6.1 to 6.12). Still to do: RBAC stored per cluster, one page for every cluster in the database, and the chart for it ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view), 6.13 to 6.16)
+- [ ] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), and the chart for it (6.16), all done. Still to do: a fleet overview as that page's landing screen ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view), 6.15)
 
 &nbsp;
 

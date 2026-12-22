@@ -1,6 +1,6 @@
 # Running KubeRBACGuard in a cluster
 
-The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead: webhook mode can then run several replicas, the UI runs as a Deployment of its own, and `report` runs from anywhere that reaches the database, with [a login that only reads](#a-login-for-each-component).
+The collector runs inside the cluster in one of three modes, installed by the Helm chart from [`charts/kuberbacguard`](../charts/kuberbacguard). By default every mode writes the same SQLite store on a PersistentVolumeClaim, `report` runs inside the collector pod, and an optional [web UI](#web-ui) runs next to it. Webhook and eks mode can write a [Postgres](#postgres) database instead: webhook mode can then run several replicas, the UI runs as a Deployment of its own, and `report` runs from anywhere that reaches the database, with [a login that only reads](#a-login-for-each-component). When several clusters write one database, a [central page](#central-page) shows them all.
 
 | Mode | Runs as | Reads | Needs on the API server |
 |---|---|---|---|
