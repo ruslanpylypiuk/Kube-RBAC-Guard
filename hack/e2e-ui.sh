@@ -9,7 +9,9 @@
 # has to run: DB holds at least two, each with the demo scenario and the RBAC
 # `collect --publish-snapshot` stored. Each view must read as `report --rbac
 # stored` does, an exception in one cluster must leave another's view as it
-# was, and stored RBAC past --max-rbac-age must hold every view.
+# was, and stored RBAC past --max-rbac-age must hold every view. Each
+# cluster's summary in the list must be what its default view counts, and
+# without removals once it is held.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -87,8 +89,37 @@ api() { # path, cluster, curl args...
 	curl -sS --compressed "$@" "$url/api/v1/$path$([[ $path == *\?* ]] && echo '&' || echo '?')cluster=$name"
 }
 
+# summaries asks for the clusters until each summary is up to date, and prints
+# the last answer.
+summaries() {
+	local list
+	for _ in $(seq 1 600); do
+		list=$(curl -sS "$url/api/v1/clusters")
+		[[ $(jq '.counting // false' <<<"$list") == true ]] || break
+		sleep 0.02
+	done
+	echo "$list"
+}
+
+# check_summary compares a cluster's summary with its default view, counted
+# here with jq: system identities hidden, what Kubernetes maintains aside.
+check_summary() { # list, cluster
+	local summary idle counts
+	summary=$(jq -cS --arg n "$2" '.clusters[] | select(.name == $n) | .summary | del(.covered)' <<<"$1")
+	idle=$(jq -r .idle <<<"$summary")
+	# shellcheck disable=SC2016 # jq's variables
+	counts=$(api "view${idle:+?idle=$idle}" "$2" | jq -cS '
+		def unused: [.bindings[] | select((.managed.binding and .managed.role) | not) | .rules[].permissions[] | select(.verdict == "Unused")] | length;
+		.held as $held | .report as $r | [$r.subjects[] | select(.system | not)] as $own | [$own[].subject] as $shown
+		| [($r.risks.remove, $r.risks.narrow, $r.risks.review)[] | select(.everyone or (.subject as $s | any($shown[]; . == $s)))] as $risks
+		| {idle: .defaultIdle, dangerous: ($risks | length), critical: ([$risks[] | select(.level == "Critical")] | length)}
+		+ if $held then {} else {removals: {unused: ([$own[] | unused] | add // 0), candidates: ([$own[] | select(unused > 0)] | length),
+			total: ([$own[].bindings[].rules[].permissions[]] | length)}} end')
+	check "$2: its summary is its view's" "$summary" "$counts"
+}
+
 all_clusters() {
-	local list name names first second idle before ms mib plan age verdict
+	local list name names first second idle before ms mib plan age verdict start
 	live=()
 	step "serve --all-clusters, every stored RBAC younger than its limit"
 	start_serve --all-clusters --max-rbac-age 24h --max-audit-lag 24h
@@ -105,6 +136,9 @@ all_clusters() {
 	check "a view of no cluster, and of an unknown one" \
 		"$(for q in "" "?cluster=no-such"; do curl -s -o /dev/null -w '%{http_code} ' "$url/api/v1/view$q"; done)" "400 404 "
 
+	list=$(summaries)
+	for name in $names; do check_summary "$list" "$name"; done
+
 	step "an exception in $first"
 	verdict='.report.subjects[] | select(.subject.namespace == "demo" and .subject.name == "excess") | .bindings[].rules[].permissions[] | select(.verb == "delete" and .resource == "pods") | .verdict'
 	before=$(api view "$second" | shasum)
@@ -115,10 +149,15 @@ all_clusters() {
 	check "delete pods in $first, in $second" "$(api view "$first" | jq -r "$verdict") $(api view "$second" | jq -r "$verdict")" "Excepted Unused"
 	check "the view of $second is byte for byte as before" "$(api view "$second" | shasum)" "$before"
 	check "exceptions of $second" "$(api exceptions "$second")" '{"exceptions":[]}'
+	list=$(summaries)
+	for name in $first $second; do check_summary "$list" "$name"; done
 	stop_serve
 
 	step "every view opened once"
 	start_serve --all-clusters --max-rbac-age 24h --max-audit-lag 24h
+	start=$(date +%s%N)
+	summaries >/dev/null
+	echo "  every summary counted $((($(date +%s%N) - start) / 1000000)) ms after the first list was asked for"
 	for name in $names; do
 		for idle in "view" "view?idle=3d" "view?idle=7d" "view?idle=30d"; do api "$idle" "$name" -o /dev/null -f || failures=$((failures + 1)); done
 	done
@@ -132,7 +171,10 @@ all_clusters() {
 	start_serve --all-clusters --max-rbac-age 1m --max-audit-lag 24h
 	age=$(curl -sS "$url/api/v1/clusters" | jq '[.clusters[].rbacAge] | min')
 	if [[ $age -lt 60 ]]; then sleep $((60 - age)); fi
-	check "every cluster is listed as held" "$(curl -sS "$url/api/v1/clusters" | jq -c 'all(.clusters[]; .held)')" true
+	list=$(summaries)
+	check "every cluster is listed as held" "$(jq -c 'all(.clusters[]; .held)' <<<"$list")" true
+	check "no removal count in the list" "$(jq -c '[.clusters[] | .summary | has("removals")] | unique' <<<"$list")" '[false]'
+	for name in $names; do check_summary "$list" "$name"; done
 	for name in $names; do
 		plan=$(api "plan?subject=ServiceAccount:demo/excess" "$name" -o /dev/null -w '%{http_code}')
 		check "$name: held, its verdicts, its plan" "$(api view "$name" | jq -r '"\(.held != null) \([.report.subjects[].bindings[].rules[].permissions[].verdict] | unique | join(","))"') $plan" \
