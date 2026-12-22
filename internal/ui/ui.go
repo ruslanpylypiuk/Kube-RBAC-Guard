@@ -83,8 +83,9 @@ type View struct {
 // so its bytes change only with the inputs; the page tells the ages from
 // the two times.
 type Held struct {
-	// RBACReadAt is when RBAC was last read with success.
-	RBACReadAt time.Time `json:"rbacReadAt"`
+	// RBACReadAt is when RBAC was last read from the API with success, zero
+	// for a cluster that has none stored, which has no view.
+	RBACReadAt time.Time `json:"rbacReadAt,omitzero"`
 	// WindowEnd is the end of the audit log the view reads.
 	WindowEnd time.Time `json:"windowEnd"`
 	Reasons   []string  `json:"reasons"`
@@ -187,6 +188,11 @@ type Inputs struct {
 	OtherClusters []string
 	// At is when they were read: views are dated by it and exceptions lapse by it.
 	At time.Time
+	// CheckedAt is when the collector last read stored RBAC from the API, by
+	// the database's clock, and Age how old that was at the read, negative for
+	// one dated after the database's time. Both are zero for RBAC read by Fetch.
+	CheckedAt time.Time
+	Age       time.Duration
 	// Warning is set while a later read failed and these inputs are kept
 	// instead: the views put it before the other warnings.
 	Warning string
@@ -218,7 +224,7 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 		return in, nil
 	}
 	if err != nil {
-		return Inputs{}, &readError{what: "the collector's database " + l.DB, err: err}
+		return Inputs{}, dbError(l.DB, err)
 	}
 	if window.EventsCounted == 0 {
 		in.Window = window
@@ -378,19 +384,9 @@ var (
 	idlePresets = lengths(idleList)
 )
 
-// Server answers with views cached as gzipped JSON, one per idle preset
-// ("" for the whole window), all derived from one read of the inputs per
-// refresh. The read and each view are built by one computation that
-// concurrent requests share. Once a read has succeeded no request waits for
-// another: a refresh runs in the background while the views it replaces are
-// served. An exception write rereads only the exceptions and drops the
-// views derived before it.
-type Server struct {
+// Config is what every cluster is served with.
+type Config struct {
 	Auth auth.Mode
-	// Fetch reads the inputs every view is derived from.
-	Fetch func(ctx context.Context) (Inputs, error)
-	// Exceptions holds the served cluster's exceptions.
-	Exceptions *Exceptions
 	// ReadOnly refuses writes with 405 and tells the page to offer none.
 	ReadOnly bool
 	Refresh  time.Duration
@@ -403,13 +399,28 @@ type Server struct {
 	MaxAuditLag time.Duration
 	Now         func() time.Time
 	Logf        func(format string, args ...any)
+}
+
+// Server serves one cluster. It answers with views cached as gzipped JSON,
+// one per idle preset ("" for the whole window), all derived from one read of
+// the inputs per refresh. The read and each view are built by one computation
+// that concurrent requests share. Once a read has succeeded no request waits
+// for another: a refresh runs in the background while the views it replaces
+// are served. An exception write rereads only the exceptions and drops the
+// views derived before it.
+type Server struct {
+	Config
+	// Cluster is the served cluster, the only one ?cluster= may name.
+	Cluster string
+	// Fetch reads the inputs every view is derived from.
+	Fetch func(ctx context.Context) (Inputs, error)
+	// Exceptions holds the cluster's exceptions. Inputs whose exceptions were
+	// read before its latest write are stale.
+	Exceptions *Exceptions
 
 	flight singleflight.Group
 	mu     sync.Mutex
 	cur    *inputs
-	// gen counts exception writes. Inputs whose exceptions were read before
-	// the latest write are stale.
-	gen uint64
 	// refreshing is set while a read runs in the background; bg tracks it.
 	refreshing bool
 	bg         sync.WaitGroup
@@ -427,13 +438,21 @@ type body struct {
 // inputs are the current Inputs and the views derived from them so far.
 type inputs struct {
 	in Inputs
-	// readAt is when a read last succeeded. A read that finds nothing
-	// changed keeps in, its date and its views, and moves readAt.
+	// readAt is when RBAC was last read from the API: when a read last
+	// succeeded, or for stored RBAC when its collector last checked it, by the
+	// database's clock. A read that finds nothing changed keeps in, its date
+	// and its views, and moves readAt.
 	readAt time.Time
+	// since is readAt by this server's clock, which ages count from. It is
+	// zero when the age of stored RBAC is not known.
+	since time.Time
+	// stored is set for RBAC a collector stored.
+	stored bool
 	// err is the last read's error while no read has succeeded; in is then empty.
 	err     error
 	expires time.Time
-	gen     uint64
+	// gen is how many exception writes there were before the read.
+	gen uint64
 	// sum identifies what the views derive from, so a read of unchanged
 	// data keeps them, their date and their entity tags.
 	sum [sha256.Size]byte
@@ -443,23 +462,35 @@ type inputs struct {
 	views map[string]body
 }
 
+// date sets when RBAC was read from the API: now, unless in holds RBAC that
+// a collector stored.
+func (cur *inputs) date(now time.Time) {
+	cur.readAt, cur.since = now, now
+	if cur.in.CheckedAt.IsZero() {
+		return
+	}
+	cur.readAt, cur.since, cur.stored = cur.in.CheckedAt, cur.in.At.Add(-cur.in.Age), true
+	if cur.in.Age < 0 {
+		cur.since = time.Time{}
+	}
+}
+
 // heldKey marks a held view in inputs.views. Its reasons name readAt, so
 // it is never kept for inputs read at another time.
 const heldKey = " held"
 
-func (s *Server) Handler() http.Handler {
-	files, err := staticFiles()
+// Handler serves the page and the API of the one cluster.
+func (s *Server) Handler() http.Handler { return s.handler(s.api(), false) }
+
+// handler serves the page beside api, behind the sign-in. all tells the page
+// that api answers for every cluster of a database.
+func (c *Config) handler(api http.Handler, all bool) http.Handler {
+	files, err := staticFiles(all)
 	if err != nil {
 		panic(err)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/view", s.serveView)
-	mux.HandleFunc("GET /api/v1/plan", s.servePlan)
-	mux.HandleFunc("GET /api/v1/exceptions", s.listExceptions)
-	mux.HandleFunc("POST /api/v1/exceptions", s.writer(s.createException))
-	mux.HandleFunc("DELETE /api/v1/exceptions/{id}", s.writer(s.deleteException))
-	mux.HandleFunc("DELETE /api/v1/exceptions", s.writer(s.deleteExceptions))
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	page := http.NewServeMux()
+	page.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		f, ok := files[r.URL.Path]
 		if !ok {
 			http.NotFound(w, r)
@@ -470,7 +501,32 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		respond(w, r, f.body)
 	})
-	return headers(s.Auth.Name(), s.ReadOnly, s.Auth.Handler(mux))
+	return headers(c.Auth.Name(), c.ReadOnly, c.Auth.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			api.ServeHTTP(w, r)
+			return
+		}
+		page.ServeHTTP(w, r)
+	})))
+}
+
+// api answers for the cluster. A request that names another gets 404.
+func (s *Server) api() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/clusters", s.serveCluster)
+	mux.HandleFunc("GET /api/v1/view", s.serveView)
+	mux.HandleFunc("GET /api/v1/plan", s.servePlan)
+	mux.HandleFunc("GET /api/v1/exceptions", s.listExceptions)
+	mux.HandleFunc("POST /api/v1/exceptions", s.writer(s.createException))
+	mux.HandleFunc("DELETE /api/v1/exceptions/{id}", s.writer(s.deleteException))
+	mux.HandleFunc("DELETE /api/v1/exceptions", s.writer(s.deleteExceptions))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if name := r.URL.Query().Get("cluster"); name != "" && name != s.Cluster {
+			jsonError(w, http.StatusNotFound, fmt.Sprintf("no cluster %q here: this UI serves %q alone", name, s.Cluster))
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 type file struct {
@@ -478,9 +534,13 @@ type file struct {
 	body
 }
 
+// allClusters marks index.html when the page has every cluster of a database
+// to show, so it knows before its first request.
+const allClusters = "<html data-all-clusters "
+
 // staticFiles reads the front end once, each file gzipped where that makes
-// it smaller. "/" serves index.html.
-func staticFiles() (map[string]file, error) {
+// it smaller. "/" serves index.html, marked with allClusters if all is set.
+func staticFiles(all bool) (map[string]file, error) {
 	out := map[string]file{}
 	err := fs.WalkDir(web, "web", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -489,6 +549,9 @@ func staticFiles() (map[string]file, error) {
 		plain, err := web.ReadFile(name)
 		if err != nil {
 			return err
+		}
+		if all && name == "web/index.html" {
+			plain = bytes.Replace(plain, []byte("<html "), []byte(allClusters), 1)
 		}
 		f := file{ctype: mime.TypeByExtension(path.Ext(name)), body: body{plain: plain, rawTag: etag(plain)}}
 		if f.ctype == "" {
@@ -613,6 +676,12 @@ func readFailure(w http.ResponseWriter, err error) {
 type readError struct {
 	what string
 	err  error
+	// db is set when the database failed, not the Kubernetes API.
+	db bool
+}
+
+func dbError(db string, err error) error {
+	return &readError{what: "the collector's database " + db, err: err, db: true}
 }
 
 func (e *readError) Error() string { return "read " + e.what + ": " + e.err.Error() }
@@ -623,29 +692,33 @@ func (e *readError) Unwrap() error { return e.err }
 // to do.
 func describe(err error) (what, why string) {
 	what = "the view's inputs"
+	who := "the Kubernetes API"
 	if re, ok := errors.AsType[*readError](err); ok {
 		what = re.what
+		if re.db {
+			who = "the database"
+		}
 	}
 	var unknown x509.UnknownAuthorityError
 	var host x509.HostnameError
 	var invalid x509.CertificateInvalidError
 	switch netErr, isNet := errors.AsType[net.Error](err); {
 	case errors.Is(err, context.DeadlineExceeded) || isNet && netErr.Timeout():
-		why = "the Kubernetes API did not answer in time"
+		why = who + " did not answer in time"
 	case errors.Is(err, syscall.ECONNREFUSED):
-		why = "the Kubernetes API refused the connection"
+		why = who + " refused the connection"
 	case errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid):
-		why = "the Kubernetes API's certificate is not trusted"
+		why = who + "'s certificate is not trusted"
 	case apierrors.IsUnauthorized(err):
-		why = "the Kubernetes API did not accept the credentials"
+		why = who + " did not accept the credentials"
 	case apierrors.IsForbidden(err):
-		why = "the Kubernetes API refused access (" + apiMessage(err) + ")"
+		why = who + " refused access (" + apiMessage(err) + ")"
 	default:
 		var status apierrors.APIStatus
 		if dns, ok := errors.AsType[*net.DNSError](err); ok {
-			why = "the Kubernetes API's host " + dns.Name + " was not found"
+			why = who + "'s host " + dns.Name + " was not found"
 		} else if errors.As(err, &status) {
-			why = "the Kubernetes API answered " + status.Status().Message
+			why = who + " answered " + status.Status().Message
 		} else {
 			why = strings.TrimPrefix(err.Error(), "read "+what+": ")
 		}
@@ -726,8 +799,9 @@ func (s *Server) view(ctx context.Context, preset string) (body, error) {
 // succeeds a request waits for one, and a failed one is answered until its
 // retry.
 func (s *Server) inputs(ctx context.Context) (*inputs, error) {
+	gen, now := s.Exceptions.written(), s.Now()
 	s.mu.Lock()
-	cur, gen, now := s.cur, s.gen, s.Now()
+	cur := s.cur
 	s.mu.Unlock()
 	due := cur == nil || !now.Before(cur.expires)
 	switch {
@@ -753,21 +827,31 @@ func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 	return s.wait(ctx, fmt.Sprintf("exceptions@%d", gen), func() (any, error) { return s.rereadExceptions(gen) })
 }
 
-// stale says RBAC was last read with success MaxRBACAge or longer before
-// now.
-func (s *Server) stale(cur *inputs, now time.Time) bool {
-	return s.MaxRBACAge > 0 && !now.Before(cur.readAt.Add(s.MaxRBACAge))
+// stale says RBAC was last read from the API MaxRBACAge or longer before now,
+// or at a time nobody knows.
+func (c *Config) stale(cur *inputs, now time.Time) bool {
+	return c.MaxRBACAge > 0 && !now.Before(cur.since.Add(c.MaxRBACAge))
 }
 
 // held says why a view of cur proposes nothing at now, or is nil. Stale
-// RBAC: a read that was due has run first, so reads have failed since. The
-// audit log ends more than MaxAuditLag before the last good read.
-func (s *Server) held(cur *inputs, now time.Time) *Held {
+// RBAC: a read that was due has run first, so reads have failed since, or
+// the collector that stores it has stopped. The audit log ends more than
+// MaxAuditLag before RBAC was last read.
+func (c *Config) held(cur *inputs, now time.Time) *Held {
 	var reasons []string
-	if s.stale(cur, now) {
-		reasons = append(reasons, "RBAC was last read at "+report.Stamp(cur.readAt)+", and reads have failed since: the grants may have changed")
+	if c.stale(cur, now) {
+		why := "RBAC was last read at " + report.Stamp(cur.readAt) + ", and "
+		switch {
+		case cur.since.IsZero():
+			why = "The stored RBAC is dated " + report.Stamp(cur.readAt) + ", after the database's own time, so its age is not known"
+		case cur.stored && cur.failing.IsZero():
+			why += "its collector has stored none since"
+		default:
+			why += "reads have failed since"
+		}
+		reasons = append(reasons, why+": the grants may have changed")
 	}
-	if why := report.AuditLag(cur.in.Window, cur.readAt, s.MaxAuditLag); why != "" {
+	if why := report.AuditLag(cur.in.Window, cur.readAt, c.MaxAuditLag); why != "" {
 		reasons = append(reasons, why)
 	}
 	if len(reasons) == 0 {
@@ -814,9 +898,7 @@ func (s *Server) refresh() {
 // warning, and is retried soon; without any, its error is answered until
 // then.
 func (s *Server) read() (any, error) {
-	s.mu.Lock()
-	gen := s.gen
-	s.mu.Unlock()
+	gen := s.Exceptions.written()
 	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 	defer cancel()
 	in, err := s.Fetch(ctx)
@@ -851,11 +933,20 @@ func (s *Server) read() (any, error) {
 		s.cur = &kept
 		return s.cur, nil
 	}
-	expires := now.Add(s.Refresh)
-	if in.Window.EventsCounted == 0 && now.Add(retry).Before(expires) {
-		expires = now.Add(retry)
+	expires, soon := now.Add(s.Refresh), now.Add(retry)
+	if in.Window.EventsCounted == 0 && soon.Before(expires) {
+		expires = soon
 	}
-	next := &inputs{in: in, readAt: now, expires: expires, gen: gen, sum: sum, views: map[string]body{}}
+	next := &inputs{in: in, gen: gen, sum: sum, views: map[string]body{}}
+	next.date(now)
+	// Stored RBAC may pass its limit before the refresh is due, or have passed
+	// it already. It is read again then: its collector may have stored it anew.
+	if limit := next.since.Add(s.MaxRBACAge); next.stored && s.MaxRBACAge > 0 && limit.Before(expires) {
+		if expires = limit; limit.Before(soon) {
+			expires = soon
+		}
+	}
+	next.expires = expires
 	if good && cur.sum == sum && sum != ([sha256.Size]byte{}) {
 		next.in, next.gen = cur.in, max(cur.gen, gen)
 		for key, b := range cur.views {
@@ -882,7 +973,7 @@ func (s *Server) rereadExceptions(gen uint64) (any, error) {
 	exceptions, err := s.Exceptions.list(ctx, now)
 	if err != nil {
 		s.Logf("view: reread exceptions: %v", err)
-		return nil, &readError{what: "the exceptions", err: err}
+		return nil, &readError{what: "the exceptions", err: err, db: true}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -898,24 +989,16 @@ func (s *Server) rereadExceptions(gen uint64) (any, error) {
 }
 
 // digest identifies what the views of in derive from: all of it but the
-// time it was read, with only the exceptions in force then. Zero means it
-// could not be taken.
+// times it was read and its RBAC checked, with only the exceptions in force
+// then. Zero means it could not be taken.
 func digest(in Inputs) [sha256.Size]byte {
 	in.Exceptions = rbac.ActiveExceptions(in.Exceptions, in.At)
-	in.At = time.Time{}
+	in.At, in.CheckedAt, in.Age = time.Time{}, time.Time{}, 0
 	h := sha256.New()
 	if err := json.NewEncoder(h).Encode(in); err != nil {
 		return [sha256.Size]byte{}
 	}
 	return [sha256.Size]byte(h.Sum(nil))
-}
-
-// invalidate makes the cached inputs stale, so the next view rereads the
-// exceptions and derives its view again.
-func (s *Server) invalidate() {
-	s.mu.Lock()
-	s.gen++
-	s.mu.Unlock()
 }
 
 func encode(v View) (body, error) {

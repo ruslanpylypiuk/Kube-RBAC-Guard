@@ -31,6 +31,8 @@ func runServe(ctx context.Context, args []string) error {
 	db := fs.String("db", "kuberbacguard.db", "database written by collect: a SQLite file, or a postgres://user@host/db URL without a password; serve writes only its exceptions table, and it may not exist yet")
 	dbPasswordFile := fs.String("db-password-file", "", "file holding the password of a postgres:// --db, read for every connection (default: PGPASSWORD)")
 	cluster := fs.String("cluster", "default", "cluster name used by collect")
+	allClusters := fs.Bool("all-clusters", false, "serve every cluster in the database, with a switcher in the page, each by the RBAC its collector stored with --publish-snapshot; no Kubernetes API is asked")
+	inMemory := fs.Int("clusters-in-memory", 3, "all-clusters: how many clusters keep their views in memory; the one asked for least recently is read again when it is opened")
 	listen := fs.String("listen", "127.0.0.1:8080", "address for the UI and /api/v1/view")
 	healthListen := fs.String("health-listen", ":8081", "address for /healthz; empty disables it")
 	refresh := fs.Duration("refresh", 5*time.Minute, "how often the view is rebuilt from the store and the API")
@@ -68,12 +70,24 @@ func runServe(ctx context.Context, args []string) error {
 	if *maxAuditLag <= 0 {
 		return fmt.Errorf("serve: --max-audit-lag must be positive")
 	}
-	if *snapshotFile == "" && *refresh > *maxRBACAge {
+	// Stored RBAC is as old as its collector's refresh makes it, not this one.
+	if *snapshotFile == "" && !*allClusters && *refresh > *maxRBACAge {
 		return fmt.Errorf("serve: --refresh %s is longer than --max-rbac-age %s, so the page would propose nothing between reads; lower --refresh or raise --max-rbac-age",
 			*refresh, *maxRBACAge)
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if !*allClusters && set["clusters-in-memory"] {
+		return fmt.Errorf("serve: --clusters-in-memory needs --all-clusters")
+	}
+	if *inMemory < 1 {
+		return fmt.Errorf("serve: --clusters-in-memory must be at least 1")
+	}
+	for _, n := range []string{"cluster", "kubeconfig", "context", "snapshot-file"} {
+		if *allClusters && set[n] {
+			return fmt.Errorf("serve: --%s does not apply to --all-clusters, which serves every cluster in the database by its stored RBAC", n)
+		}
+	}
 	for m, names := range authFlags {
 		if m == *mode {
 			continue
@@ -126,21 +140,29 @@ func runServe(ctx context.Context, args []string) error {
 		return fmt.Errorf("serve: %w", err)
 	}
 
-	l := &ui.Loader{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile, Now: time.Now, Logf: log.Printf}
-	if *snapshotFile != "" {
-		l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return kube.ReadSnapshotFile(*snapshotFile) }
-		// a file has no time it was read from the cluster
-		*maxRBACAge, *maxAuditLag = 0, 0
+	cfg := ui.Config{Auth: guard, ReadOnly: *readOnly, Refresh: *refresh, MaxRBACAge: *maxRBACAge, MaxAuditLag: *maxAuditLag, Now: time.Now, Logf: log.Printf}
+	var handler http.Handler
+	what := "every cluster"
+	if *allClusters {
+		handler = (&ui.Fleet{Config: cfg, DB: *db, PasswordFile: *dbPasswordFile, InMemory: *inMemory}).Handler()
 	} else {
-		cs, err := kube.Client(*kubeconfig, *kubeContext)
-		if err != nil {
-			return fmt.Errorf("serve: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", err)
+		what = fmt.Sprintf("cluster %q", *cluster)
+		l := &ui.Loader{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile, Now: time.Now, Logf: log.Printf}
+		if *snapshotFile != "" {
+			l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return kube.ReadSnapshotFile(*snapshotFile) }
+			// a file has no time it was read from the cluster
+			cfg.MaxRBACAge, cfg.MaxAuditLag = 0, 0
+		} else {
+			cs, err := kube.Client(*kubeconfig, *kubeContext)
+			if err != nil {
+				return fmt.Errorf("serve: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", err)
+			}
+			l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
+			l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
 		}
-		l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
-		l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
+		handler = (&ui.Server{Config: cfg, Cluster: *cluster, Fetch: l.Fetch,
+			Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile}}).Handler()
 	}
-	srv := &ui.Server{Auth: guard, Fetch: l.Fetch, Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile}, ReadOnly: *readOnly,
-		Refresh: *refresh, MaxRBACAge: *maxRBACAge, MaxAuditLag: *maxAuditLag, Now: time.Now, Logf: log.Printf}
 
 	if *healthListen != "" {
 		addr, stop, err := start(*healthListen, ui.Health())
@@ -150,7 +172,7 @@ func runServe(ctx context.Context, args []string) error {
 		defer stop()
 		log.Printf("serving /healthz on %s", addr)
 	}
-	addr, stop, err := start(*listen, srv.Handler())
+	addr, stop, err := start(*listen, handler)
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
@@ -159,7 +181,7 @@ func runServe(ctx context.Context, args []string) error {
 	if *readOnly {
 		writes = "read-only"
 	}
-	log.Printf("serving the UI on %s (auth %s, %s) from %s for cluster %q", addr, guard.Name(), writes, *db, *cluster)
+	log.Printf("serving the UI on %s (auth %s, %s) from %s for %s", addr, guard.Name(), writes, *db, what)
 	<-ctx.Done()
 	return nil
 }

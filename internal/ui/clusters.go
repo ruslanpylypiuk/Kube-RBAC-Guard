@@ -1,0 +1,247 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
+)
+
+// Cluster is one entry of GET /api/v1/clusters.
+type Cluster struct {
+	Name string `json:"name"`
+	UID  string `json:"uid,omitempty"`
+	// Start and End bound the audit log read so far.
+	Start   time.Time `json:"start,omitzero"`
+	End     time.Time `json:"end,omitzero"`
+	Sources []string  `json:"sources"`
+	// RBACCheckedAt is when RBAC was last read from the cluster's API. It and
+	// the ages, in whole seconds, are left out when they are not known.
+	RBACCheckedAt time.Time `json:"rbacCheckedAt,omitzero"`
+	RBACAge       *int64    `json:"rbacAge,omitempty"`
+	AuditLag      *int64    `json:"auditLag,omitempty"`
+	// Held is set when the cluster's views propose nothing, or it has none.
+	Held *Held `json:"held,omitempty"`
+}
+
+type clusterList struct {
+	Clusters []Cluster `json:"clusters"`
+	// All is set when the UI serves every cluster of its database.
+	All bool `json:"all"`
+}
+
+func listing(i store.ClusterInfo, held *Held) Cluster {
+	c := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: i.Sources, Held: held}
+	if c.Sources == nil {
+		c.Sources = []string{}
+	}
+	if i.RBACCheckedAt.IsZero() {
+		return c
+	}
+	c.RBACCheckedAt = i.RBACCheckedAt.UTC()
+	if i.RBACAge >= 0 {
+		c.RBACAge = new(int64(i.RBACAge / time.Second))
+	}
+	if !i.End.IsZero() {
+		c.AuditLag = new(int64(i.AuditLag / time.Second))
+	}
+	return c
+}
+
+// serveCluster answers GET /api/v1/clusters with the one cluster.
+func (s *Server) serveCluster(w http.ResponseWriter, r *http.Request) {
+	cur, err := s.inputs(r.Context())
+	if err != nil {
+		readFailure(w, err)
+		return
+	}
+	now, win := s.Now(), cur.in.Window
+	i := store.ClusterInfo{Name: s.Cluster, UID: win.ClusterUID, Start: win.Start, End: win.End, Sources: win.Sources}
+	var held *Held
+	// RBAC is read only once a request was counted, and a file has no age.
+	if win.EventsCounted > 0 && s.MaxRBACAge > 0 {
+		i.RBACCheckedAt, i.RBACAge = cur.readAt, now.Sub(cur.since)
+		if !win.End.IsZero() {
+			i.AuditLag = max(0, cur.readAt.Sub(win.End))
+		}
+		held = s.held(cur, now)
+	}
+	writeJSON(w, http.StatusOK, clusterList{Clusters: []Cluster{listing(i, held)}})
+}
+
+// Fleet serves every cluster of one database, each by the RBAC its collector
+// stored there: no cluster's API is asked. A request names its cluster with
+// ?cluster=.
+type Fleet struct {
+	Config
+	DB string
+	// PasswordFile holds a Postgres database's password.
+	PasswordFile string
+	// InMemory is how many clusters keep their inputs and views. One more
+	// drops the cluster asked for least recently, whose next request reads
+	// it again.
+	InMemory int
+
+	mu sync.Mutex
+	// open are the clusters in memory, the most recently asked for last.
+	open []openCluster
+	// exceptions outlive their cluster's place in memory, so a write that
+	// ends after its cluster was dropped still reaches the one read since.
+	exceptions map[string]*Exceptions
+}
+
+type openCluster struct {
+	*Server
+	api http.Handler
+}
+
+// Handler serves the page, with its cluster switcher, and the API.
+func (f *Fleet) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/clusters", f.serveClusters)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("cluster")
+		if name == "" {
+			jsonError(w, http.StatusBadRequest, "cluster is required: GET /api/v1/clusters lists them")
+			return
+		}
+		api, err := f.cluster(r.Context(), name)
+		switch {
+		case err != nil:
+			readFailure(w, err)
+		case api == nil:
+			jsonError(w, http.StatusNotFound, fmt.Sprintf("no cluster %q in this database", name))
+		default:
+			api.ServeHTTP(w, r)
+		}
+	})
+	return f.handler(mux, true)
+}
+
+// cluster returns what answers for the cluster called name, or nil when the
+// database has none. Only a cluster it has takes a place in memory.
+func (f *Fleet) cluster(ctx context.Context, name string) (http.Handler, error) {
+	if api := f.reopen(name, false); api != nil {
+		return api, nil
+	}
+	infos, err := f.infos(ctx)
+	if err != nil || !slices.ContainsFunc(infos, func(i store.ClusterInfo) bool { return i.Name == name }) {
+		return nil, err
+	}
+	return f.reopen(name, true), nil
+}
+
+// reopen marks the cluster as the last asked for. One that is not in memory
+// is given a place there if add is set, or nil is returned.
+func (f *Fleet) reopen(name string, add bool) http.Handler {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if at := slices.IndexFunc(f.open, func(c openCluster) bool { return c.Cluster == name }); at >= 0 {
+		c := f.open[at]
+		f.open = append(slices.Delete(f.open, at, at+1), c)
+		return c.api
+	}
+	if !add {
+		return nil
+	}
+	x := f.exceptions[name]
+	if x == nil {
+		x = &Exceptions{DB: f.DB, Cluster: name, PasswordFile: f.PasswordFile}
+		if f.exceptions == nil {
+			f.exceptions = map[string]*Exceptions{}
+		}
+		f.exceptions[name] = x
+	}
+	s := &Server{Config: f.Config, Cluster: name, Exceptions: x,
+		Fetch: func(ctx context.Context) (Inputs, error) { return f.fetch(ctx, name) }}
+	s.Logf = func(format string, args ...any) { f.Logf("cluster %q: "+format, append([]any{name}, args...)...) }
+	if len(f.open) >= f.InMemory {
+		f.open = slices.Delete(f.open, 0, 1)
+	}
+	f.open = append(f.open, openCluster{Server: s, api: s.api()})
+	return f.open[len(f.open)-1].api
+}
+
+func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
+	infos, err := f.infos(r.Context())
+	if err != nil {
+		readFailure(w, err)
+		return
+	}
+	now := f.Now()
+	out := clusterList{Clusters: make([]Cluster, len(infos)), All: true}
+	for n, i := range infos {
+		held := &Held{WindowEnd: i.End, Reasons: []string{"There is no view: " + noStoredRBAC}}
+		if !i.RBACCheckedAt.IsZero() {
+			cur := &inputs{in: Inputs{Window: rbac.Window{End: i.End}, At: now, CheckedAt: i.RBACCheckedAt, Age: i.RBACAge}}
+			cur.date(now)
+			held = f.held(cur, now)
+		}
+		out.Clusters[n] = listing(i, held)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// noStoredRBAC says why a cluster has no view.
+const noStoredRBAC = "its collector has stored no RBAC; run it with --publish-snapshot"
+
+// infos lists the clusters, none while the collector has yet to create the
+// database or its schema.
+func (f *Fleet) infos(ctx context.Context) ([]store.ClusterInfo, error) {
+	st, err := store.OpenReadOnly(f.DB, store.PasswordFile(f.PasswordFile))
+	if err == nil {
+		defer st.Close()
+		var infos []store.ClusterInfo
+		if infos, err = st.ClusterInfos(ctx); err == nil {
+			return infos, nil
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrNoSchema) {
+		return nil, nil
+	}
+	return nil, dbError(f.DB, err)
+}
+
+// fetch reads a cluster's inputs, its RBAC as its collector stored it. RBAC
+// comes first: read after the usage, it could hold a grant made and used
+// between the two reads, which would look unused.
+func (f *Fleet) fetch(ctx context.Context, cluster string) (Inputs, error) {
+	in := Inputs{Cluster: cluster, Workloads: []kube.Workload{}, At: f.Now().UTC()}
+	st, err := store.OpenReadOnly(f.DB, store.PasswordFile(f.PasswordFile))
+	if err != nil {
+		return Inputs{}, dbError(f.DB, err)
+	}
+	defer st.Close()
+	stored, found, err := st.Snapshot(ctx, cluster)
+	if err != nil {
+		return Inputs{}, dbError(f.DB, err)
+	}
+	usage, window, err := st.Usage(ctx, cluster)
+	if err != nil {
+		return Inputs{}, dbError(f.DB, err)
+	}
+	in.Window = window
+	if window.EventsCounted == 0 {
+		return in, nil
+	}
+	if !found {
+		return Inputs{}, &readError{what: "the cluster's RBAC", err: errors.New(noStoredRBAC)}
+	}
+	if in.Exceptions, err = st.Exceptions(ctx, cluster); err != nil {
+		return Inputs{}, dbError(f.DB, err)
+	}
+	in.Usage, in.Snapshot, in.WorkloadsRead = usage, stored.RBAC, stored.WorkloadsRead
+	if stored.Workloads != nil {
+		in.Workloads = stored.Workloads
+	}
+	in.CheckedAt, in.Age = stored.CheckedAt, stored.Age
+	return in, nil
+}

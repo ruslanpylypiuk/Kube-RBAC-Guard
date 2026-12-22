@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
@@ -34,10 +35,22 @@ var (
 	exceptionDurations = lengths(durationList)
 )
 
-// Exceptions keeps the served cluster's exceptions in the collector's
-// database. Each call opens it: the file may not exist when serve starts,
-// and writes are rare. PasswordFile holds a Postgres database's password.
-type Exceptions struct{ DB, Cluster, PasswordFile string }
+// Exceptions keeps one cluster's exceptions in the collector's database.
+// Each call opens it: the file may not exist when serve starts, and writes
+// are rare. PasswordFile holds a Postgres database's password.
+type Exceptions struct {
+	DB, Cluster, PasswordFile string
+
+	writes atomic.Uint64
+}
+
+// written is how many writes changed the exceptions so far.
+func (x *Exceptions) written() uint64 {
+	if x == nil {
+		return 0
+	}
+	return x.writes.Load()
+}
 
 func (x *Exceptions) list(ctx context.Context, now time.Time) ([]rbac.Exception, error) {
 	st, err := store.OpenReadOnly(x.DB, store.PasswordFile(x.PasswordFile))
@@ -59,7 +72,11 @@ func (x *Exceptions) put(ctx context.Context, list []rbac.Exception) error {
 		return err
 	}
 	defer w.Close()
-	return w.Put(ctx, list...)
+	if err := w.Put(ctx, list...); err != nil {
+		return err
+	}
+	x.writes.Add(1)
+	return nil
 }
 
 // remove deletes the exceptions with the ids and returns those it found.
@@ -73,6 +90,11 @@ func (x *Exceptions) remove(ctx context.Context, ids []string) ([]string, error)
 	}
 	defer w.Close()
 	var found []string
+	defer func() {
+		if len(found) > 0 {
+			x.writes.Add(1)
+		}
+	}()
 	for _, id := range ids {
 		ok, err := w.Delete(ctx, x.Cluster, id)
 		if err != nil {
@@ -239,7 +261,6 @@ func (s *Server) createException(w http.ResponseWriter, r *http.Request, user st
 		jsonError(w, code, "could not save "+what+": "+err.Error())
 		return
 	}
-	s.invalidate()
 	for _, e := range list {
 		lapses := "never"
 		if !e.Until.IsZero() {
@@ -357,9 +378,6 @@ func (s *Server) removeExceptions(w http.ResponseWriter, r *http.Request, user s
 	}
 	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !validID(id) })
 	found, err := s.Exceptions.remove(r.Context(), ids)
-	if len(found) > 0 {
-		s.invalidate()
-	}
 	for _, id := range found {
 		s.Logf("exception %s removed by %q", id, user)
 	}
