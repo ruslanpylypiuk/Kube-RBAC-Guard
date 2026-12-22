@@ -4,6 +4,12 @@
 # /api/v1/view with auth none, then basic. The view must resolve
 # kube-system/traefik to a Deployment and read demo/excess exactly as
 # `report` does.
+#
+# With ALL_CLUSTERS=1 it runs `serve --all-clusters` instead, and no cluster
+# has to run: DB holds at least two, each with the demo scenario and the RBAC
+# `collect --publish-snapshot` stored. Each view must read as `report --rbac
+# stored` does, an exception in one cluster must leave another's view as it
+# was, and stored RBAC past --max-rbac-age must hold every view.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -39,8 +45,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+live=(--cluster "$CLUSTER" --context "$CTX")
 start_serve() { # serve flags...
-	"$BIN" serve --db "$WORK/kbg.db" --cluster "$CLUSTER" --context "$CTX" \
+	"$BIN" serve --db "$WORK/kbg.db" ${live[@]+"${live[@]}"} \
 		--listen "127.0.0.1:$PORT" --health-listen "127.0.0.1:$HEALTH_PORT" "$@" >>"$WORK/serve.log" 2>&1 &
 	SERVE=$!
 	for _ in $(seq 1 50); do
@@ -61,11 +68,93 @@ expect_status() { # want, description, curl args...
 	[[ $got == "$want" ]] || failures=$((failures + 1))
 }
 
+check() { # description, got, want
+	if [[ $2 == "$3" ]]; then
+		printf '  PASS  %-44s %s\n' "$1" "$2"
+	else
+		printf '  FAIL  %-44s got %s, want %s\n' "$1" "$2" "$3"
+		failures=$((failures + 1))
+	fi
+}
+
+below() { # description, got, limit, unit
+	check "$1, $2 $4 (limit $3)" "$(awk -v v="$2" -v max="$3" 'BEGIN { print (v <= max ? "ok" : "over") }')" ok
+}
+
+api() { # path, cluster, curl args...
+	local path=$1 name=$2
+	shift 2
+	curl -sS --compressed "$@" "$url/api/v1/$path$([[ $path == *\?* ]] && echo '&' || echo '?')cluster=$name"
+}
+
+all_clusters() {
+	local list name names first second idle before ms mib plan age verdict
+	live=()
+	step "serve --all-clusters, every stored RBAC younger than its limit"
+	start_serve --all-clusters --max-rbac-age 24h --max-audit-lag 24h
+	list=$(curl -sS "$url/api/v1/clusters")
+	names=$(jq -r '.clusters[].name' <<<"$list")
+	check "every cluster is served, none held" "$(jq -c '[.all, (.clusters | length > 1), any(.clusters[]; .held)]' <<<"$list")" '[true,true,false]'
+	first=$(sed -n 1p <<<"$names")
+	second=$(sed -n 2p <<<"$names")
+	for name in $names; do
+		echo "  cluster $name: $(jq -c --arg n "$name" '.clusters[] | select(.name == $n) | {end, rbacAge, auditLag}' <<<"$list")"
+		"$BIN" report --db "$WORK/kbg.db" --cluster "$name" --rbac stored --max-rbac-age 24h --max-audit-lag 24h --format json --out "$WORK/report-$name.json"
+		ui_check "$url" "$WORK/report-$name.json" none --get -d "cluster=$name" || failures=$((failures + $?))
+	done
+	check "a view of no cluster, and of an unknown one" \
+		"$(for q in "" "?cluster=no-such"; do curl -s -o /dev/null -w '%{http_code} ' "$url/api/v1/view$q"; done)" "400 404 "
+
+	step "an exception in $first"
+	verdict='.report.subjects[] | select(.subject.namespace == "demo" and .subject.name == "excess") | .bindings[].rules[].permissions[] | select(.verb == "delete" and .resource == "pods") | .verdict'
+	before=$(api view "$second" | shasum)
+	check "it is stored" "$(api exceptions "$first" -o /dev/null -w '%{http_code}' -H "Origin: $url" -H 'Content-Type: application/json' -d '{
+		"subject": {"kind": "ServiceAccount", "namespace": "demo", "name": "excess"},
+		"binding": {"kind": "RoleBinding", "namespace": "demo", "name": "excess"}, "role": {"kind": "Role", "namespace": "demo", "name": "excess"},
+		"scope": {"kind": "permission", "ruleIndex": 0, "verb": "delete", "apiGroup": "", "resource": "pods"}, "duration": "7d"}')" 201
+	check "delete pods in $first, in $second" "$(api view "$first" | jq -r "$verdict") $(api view "$second" | jq -r "$verdict")" "Excepted Unused"
+	check "the view of $second is byte for byte as before" "$(api view "$second" | shasum)" "$before"
+	check "exceptions of $second" "$(api exceptions "$second")" '{"exceptions":[]}'
+	stop_serve
+
+	step "every view opened once"
+	start_serve --all-clusters --max-rbac-age 24h --max-audit-lag 24h
+	for name in $names; do
+		for idle in "view" "view?idle=3d" "view?idle=7d" "view?idle=30d"; do api "$idle" "$name" -o /dev/null -f || failures=$((failures + 1)); done
+	done
+	mib=$(awk '/VmHWM/ { printf "%.1f", $2 / 1024 }' "/proc/$SERVE/status" 2>/dev/null || ps -o rss= -p "$SERVE" | awk '{ printf "%.1f", $1 / 1024 }')
+	below "$(wc -l <<<"$names" | tr -d ' ') clusters: peak resident memory" "$mib" "${MAX_MIB:-100}" MiB
+	ms=$(for _ in 1 2 3 4 5 6 7 8 9; do curl -s -o /dev/null -w '%{time_total}\n' "$url/api/v1/clusters"; done | sort -n | sed -n 5p | awk '{ printf "%.1f", $1 * 1000 }')
+	below "GET /api/v1/clusters, median of 9" "$ms" "${MAX_LIST_MS:-50}" ms
+	stop_serve
+
+	step "serve --all-clusters --max-rbac-age 1m, every stored RBAC older"
+	start_serve --all-clusters --max-rbac-age 1m --max-audit-lag 24h
+	age=$(curl -sS "$url/api/v1/clusters" | jq '[.clusters[].rbacAge] | min')
+	if [[ $age -lt 60 ]]; then sleep $((60 - age)); fi
+	check "every cluster is listed as held" "$(curl -sS "$url/api/v1/clusters" | jq -c 'all(.clusters[]; .held)')" true
+	for name in $names; do
+		plan=$(api "plan?subject=ServiceAccount:demo/excess" "$name" -o /dev/null -w '%{http_code}')
+		check "$name: held, its verdicts, its plan" "$(api view "$name" | jq -r '"\(.held != null) \([.report.subjects[].bindings[].rules[].permissions[].verdict] | unique | join(","))"') $plan" \
+			"true $([[ $name == "$first" ]] && echo "Excepted,")Unobservable,Used 409"
+	done
+	stop_serve
+}
+
 [[ -x $BIN ]] || { echo "e2e-ui: $BIN missing, run make build" >&2; exit 1; }
 cp "$DB" "$WORK/kbg.db"
-"$BIN" report --db "$WORK/kbg.db" --cluster "$CLUSTER" --context "$CTX" --format json --out "$WORK/report.json"
 failures=0
 url=http://127.0.0.1:$PORT
+if [[ -n ${ALL_CLUSTERS:-} ]]; then
+	all_clusters
+	if [[ $failures -ne 0 ]]; then
+		echo "e2e-ui: $failures check(s) failed"
+		exit 1
+	fi
+	echo "e2e-ui: PASS"
+	exit 0
+fi
+"$BIN" report --db "$WORK/kbg.db" --cluster "$CLUSTER" --context "$CTX" --format json --out "$WORK/report.json"
 
 step "serve --auth none"
 start_serve --auth none

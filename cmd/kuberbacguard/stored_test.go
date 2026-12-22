@@ -341,3 +341,39 @@ func TestRBACFlags(t *testing.T) {
 		}
 	}
 }
+
+// serve --all-clusters needs no route to a cluster: it lists what the
+// database holds and serves each cluster by its stored RBAC, or holds its view
+// when that is older than --max-rbac-age.
+func TestServeAllClusters(t *testing.T) {
+	eachStore(t, func(t *testing.T, db string) {
+		t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "none"))
+		seedStored(t, db, time.Now(), time.Now())
+		for _, c := range []struct {
+			args []string
+			held bool
+		}{{nil, false}, {[]string{"--max-rbac-age", "1ns"}, true}} {
+			addr, _, what, stop := startServe(t, append([]string{"--all-clusters", "--db", db, "--listen", "127.0.0.1:0", "--health-listen", ""}, c.args...)...)
+			if what != "auth none, exceptions writable" {
+				t.Errorf("serve says it serves with %q", what)
+			}
+			var list struct {
+				Clusters []struct {
+					Name string
+					Held any
+				}
+				All bool
+			}
+			code, body := get(t, "http://"+addr+"/api/v1/clusters", nil)
+			if err := json.Unmarshal([]byte(body), &list); err != nil || code != http.StatusOK || !list.All || len(list.Clusters) != 1 ||
+				list.Clusters[0].Name != "fixture" || (list.Clusters[0].Held != nil) != c.held {
+				t.Errorf("%q: clusters %d %s (%v)", c.args, code, body, err)
+			}
+			code, body = get(t, "http://"+addr+"/api/v1/view?cluster=fixture", nil)
+			if code != http.StatusOK || strings.Contains(body, `"held"`) != c.held || strings.Contains(body, `"verdict":"Unused"`) == c.held {
+				t.Errorf("%q: view %d, held %v, Unused %v", c.args, code, strings.Contains(body, `"held"`), strings.Contains(body, `"verdict":"Unused"`))
+			}
+			stop()
+		}
+	})
+}

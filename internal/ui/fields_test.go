@@ -159,8 +159,8 @@ func TestExceptionsInABatch(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400 with %q", name, w.Code, w.Body, c.want)
 		}
 	}
-	if got := listed(t, h); len(got) != 0 || s.gen != 0 {
-		t.Fatalf("a refused batch stored %d exceptions, %d writes", len(got), s.gen)
+	if got := listed(t, h); len(got) != 0 || s.Exceptions.written() != 0 {
+		t.Fatalf("a refused batch stored %d exceptions, %d writes", len(got), s.Exceptions.written())
 	}
 
 	w := send(h, "POST", "/api/v1/exceptions", `[`+deletePods+`,`+listPods+`]`)
@@ -168,8 +168,8 @@ func TestExceptionsInABatch(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &made); w.Code != http.StatusCreated || err != nil || len(made) != 2 || made[0].ID == made[1].ID {
 		t.Fatalf("batch: %d %s", w.Code, w.Body)
 	}
-	if s.gen != 1 {
-		t.Errorf("%d cache invalidations for one batch", s.gen)
+	if s.Exceptions.written() != 1 {
+		t.Errorf("%d cache invalidations for one batch", s.Exceptions.written())
 	}
 	if got := facts(t, h); got.excess["delete"] != rbac.Excepted || got.excess["list"] != rbac.Excepted || len(got.exceptions) != 2 {
 		t.Fatalf("after the batch: %+v", got)
@@ -178,14 +178,14 @@ func TestExceptionsInABatch(t *testing.T) {
 	if w := send(h, "DELETE", "/api/v1/exceptions", ""); w.Code != http.StatusBadRequest {
 		t.Errorf("DELETE without ids: %d %s", w.Code, w.Body)
 	}
-	if w := send(h, "DELETE", "/api/v1/exceptions?id=NOSUCH&id=bad-id", ""); w.Code != http.StatusNotFound || s.gen != 1 {
-		t.Errorf("DELETE of unknown ids: %d %s, %d writes", w.Code, w.Body, s.gen)
+	if w := send(h, "DELETE", "/api/v1/exceptions?id=NOSUCH&id=bad-id", ""); w.Code != http.StatusNotFound || s.Exceptions.written() != 1 {
+		t.Errorf("DELETE of unknown ids: %d %s, %d writes", w.Code, w.Body, s.Exceptions.written())
 	}
 	if w := send(h, "DELETE", "/api/v1/exceptions?id="+made[0].ID+"&id="+made[1].ID+"&id=NOSUCH", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("batch DELETE: %d %s", w.Code, w.Body)
 	}
-	if got := listed(t, h); len(got) != 0 || s.gen != 2 {
-		t.Errorf("after the batch DELETE: %d exceptions, %d writes", len(got), s.gen)
+	if got := listed(t, h); len(got) != 0 || s.Exceptions.written() != 2 {
+		t.Errorf("after the batch DELETE: %d exceptions, %d writes", len(got), s.Exceptions.written())
 	}
 	if got := facts(t, h); got.excess["delete"] != rbac.Unused {
 		t.Errorf("after the batch DELETE: %v", got.excess)

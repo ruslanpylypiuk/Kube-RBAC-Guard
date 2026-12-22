@@ -156,6 +156,17 @@ body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, bod
 .brand img { width: 24px; height: 24px; }
 .brand strong { font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
 .brand span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+/* on a page of every cluster the name is a button that lists them */
+.brand:has(.clusters) { grid-template-columns: auto auto auto; }
+.clusters { position: relative; }
+#clusterBtn { justify-content: center; min-width: 34px; max-width: 22ch; }
+#clusterBtn svg { flex: none; }
+#clusterBtn span, #clusterList b { color: var(--ink); }
+#clusterList, #clusterList small { white-space: normal; }
+#clusterList i { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+#clusterList i.held { background: var(--unused); }
+#clusterList [aria-current] { box-shadow: inset 3px 0 0 var(--accent); }
+#clusterList .none { padding: 10px 9px; color: var(--muted); }
 .tools { display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
 .tools form { margin: 0; }
 .settings { display: flex; align-items: center; gap: 10px; }
@@ -734,6 +745,8 @@ body.pinned #toasts { right: min(var(--panel-w), 100vw); }
 /* the header drops its labels as it narrows, by its own width, which a pinned panel takes from; the settings go behind
    the menu button before the search would shrink under its minimum */
 @container bar (max-width: 1550px) { .excs .count-label { display: none; } .excs b::before, .excs b::after { content: none; } }
+/* the switcher needs the room of the product's name */
+@container bar (max-width: 1550px) { .brand:has(.clusters) strong { display: none; } #clusterBtn { max-width: 150px; } }
 @container bar (max-width: 1250px) {
   .cands-label, .count-label { display: none; }
   .counted b::before, .counted b::after { content: none; }
@@ -753,8 +766,13 @@ body.pinned #toasts { right: min(var(--panel-w), 100vw); }
   .settings #theme::after { content: "Dark or light"; }
   .settings form .btn { width: 100%; }
 }
-@container bar (max-width: 760px) { .brand span { display: none; } }
-@container bar (max-width: 600px) { .brand strong, .search kbd { display: none; } .search input { padding-right: 10px; } }
+@container bar (max-width: 760px) { .brand > span { display: none; } }
+@container bar (max-width: 600px) {
+  .brand strong, .search kbd, #clusterBtn svg { display: none; }
+  .search input { padding-right: 10px; }
+  #clusterBtn { padding: 0 9px; max-width: 72px; }
+}
+@container bar (max-width: 450px) { .brand:has(.clusters) img { display: none; } }
 @media (max-width: 640px) { body.pinned #toasts { right: 0; } }
 @media (max-width: 900px) { .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; } }
 /* a phone: one row of logo, search, the three lists and a menu that holds the rest; the footer's key wraps */

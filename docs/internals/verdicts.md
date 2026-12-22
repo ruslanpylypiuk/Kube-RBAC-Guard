@@ -150,7 +150,7 @@ A verdict compares two inputs read at different times: the audit log and the RBA
 | Hold | Set by | Condition |
 |---|---|---|
 | Audit lag | `report.AuditLag`, called by `report`, `generate`, and `serve` | The window ends more than `--max-audit-lag` (15 minutes by default) before RBAC was read |
-| Stale RBAC | `Server.held` in [`internal/ui/ui.go`](../../internal/ui/ui.go) | The UI's last good RBAC read is older than `--max-rbac-age` (15 minutes by default), and reads have failed since |
+| Stale RBAC | `Config.held` in [`internal/ui/ui.go`](../../internal/ui/ui.go) | The UI's last good RBAC read is older than `--max-rbac-age` (15 minutes by default), and reads have failed since. With `--all-clusters`, the RBAC a collector stored is older than that, or is dated after the database's own time |
 
 With `--rbac stored`, RBAC was read when the collector last read it from the API, by the database's clock. `report` and `generate` refuse RBAC older than `--max-rbac-age` and write nothing ([Where RBAC comes from](report-generate-ui.md#where-rbac-comes-from)).
 

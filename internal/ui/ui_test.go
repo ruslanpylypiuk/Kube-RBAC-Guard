@@ -44,7 +44,7 @@ func (c *clock) add(d time.Duration) {
 
 func newServer(mode auth.Mode, fetch func(context.Context) (Inputs, error)) (*Server, *clock) {
 	c := &clock{t: t0}
-	return &Server{Auth: mode, Fetch: fetch, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, c
+	return &Server{Config: Config{Auth: mode, Refresh: 5 * time.Minute, Now: c.now, Logf: func(string, ...any) {}}, Cluster: "kind", Fetch: fetch}, c
 }
 
 // refreshed moves the clock on by d and waits for the read that the next

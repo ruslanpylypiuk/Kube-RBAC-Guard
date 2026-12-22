@@ -15,7 +15,7 @@ This page describes the parts and how they connect. The [internals pages](README
 | `collect` | Reads an audit source and writes counts | `store.Writer` | Lists RBAC objects, to learn which object names to record and which cluster it is in. `--no-snapshot` turns that off. With `--publish-snapshot` it also lists pods, ReplicaSets, and Jobs, and stores the RBAC and the workloads |
 | `report` | Writes the report as JSON or Markdown | `store.Reader` | Lists RBAC objects, or reads them from `--snapshot-file`. With `--rbac stored` it reads nothing from the cluster, only what `collect --publish-snapshot` stored |
 | `generate` | Writes least-privilege roles and the steps to switch to them | `store.Reader` | The same as `report` |
-| `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs |
+| `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs. None with `--all-clusters` |
 
 The fifth command, `version`, prints the build version.
 
@@ -171,7 +171,7 @@ Each piece of state has one owner. That is what makes a restart exact.
 | The position to resume from | The store. It is written in the same transaction as the counts it covers | Until the next flush |
 | Stages of requests still in flight | `audit.Normalizer`, saved in the cursor's `Pending` list at each flush | Until the request completes, or the bounded set evicts it |
 | Which resources keep object names | `collect.Collector`, saved in the window's `NamedResources` | The window |
-| RBAC state | The cluster. `report` and `generate` read it once per run, and `serve` reads it every `--refresh` | Not stored, unless `collect --publish-snapshot` keeps the latest copy in the store. Its readers refuse one older than `--max-rbac-age` |
+| RBAC state | The cluster. `report` and `generate` read it once per run, and `serve` reads it every `--refresh`. `serve --all-clusters` and `--rbac stored` read the copy in the store instead | Not stored, unless `collect --publish-snapshot` keeps the latest copy in the store. `report` and `generate` refuse one older than `--max-rbac-age`, and `serve` holds its view |
 | Webhook batches not yet acknowledged | The API server, which retries a batch that was not answered `200` | Until acknowledged, or its retries run out |
 | Recently delivered `(request, stage)` pairs | `source.Webhook`, a bounded set in memory | The process |
 | The first store error | `collect.Collector`. No flush commits after it, and the run stops | The process |

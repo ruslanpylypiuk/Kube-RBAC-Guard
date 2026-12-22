@@ -79,14 +79,31 @@ func TestUnchangedSnapshotKeepsItsBody(t *testing.T) {
 }
 
 // A database that no collector of this version has opened has no table for
-// snapshots, and so no snapshot.
+// snapshots, and so no snapshot. Its clusters are listed all the same, also
+// when it is so old that a cluster has no identity.
 func TestSnapshotBeforeTheCollectorMigrates(t *testing.T) {
-	eachStore(t, func(t *testing.T, target string, _ Writer, db *sql.DB) {
+	eachStore(t, func(t *testing.T, target string, c Writer, db *sql.DB) {
 		if _, err := db.Exec(`DROP TABLE snapshots`); err != nil {
 			t.Fatal(err)
 		}
 		if s, found, err := read(t, target); found || err != nil {
 			t.Errorf("got %+v, %v, %v; want none", s, found, err)
+		}
+		w := rbac.Window{Cluster: "kind", ClusterUID: "uid-a", Start: t0, End: t0, EventsSeen: 1}
+		if err := c.Flush(context.Background(), nil, w, rbac.Cursor{Source: "a"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`ALTER TABLE windows DROP COLUMN cluster_uid`); err != nil {
+			t.Fatal(err)
+		}
+		r, err := OpenReadOnly(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		infos, err := r.ClusterInfos(context.Background())
+		if err != nil || len(infos) != 1 || infos[0].Name != "kind" || infos[0].UID != "" || !infos[0].End.Equal(t0) || !infos[0].RBACCheckedAt.IsZero() {
+			t.Errorf("clusters %+v, %v; want kind with no RBAC", infos, err)
 		}
 	})
 }

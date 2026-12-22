@@ -13,6 +13,8 @@ The tool never writes to the cluster. Every Kubernetes call it makes is a `list`
 | Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | `collect`, `report`, `generate`, `serve` | The RBAC snapshot | `LoadSnapshot` in [`internal/kube/snapshot.go`](../../internal/kube/snapshot.go) |
 | Pods, ReplicaSets, Jobs | `serve`, and `collect` with `--publish-snapshot` | To show which workload runs as each ServiceAccount | `ListWorkloads` in [`internal/kube/workloads.go`](../../internal/kube/workloads.go) |
 
+`serve --all-clusters` makes no Kubernetes call. It reads what the collectors stored.
+
 The chart's ClusterRole grants exactly that and nothing else ([`templates/rbac.yaml`](../../charts/kuberbacguard/templates/rbac.yaml)). It has no `get`, no `watch`, and no write verb. The pod, ReplicaSet, and Job rules are added only when the UI is enabled. `hack/chart-check.sh` compares the rendered ClusterRole of every mode with that exact rule, and checks that no rendering grants a verb other than `list`.
 
 The tool does not read Secrets, ConfigMaps, or any workload object's content. From a pod it uses the name, the namespace, the ServiceAccount name, and the owner reference (`Pod` in `workloads.go`).

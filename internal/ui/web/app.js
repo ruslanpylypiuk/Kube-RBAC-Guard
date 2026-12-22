@@ -1,6 +1,6 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
-import { loadView, changeException, loadPlan } from './data.js';
+import { loadView, loadClusters, changeException, loadPlan } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, coveredOf, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
@@ -21,13 +21,16 @@ const DEFAULT_IDLE = '7d', DEFAULT_IDLE_MS = 7 * 24 * 3600e3;
 // shorter than this, the audit window misses permissions used daily or weekly
 const SHORT_WINDOW_MS = 7 * 24 * 3600e3;
 const POLL_MS = 60000, POLL_WAITING_MS = 10000;
+// the server marks the page when it serves every cluster of a database, not one
+const ALL = 'allClusters' in document.documentElement.dataset;
 const svg = $('#svg'), mapEl = $('#map'), chainEl = $('#chain'), panel = $('#panel');
 const search = $('#q'), results = $('#results'), idleSel = $('#idle');
 
 /* UI state, mirrored in the URL hash so every screen can be linked and screenshotted. */
 // cam: the camera the user moved to, { k: zoom relative to fit, cx, cy: the map point at the window's centre }
 // idleAuto: no threshold in the link, so the page picks one from how long the log covers
-const st = { theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', idleAuto: true, cam: null };
+// cluster: the one shown on a page of every cluster, else ''
+const st = { cluster: '', theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', idleAuto: true, cam: null };
 let raw = null;   // the view as the server sent it
 let rawIdle = ''; // the idle preset it was fetched with
 let rawTag = '';  // its entity tag, sent with each poll
@@ -49,6 +52,7 @@ const autoIdle = () => covered < DEFAULT_IDLE_MS ? '' : DEFAULT_IDLE;
 function readHash() {
   const o = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
   st.theme = [o.theme, storedTheme()].find(t => t === 'dark' || t === 'light') || systemTheme();
+  st.cluster = (ALL && o.cluster) || '';
   st.hideSystem = o.system !== 'show';
   st.hover = o.hover || null;
   st.pin = o.pin || null;
@@ -65,6 +69,7 @@ function readHash() {
 function writeHash() {
   const enc = v => encodeURIComponent(v).replace(/%2F/g, '/').replace(/%3A/g, ':');
   const parts = [];
+  if (st.cluster) parts.push('cluster=' + enc(st.cluster));
   if (!st.hideSystem) parts.push('system=show');
   if (!st.idleAuto) parts.push('idle=' + (st.idle || 'all'));
   if (st.ns && L && L.crowded) parts.push('ns=' + enc(st.ns));
@@ -110,12 +115,14 @@ function loaded() {
 }
 
 /* ---------- from view to screen ---------- */
+function nameCluster(cluster) {
+  $('#cluster').textContent = $('#cluster').title = cluster;
+  document.title = cluster ? `${cluster} · KubeRBACGuard` : 'KubeRBACGuard';
+}
 function render() {
   const view = raw;
   const report = (view && view.report) || {};
-  const cluster = report.cluster || '';
-  $('#cluster').textContent = $('#cluster').title = cluster;
-  document.title = cluster ? `${cluster} · KubeRBACGuard` : 'KubeRBACGuard';
+  nameCluster(report.cluster || '');
   if (view && view.unusable) {
     M = null;
     showStatus('failed', 'No request was credited', `${view.unusable} This page checks again every few seconds.`);
@@ -133,6 +140,7 @@ function render() {
   }
   M = buildModel(view, rawIdle);
   M.readOnly = readOnly;
+  M.cluster = st.cluster;
   const wanted = M.byId.get(st.pin || st.hover);
   if (wanted) {
     if (wanted.system) st.hideSystem = false;
@@ -715,7 +723,7 @@ function syncExcept() {
   if (durations.some(input => input.checked && input.disabled)) durations.findLast(input => !input.disabled).checked = true;
   form.querySelector('.never-why').hidden = !durations.some(input => input.disabled);
   const t = exceptText(draft.target, draft.node, all, M.exceptionDurations.find(d => d.name === form.elements.duration.value));
-  dlg.querySelector('.target').innerHTML = targetHtml(t);
+  dlg.querySelector('.target').innerHTML = targetHtml(t, M.cluster);
   dlg.querySelector('.effect').textContent = t.effect;
   dlg.querySelector('.until').textContent = t.until;
   form.querySelector('.primary').textContent = t.action;
@@ -744,7 +752,7 @@ const planDlg = $('#plan');
 let planning = null; // the plan being fetched or shown: { opener, yaml, url }
 
 async function openPlan(opener) {
-  const node = M && M.byId.get(st.pin), subject = node && planSubject(node);
+  const node = M && M.byId.get(st.pin), subject = node && planSubject(node), { cluster } = st;
   if (!subject || planning) return;
   const label = opener.textContent;
   planning = { opener, yaml: '', url: '' };
@@ -752,7 +760,7 @@ async function openPlan(opener) {
   opener.textContent = 'Generating…';
   let plan;
   try {
-    plan = await loadPlan(subject, M.preset ? M.preset.name : '');
+    plan = await loadPlan(subject, M.preset ? M.preset.name : '', cluster);
     plan.url = URL.createObjectURL(new Blob([plan.yaml], { type: 'text/yaml' }));
     Object.assign(planning, { yaml: plan.yaml, url: plan.url });
   } catch (err) {
@@ -762,7 +770,7 @@ async function openPlan(opener) {
   opener.textContent = label;
   // the panel may show another identity by now
   const now = M && M.byId.get(st.pin);
-  if (!now || now.skey !== node.skey) {
+  if (!now || now.skey !== node.skey || cluster !== st.cluster) {
     if (planning.url) URL.revokeObjectURL(planning.url);
     planning = null;
     return;
@@ -814,7 +822,7 @@ dlg.addEventListener('submit', async e => {
   e.preventDefault();
   const form = e.target;
   if (!draft || form.classList.contains('busy')) return;
-  const { target, node, origin } = draft, error = form.querySelector('.error'), primary = form.querySelector('.primary');
+  const { target, node, origin } = draft, { cluster } = st, error = form.querySelector('.error'), primary = form.querySelector('.primary');
   const all = target.kind === 'subject' || (!!form.elements.scope && form.elements.scope.value === 'subject');
   const duration = form.elements.duration.value, reason = form.elements.reason.value.trim();
   // a verb of the chain may stand for several permissions: one exception each
@@ -825,7 +833,7 @@ dlg.addEventListener('submit', async e => {
   form.setAttribute('aria-busy', 'true');
   primary.textContent = 'Saving…';
   try {
-    created = await saveExceptions(bodies);
+    created = await saveExceptions(bodies, cluster);
   } catch (err) {
     // the server's own reason says how many of a list it saved, if any
     error.textContent = err.message || String(err);
@@ -838,7 +846,7 @@ dlg.addEventListener('submit', async e => {
   closeExcept(false);
   const ids = created.map(x => x.id);
   showToast(`Excepted ${all ? `all of ${node.name}` : target.short} ${untilText(created[0])}`,
-    { run: () => removeAll(ids), done: 'Exception removed', origin });
+    { run: () => removeAll(ids, cluster), done: 'Exception removed', origin });
   await afterChange(`[data-remove="${CSS.escape(created[0].id)}"]`, 'h2').catch(() => {});
 });
 
@@ -894,17 +902,18 @@ toasts.addEventListener('click', async e => {
 toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); hideToast(); } });
 
 /* Several exceptions in one request: the server checks all of them before it keeps any. */
-const saveExceptions = bodies => changeException('POST', { body: bodies.length === 1 ? bodies[0] : bodies }).then(r => [].concat(r));
+const saveExceptions = (bodies, cluster) => changeException('POST', { body: bodies.length === 1 ? bodies[0] : bodies, cluster }).then(r => [].concat(r));
 // already removed elsewhere is as good as undone
-const removeAll = ids => changeException('DELETE', ids.length === 1 ? { id: ids[0] } : { ids }).catch(err => { if (err.status !== 404) throw err; });
+const removeAll = (ids, cluster) => changeException('DELETE', { ...(ids.length === 1 ? { id: ids[0] } : { ids }), cluster }).catch(err => { if (err.status !== 404) throw err; });
 /* Removes exception e; the toast's Undo puts it back as it was: its scope, reason and end date. */
 async function removeOne(e, origin) {
-  await changeException('DELETE', { id: e.id });
+  const { cluster } = st;
+  await changeException('DELETE', { id: e.id, cluster });
   const body = { subject: e.subject, scope: e.scope, reason: e.reason || '' };
   if (e.scope.kind !== 'subject') Object.assign(body, { binding: e.binding, role: e.role });
   if (e.until) body.until = e.until; else body.duration = 'never';
   showToast(`Removed the exception for ${scopeText(e.scope)} of ${e.subject.name}`,
-    { run: () => changeException('POST', { body }), done: 'Exception restored', origin });
+    { run: () => changeException('POST', { body, cluster }), done: 'Exception restored', origin });
 }
 async function removeException(button) {
   const item = button.closest('li'), e = M.exceptions.get(button.dataset.remove);
@@ -1025,8 +1034,9 @@ results.addEventListener('pointerdown', e => {
 /* ---------- the header's lists: dangerous permissions, removal candidates and exceptions, each behind a button ---------- */
 const popovers = [];
 /* A list that opens under its button, one at a time, kept inside the window; the arrow keys move between its buttons.
-   fill draws its content: when it opens, and when the data changes while it is open; a closed one waits to be opened. */
-function popover(btn, box, fill) {
+   fill draws its content: when it opens, and when the data changes while it is open; a closed one waits to be opened.
+   It ends where its button ends, or with left starts where that starts. */
+function popover(btn, box, fill, left = false) {
   const p = {
     btn, box,
     show(open, focus = false) {
@@ -1035,8 +1045,8 @@ function popover(btn, box, fill) {
       box.hidden = !open;
       btn.setAttribute('aria-expanded', String(open));
       if (open) {
-        const at = btn.parentElement.getBoundingClientRect().left;
-        box.style.left = clamp(btn.getBoundingClientRect().right - box.offsetWidth, 16, innerWidth - box.offsetWidth - 16) - at + 'px';
+        const at = btn.parentElement.getBoundingClientRect().left, b = btn.getBoundingClientRect();
+        box.style.left = clamp(left ? b.left : b.right - box.offsetWidth, 16, innerWidth - box.offsetWidth - 16) - at + 'px';
       }
       if (open && focus) { const first = box.querySelector('[role="tab"][aria-selected="true"]') || box.querySelector('button:not(:disabled)'); if (first) first.focus(); }
     },
@@ -1260,8 +1270,10 @@ addEventListener('keydown', e => {
 let resizing = 0;
 addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => { if (M) redraw(); }); });
 addEventListener('hashchange', () => {
+  const { cluster } = st;
   readHash();
-  if (raw && st.idle !== rawIdle) load().catch(() => {});
+  if (st.cluster !== cluster) showCluster();
+  else if (raw && st.idle !== rawIdle) load().catch(() => {});
   else if (raw) render();
 });
 
@@ -1279,15 +1291,51 @@ function markStale(err, what = 'Not up to date.') {
 }
 $('#staleRetry').addEventListener('click', () => { clearTimeout(pollTimer); refresh(); });
 
+/* Another cluster, from its first request on: nothing of the last one stays on the page. */
+function showCluster() {
+  closeExcept(false);
+  // one still being generated is dropped when it comes
+  if (planDlg.open) closePlan();
+  hideToast();
+  for (const p of popovers) p.show(false);
+  raw = M = null;
+  covered = NaN;
+  held = false;
+  if (st.idleAuto) st.idle = autoIdle();
+  showStatus('waiting', 'Loading the cluster view…', 'Reading the audit data and the cluster\'s RBAC.');
+  nameCluster(st.cluster);
+  refresh();
+}
+function openCluster(name) {
+  if (name === st.cluster) return;
+  Object.assign(st, { cluster: name, hover: null, pin: null, ns: null, query: '', cam: null });
+  writeHash();
+  showCluster();
+}
+
 let loads = 0;
 let rawSig = ''; // the view without the time it was made, to tell a new view from the same one made again
 const icons = loadIcons().catch(() => { /* without the sprite the map still works, its rings just stay empty */ });
 /* force redraws even an unchanged view, after a change made here. settled: the threshold was already picked for this
    window, so it is not picked again. */
 async function load(force = false, settled = false) {
-  const idle = st.idle, seq = ++loads;
-  const next = await loadView(idle, !force && raw && idle === rawIdle ? rawTag : '');
-  // a later load, for another threshold, has the newer answer
+  const seq = ++loads;
+  if (ALL && !st.cluster) {
+    const { clusters } = await loadClusters();
+    if (seq !== loads) return;
+    if (!clusters.length) { showStatus('waiting', 'Waiting for the collector', 'No collector has stored a cluster in this database yet; this page checks again every few seconds.'); return; }
+    st.cluster = clusters[0].name;
+    writeHash();
+  }
+  if (ALL && !raw) nameCluster(st.cluster);
+  const { idle, cluster } = st;
+  let next;
+  try {
+    next = await loadView(idle, !force && raw && idle === rawIdle ? rawTag : '', cluster);
+  } catch (err) {
+    if (cluster === st.cluster) throw err;
+  }
+  // a later load, for another threshold or cluster, has the newer answer
   if (seq !== loads) return;
   $('#signout').hidden = next.auth !== 'oidc';
   readOnly = next.readOnly;
@@ -1343,7 +1391,7 @@ async function refresh() {
       showStatus('failed', 'Signed out', 'Your session has ended. Sign in again to see the cluster.', { label: 'Sign in', run: () => location.reload() });
       return;
     }
-    if (!raw) showStatus('failed', 'Could not load the cluster view', `${whyFailed(err)} The page tries again every few seconds.`, { label: 'Try again', run: () => { clearTimeout(pollTimer); refresh(); } });
+    if (!raw) showStatus('failed', 'Could not load the cluster view', `${sentence(whyFailed(err))} The page tries again every few seconds.`, { label: 'Try again', run: () => { clearTimeout(pollTimer); refresh(); } });
     else markStale(err);
   }
   schedule();
@@ -1353,5 +1401,6 @@ function schedule() {
   pollTimer = setTimeout(refresh, M ? POLL_MS : POLL_WAITING_MS);
 }
 readHash();
+if (ALL) import('./clusters.js').then(m => m.mountSwitcher(popover, () => st.cluster, openCluster));
 // the icons load meanwhile; the first view waits for them
 refresh().then(() => setTimeout(() => document.documentElement.classList.remove('booting'), 60));

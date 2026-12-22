@@ -49,6 +49,9 @@ type Reader interface {
 	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
 	// Clusters returns the clusters the database holds events for, by name.
 	Clusters(ctx context.Context) ([]string, error)
+	// ClusterInfos returns every cluster in the database, by name, also one
+	// with no event or no snapshot yet, with the ages of its log and its RBAC.
+	ClusterInfos(ctx context.Context) ([]ClusterInfo, error)
 	// Exceptions returns every exception stored for the cluster, lapsed ones
 	// included, ordered by creation. A database without the table has none.
 	Exceptions(ctx context.Context, cluster string) ([]rbac.Exception, error)
