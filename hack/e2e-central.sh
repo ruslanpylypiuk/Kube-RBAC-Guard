@@ -18,7 +18,8 @@
 #    no plan.
 # 5. The central pod's ServiceAccount may do what one nobody granted anything
 #    may, and the pod has no token. Its memory.peak is at most
-#    MAX_CENTRAL_MIB (40).
+#    MAX_CENTRAL_MIB (40). A node that dropped the binary's pages since the
+#    collector started charges them to this pod, up to 28 MiB: see file.
 # 6. The SQL of docs/deploy.md removes a. The page then lists b alone.
 set -euo pipefail
 
