@@ -135,9 +135,23 @@ A view is the report plus the workloads behind each ServiceAccount, for one idle
 The UI is long-running, so its inputs can go stale in a way a one-shot `report` cannot. Two rules handle that.
 
 - A read that fails keeps the last good inputs and retries every 10 seconds. The view carries a warning.
-- Once the last good RBAC read is `--max-rbac-age` old (15 minutes by default), a request waits for a fresh read. If that read fails too, the view is held: every would-be `Unused` reads `Unobservable`, and the page proposes nothing (`Server.held`).
+- Once the last good RBAC read is `--max-rbac-age` old (15 minutes by default), a request waits for a fresh read. If that read fails too, the view is held: every would-be `Unused` reads `Unobservable`, and the page proposes nothing (`Config.held`).
 
-The UI never shows removal candidates computed from grants it could not confirm recently. `serve` refuses to start with `--refresh` longer than `--max-rbac-age`, because every view would then be held between refreshes.
+The UI never shows removal candidates computed from grants it could not confirm recently. `serve` refuses to start with `--refresh` longer than `--max-rbac-age`, because every view would then be held between refreshes. With `--all-clusters` the collector's refresh sets that age, so the check does not apply.
+
+### One cluster or every cluster
+
+`serve` serves the cluster of `--cluster` and reads its RBAC from the API. With `--all-clusters` it runs `ui.Fleet` ([`internal/ui/clusters.go`](../../internal/ui/clusters.go)), which serves every cluster in the database and asks no Kubernetes API.
+
+- **RBAC and workloads** are what each cluster's collector stored with `--publish-snapshot` ([Where RBAC comes from](#where-rbac-comes-from)). They are read before the usage: read after it, they could hold a grant made and used between the two reads, which would look unused.
+- **Each cluster is a `Server` of its own,** with its own inputs, views, and exceptions. An exception written in one cluster leaves the views of every other as they were.
+- **`--clusters-in-memory`** (3 by default) bounds how many keep their inputs and views. One more drops the cluster asked for least recently, and the next request for that one reads it again. A name the database does not hold never takes a place.
+- **Both holds apply.** The RBAC's age is counted from the time its collector last read the API, so a collector that stopped holds its cluster's views once `--max-rbac-age` has passed. The RBAC is read again when it reaches that age, and every 10 seconds while it is past it, so a view recovers soon after the collector does.
+- **A cluster with no stored RBAC has no view.** Its requests answer `503` with the reason.
+
+`GET /api/v1/clusters` lists the clusters with the age of their RBAC and how far their log ends before it, from one query (`Reader.ClusterInfos`). `held` is set by the same rule as in the view, so the list and the view agree.
+
+The server marks `index.html` with `data-all-clusters`. Only then does the page load `clusters.js`, which turns the cluster's name in the header into the switcher. The cluster shown is in the page's hash as `cluster=`.
 
 ### Idle presets
 
@@ -147,12 +161,15 @@ The page offers 3, 7, and 30 days. A preset narrows the window to that much cove
 
 | Route | Does |
 |---|---|
+| `GET /api/v1/clusters` | The clusters served, with both ages and why one is held |
 | `GET /api/v1/view?idle=` | The view for a preset |
 | `GET /api/v1/plan?subject=&idle=` | A generated plan as a YAML download ([`plan.go`](../../internal/ui/plan.go)). `409` when held or when nothing was counted, `422` when the plan is skipped |
 | `GET /api/v1/exceptions` | Active exceptions |
 | `POST /api/v1/exceptions` | Adds one exception, or a batch |
 | `DELETE /api/v1/exceptions/{id}` and `DELETE /api/v1/exceptions` | Removes one, or several |
 | `GET /` | The front end, embedded in the binary |
+
+The view, plan, and exceptions routes take `?cluster=`. With `--all-clusters` it is required: `400` without it, and `404` for a cluster the database does not hold. Without `--all-clusters` it is optional, and any other cluster's name answers `404`.
 
 A separate listener, `--health-listen`, serves `/healthz` without authentication, so a kubelet probe needs no credentials and the UI port needs no exemption.
 
