@@ -283,9 +283,9 @@ func guideSQL(t *testing.T, heading string) []string {
 }
 
 // The deployment guide's SQL gives each login what its command needs, on a
-// server that grants PUBLIC nothing: collectors flush, whether or not they
-// own the tables, report reads, and the UI also writes exceptions. Postgres
-// refuses them every other write.
+// server that grants PUBLIC nothing: collectors flush and store their RBAC,
+// whether or not they own the tables, report reads, and the UI also writes
+// exceptions. Postgres refuses them every other write.
 func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	admin := adminDB(t)
 	id, password := strings.ToLower(rand.Text()), rand.Text()
@@ -337,8 +337,12 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	}
 	collect := func(login string, i int) {
 		t.Helper()
-		if err := pgFlush(open(openPostgres, login), i, 2); err != nil {
+		s := open(openPostgres, login)
+		if err := pgFlush(s, i, 2); err != nil {
 			t.Fatalf("flush as %s: %v", login, err)
+		}
+		if err := s.PutSnapshot(context.Background(), oneRole(login), "uid-a", time.Now()); err != nil {
+			t.Fatalf("store RBAC as %s: %v", login, err)
 		}
 	}
 	collect(owner, 1)
@@ -360,6 +364,12 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		if es, err := r.Exceptions(ctx, "kind"); err != nil || len(es) != 1 || es[0].ID != "b" {
 			t.Errorf("%s: exceptions %v, %v; want b alone", r.name, es, err)
 		}
+		if snap, found, err := r.Snapshot(ctx, "kind"); err != nil || !found || snap.RBAC.ClusterRoles[0].Name != collector {
+			t.Errorf("%s: stored RBAC found %v, %v; want the last collector's", r.name, found, err)
+		}
+		if infos, err := r.ClusterInfos(ctx); err != nil || len(infos) != 1 || infos[0].RBACCheckedAt.IsZero() {
+			t.Errorf("%s: clusters %+v, %v; want one with stored RBAC", r.name, infos, err)
+		}
 	}
 	if ok, err := writer.Delete(ctx, "kind", "b"); err != nil || !ok {
 		t.Errorf("delete as %s: %v, %v", ui, ok, err)
@@ -377,7 +387,7 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		refused("collect as "+login, err)
 		s := open(openPostgresReadOnly, login)
 		for _, q := range []string{`UPDATE usage SET count = 0`, `DELETE FROM usage`, `UPDATE windows SET events_counted = 0`,
-			`DELETE FROM cursors`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
+			`DELETE FROM cursors`, `UPDATE snapshots SET checked_at = 0`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
 			_, err := s.db.Exec(q)
 			refused(q+" as "+login, err)
 		}
@@ -391,6 +401,62 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		if _, err := openPostgresReadOnly(as(url.User(login)), o); err == nil || !strings.Contains(err.Error(), "needs a newer kuberbacguard") {
 			t.Errorf("a newer database as %s: %v, want a refusal", login, err)
 		}
+	}
+}
+
+// The deployment guide's SQL for a retired cluster leaves nothing of it in any
+// table, and everything of the others.
+func TestPostgresRetiredClusterOfTheDeploymentGuide(t *testing.T) {
+	ctx := context.Background()
+	s := openPG(t, pgTarget(t))
+	for _, cluster := range []string{"kind", "old-prod"} {
+		u, e, snap := usage("get", 1, t0), exception(cluster, rbac.BindingScope(), time.Time{}), oneRole("a")
+		u.Cluster, e.Cluster, snap.Cluster = cluster, cluster, cluster
+		if err := s.Flush(ctx, []rbac.Usage{u}, rbac.Window{Cluster: cluster, ClusterUID: "uid-" + cluster, Start: t0, End: t0, EventsSeen: 1, EventsCounted: 1},
+			rbac.Cursor{Source: "webhook"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutSnapshot(ctx, snap, "uid-"+cluster, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every table that names a cluster, so one added later is not forgotten.
+	rows := func() map[string]int {
+		t.Helper()
+		var tables []string
+		if err := s.db.QueryRow(`SELECT array_agg(table_name::text) FROM information_schema.columns
+			WHERE table_schema = current_schema() AND column_name = 'cluster'`).Scan(pq.Array(&tables)); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, table := range tables {
+			for _, cluster := range []string{"kind", "old-prod"} {
+				var n int
+				if err := s.db.QueryRow(`SELECT count(*) FROM `+table+` WHERE cluster = $1`, cluster).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				out[table+" "+cluster] = n
+			}
+		}
+		return out
+	}
+	want := rows()
+	for at, n := range want {
+		if n != 1 {
+			t.Fatalf("%s: %d rows before, want 1", at, n)
+		}
+		if strings.HasSuffix(at, "old-prod") {
+			want[at] = 0
+		}
+	}
+	if _, err := s.db.Exec(strings.Join(guideSQL(t, "### Remove a retired cluster"), ";\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(got) != 10 || !maps.Equal(got, want) {
+		t.Errorf("rows left %v, want %v", got, want)
 	}
 }
 

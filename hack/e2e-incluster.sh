@@ -62,6 +62,8 @@ MAX_PEAK_MIB=48
 source "$ROOT/hack/lib/demo.sh"
 # shellcheck source=lib/ui.sh
 source "$ROOT/hack/lib/ui.sh"
+# shellcheck source=lib/incluster.sh
+source "$ROOT/hack/lib/incluster.sh"
 
 h() { helm --kube-context "$CTX" "$@"; }
 
@@ -136,25 +138,6 @@ assert_report() { # mode, pod
 	echo
 	demo_markdown "$dir/report.md"
 	return "$failures"
-}
-
-# cgroup_mib prints a container's memory.current or memory.peak in MiB, from
-# its cgroup on the server node.
-cgroup_mib() { # pod, container, file
-	local id
-	id=$(k -n "$NS" get pod "$1" -o jsonpath="{.status.containerStatuses[?(@.name==\"$2\")].containerID}")
-	id=${id#*://}
-	docker exec "$NODE" sh -c 'd=$(find /sys/fs/cgroup -type d -name "*$1*" | head -1); echo $(( $(cat "$d/$2") / 1048576 ))' \
-		_ "$id" "$3" 2>/dev/null
-}
-
-container_memory() { # pod, container
-	local now peak
-	if now=$(cgroup_mib "$1" "$2" memory.current) && peak=$(cgroup_mib "$1" "$2" memory.peak); then
-		echo "$now MiB now, $peak MiB peak"
-	else
-		echo unavailable
-	fi
 }
 
 # check_ui fetches the view from the UI container through a port-forward.
@@ -266,21 +249,6 @@ run_file() {
 	return "$failures"
 }
 
-# settle_retries waits until RETRY_HORIZON seconds after demo_setup. The API
-# server retries a batch it failed to send, here to a webhook nobody served
-# during the mode before, five times over about 90 seconds. A collector that
-# started sooner would receive events from before demo/excess's RoleBinding
-# existed, its window would start before the binding, and the binding's
-# unused grants would read Unobservable, not Unused.
-RETRY_HORIZON=${RETRY_HORIZON:-110}
-settle_retries() {
-	local wait=$((DEMO_AT + RETRY_HORIZON - $(date +%s)))
-	if [[ $wait -gt 0 ]]; then
-		step "waiting ${wait}s for the API server's retries of batches older than demo/excess to end"
-		sleep "$wait"
-	fi
-}
-
 run_webhook() {
 	[[ -s $WEBHOOK_DIR/tls.crt && -s $WEBHOOK_DIR/apiserver/kubeconfig ]] ||
 		{ echo "e2e: $WEBHOOK_DIR missing; recreate the cluster with make k3s-down k3s-up" >&2; return 1; }
@@ -341,14 +309,7 @@ run_webhook() {
 # kbg-db (the password) and kbg-db-ca (the CA that signed the certificate).
 postgres_setup() {
 	local dir=$WORK/pg host=kbg-postgres.$NS.svc
-	mkdir -p "$dir"
-	openssl ecparam -name prime256v1 -genkey -noout -out "$dir/ca.key"
-	openssl req -x509 -new -key "$dir/ca.key" -subj "/CN=kuberbacguard-e2e-postgres-ca" -days 1 -out "$dir/ca.crt"
-	openssl ecparam -name prime256v1 -genkey -noout -out "$dir/tls.key"
-	openssl req -new -key "$dir/tls.key" -subj "/CN=$host" -out "$dir/tls.csr"
-	printf 'subjectAltName=DNS:%s,DNS:%s.cluster.local\nextendedKeyUsage=serverAuth\n' "$host" "$host" >"$dir/tls.ext"
-	openssl x509 -req -in "$dir/tls.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial \
-		-days 1 -extfile "$dir/tls.ext" -out "$dir/tls.crt" 2>/dev/null
+	postgres_certs "$dir" "$host"
 	openssl rand -hex 16 >"$dir/password"
 	k -n "$NS" create secret tls kbg-postgres-tls --cert="$dir/tls.crt" --key="$dir/tls.key" >/dev/null
 	k -n "$NS" create secret generic kbg-db --from-file=password="$dir/password" >/dev/null
@@ -412,18 +373,6 @@ busy_collector() { # pods...
 		i=$((i + 1))
 	done
 	echo "$busy"
-}
-
-# verdict prints PASS or FAIL for a check by the status of its command.
-verdict() { # description, value, command...
-	local d=$1 v=$2
-	shift 2
-	if "$@"; then
-		printf '  PASS  %-36s %s\n' "$d" "$v"
-	else
-		printf '  FAIL  %-36s %s\n' "$d" "$v"
-		return 1
-	fi
 }
 
 run_webhook_ha() {

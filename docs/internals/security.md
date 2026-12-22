@@ -15,9 +15,11 @@ The tool never writes to the cluster. Every Kubernetes call it makes is a `list`
 
 `serve --all-clusters` and `mcp --all-clusters` make no Kubernetes call. They read what the collectors stored.
 
-The chart's ClusterRole grants exactly that and nothing else ([`templates/rbac.yaml`](../../charts/kuberbacguard/templates/rbac.yaml)). It has no `get`, no `watch`, and no write verb. The pod, ReplicaSet, and Job rules are added only when the UI is enabled. `hack/chart-check.sh` compares the rendered ClusterRole of every mode with that exact rule, and checks that no rendering grants a verb other than `list`.
+The chart's ClusterRole grants exactly that and nothing else ([`templates/rbac.yaml`](../../charts/kuberbacguard/templates/rbac.yaml)). It has no `get`, no `watch`, and no write verb. The pod, ReplicaSet, and Job rules are added only when the UI is enabled or `publishSnapshot` is set. `hack/chart-check.sh` compares the rendered ClusterRole of every mode with that exact rule, and checks that no rendering grants a verb other than `list`.
 
 The tool does not read Secrets, ConfigMaps, or any workload object's content. From a pod it uses the name, the namespace, the ServiceAccount name, and the owner reference (`Pod` in `workloads.go`).
+
+The [central page](../deploy.md#central-page) (`central.enabled`) gets no ClusterRole at all, and its pod mounts no ServiceAccount token (`templates/ui-deployment.yaml`).
 
 `generate` writes YAML and commands for you to run. It applies nothing itself.
 
@@ -171,6 +173,7 @@ Turn the policy on in webhook mode, and list only your control-plane nodes for t
 - `proxy` sign-in that trusts a `/0` range. Any pod could then set the user header and act as anyone.
 - `proxy` sign-in that trusts addresses beyond loopback while the NetworkPolicy is off.
 - `oidc` sign-in with no allowed emails, no allowed groups, and no explicit `allowAny=true`. It would admit nobody.
+- `central.enabled` on a release that collects. The upgrade would remove its collector.
 
 ## What this does not cover
 

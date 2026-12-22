@@ -20,7 +20,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
-kuberbacguard.io/mode: {{ .Values.mode }}
+kuberbacguard.io/mode: {{ ternary "central" .Values.mode .Values.central.enabled }}
+{{- end -}}
+
+{{/* central.enabled is a UI-only install, so it needs no ui.enabled. */}}
+{{- define "kuberbacguard.uiEnabled" -}}
+{{- if or .Values.ui.enabled .Values.central.enabled }}true{{ end -}}
 {{- end -}}
 
 {{/* The UI's own Deployment, with database.url, takes another name so the
@@ -61,6 +66,14 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- fail "webhook.insecureHTTP conflicts with webhook.tls.secretName" -}}
 {{- end -}}
 {{- $url := .Values.database.url -}}
+{{- $central := .Values.central.enabled -}}
+{{- if and $central (not $url) -}}
+{{- fail "central.enabled needs database.url: the Postgres database that every cluster's collector writes" -}}
+{{- end -}}
+{{/* A release that collects into database.url has mode webhook or eks. */}}
+{{- if and $central (or (ne .Values.mode "file") (ne .Values.cluster "default") .Values.publishSnapshot) -}}
+{{- fail "central.enabled renders no collector, so mode, cluster and publishSnapshot do not apply, and on a collector's release it would remove the collector: install the central page as a release of its own (docs/deploy.md#central-page)" -}}
+{{- end -}}
 {{- if $url -}}
 {{- if not (regexMatch "^postgres(ql)?://" $url) -}}
 {{- fail "database.url must be a postgres:// URL; leave it empty for SQLite on the volume" -}}
@@ -68,7 +81,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- if or (regexMatch "^postgres(ql)?://[^/?#@]*:[^/?#@]*@" $url) (regexMatch "[?&](ssl)?password=" $url) -}}
 {{- fail "database.url holds a password: put it in the Secret named by database.passwordSecret.name, which the pod mounts as a file" -}}
 {{- end -}}
-{{- if eq .Values.mode "file" -}}
+{{- if and (eq .Values.mode "file") (not $central) -}}
 {{- fail "mode=file cannot write database.url: the collector on every control-plane node would share one cursor. Collect into Postgres with mode=webhook (docs/deploy.md#webhook-mode)" -}}
 {{- end -}}
 {{- end -}}
@@ -78,7 +91,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- $ports := dict "metrics.port" .Values.metrics.port -}}
 {{- if eq .Values.mode "webhook" -}}{{- $_ := set $ports "webhook.port" .Values.webhook.port -}}{{- end -}}
 {{- $uiPorts := ternary (dict) $ports (not (empty $url)) -}}
-{{- if .Values.ui.enabled -}}
+{{- if include "kuberbacguard.uiEnabled" . -}}
 {{- $_ := set $uiPorts "ui.port" .Values.ui.port -}}
 {{- $_ := set $uiPorts "ui.healthPort" .Values.ui.healthPort -}}
 {{- end -}}
@@ -92,7 +105,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- $_ := set $owner $port $name -}}
 {{- end -}}
 {{- end -}}
-{{- if .Values.ui.enabled -}}
+{{- if include "kuberbacguard.uiEnabled" . -}}
 {{- $a := .Values.ui.auth -}}
 {{- if and (has $a.mode (list "basic" "oidc")) (not $a.secretName) -}}
 {{- fail (printf "ui.auth.mode=%s needs ui.auth.secretName (keys: htpasswd for basic; oidc-client-secret and session-key for oidc)" $a.mode) -}}
@@ -144,7 +157,11 @@ pod out of the webhook Service. */}}
   imagePullPolicy: {{ .Values.image.pullPolicy }}
   args:
     - "serve"
+    {{- if .Values.central.enabled }}
+    - "--all-clusters"
+    {{- else }}
     - {{ printf "--cluster=%s" .Values.cluster | quote }}
+    {{- end }}
     {{- include "kuberbacguard.dbArgs" . | trim | nindent 4 }}
     - {{ printf "--listen=%s" (include "kuberbacguard.uiListen" .) | quote }}
     - {{ printf "--health-listen=:%v" .Values.ui.healthPort | quote }}
@@ -250,6 +267,9 @@ inject. */}}
     {{- include "kuberbacguard.dbArgs" . | trim | nindent 4 }}
     - {{ printf "--flush-interval=%s" .Values.flushInterval | quote }}
     - {{ printf "--snapshot-refresh=%s" .Values.snapshotRefresh | quote }}
+    {{- if .Values.publishSnapshot }}
+    - "--publish-snapshot"
+    {{- end }}
     - {{ printf "--metrics-listen=:%v" .Values.metrics.port | quote }}
     {{- if eq .Values.mode "file" }}
     - {{ printf "--audit-log=%s/%s" (trimSuffix "/" .Values.file.auditLogDir) .Values.file.auditLogFile | quote }}

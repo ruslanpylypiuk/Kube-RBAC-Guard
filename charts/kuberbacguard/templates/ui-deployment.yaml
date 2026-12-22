@@ -1,4 +1,4 @@
-{{- if and .Values.ui.enabled .Values.database.url }}
+{{- if and (include "kuberbacguard.uiEnabled" .) .Values.database.url }}
 # The UI reads the Postgres database the collectors write, from its own pod.
 # One replica: two would each cache views, and one would show the other's
 # exception write up to a refresh late.
@@ -23,7 +23,14 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      {{- if .Values.central.enabled }}
+      {{- with .Values.serviceAccount.name }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      automountServiceAccountToken: false
+      {{- else }}
       serviceAccountName: {{ include "kuberbacguard.serviceAccountName" . }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
