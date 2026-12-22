@@ -54,6 +54,16 @@ lint-chart:
 vulncheck:
 	$(GOVULNCHECK) ./...
 
+# The documentation site needs uv, which installs the versions in hack/docs/uv.lock.
+.PHONY: docs docs-serve
+MKDOCS := uv run --project hack/docs --locked mkdocs
+
+docs:
+	$(MKDOCS) build --strict
+
+docs-serve:
+	$(MKDOCS) serve
+
 .PHONY: cover fuzz
 
 # Counts a line covered by any package's tests. CI fails below the floor set

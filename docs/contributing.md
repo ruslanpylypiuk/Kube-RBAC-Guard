@@ -13,6 +13,7 @@ Some checks need more tools.
 | `make lint`, `make chart-check` | `helm` and `shellcheck`. `chart-check` also needs `yq` |
 | Postgres tests | Postgres server binaries on your `PATH`, or Docker |
 | End-to-end tests on a cluster | Docker, and `kind` or `k3d` |
+| `make docs` | [`uv`](https://docs.astral.sh/uv/) |
 
 The Go linters run at pinned versions through `go run`, so you do not install them.
 
@@ -162,6 +163,8 @@ k3s differs from kind in ways the tool already accounts for.
 
 The workflow also runs once a week, so a new vulnerability or a flaky fuzz target shows up without a pull request.
 
+`.github/workflows/docs.yml` builds the [documentation site](#documentation-site) when a pull request changes it, and publishes it from `main`.
+
 The floor is meant to rise as coverage grows (the comment next to `COVER_FLOOR` says so). If your change lowers total coverage below it, add tests. Do not lower the floor.
 
 A second workflow, `mutation.yaml`, runs mutation testing on `internal/analyze` and `internal/audit` once a week. It never fails a build. Read its output when you change either package: a mutant that survives is a line that no test would notice breaking.
@@ -175,6 +178,17 @@ Changes to the analysis carry the most risk, because a wrong rule produces a fal
 - When in doubt between `Unused` and `Unobservable`, choose `Unobservable`. [Verdicts](internals/verdicts.md) explains why.
 
 Update the matching page under `docs/internals/` in the same pull request. Those pages cite functions by name, so a rename needs a doc edit.
+
+## Documentation site
+
+The pages in `docs/` are also the site at <https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/>. `mkdocs.yml` holds its navigation. The theme and the pinned tools are in `hack/docs/`.
+
+```bash
+make docs-serve   # preview on http://127.0.0.1:8000
+make docs         # build into site/, and fail on a broken link, a broken anchor, or a page missing from the navigation
+```
+
+Write pages for GitHub's Markdown. Link to code with a relative path, such as `../../internal/store/flush.go`. The build points that link at the file on `main` and fails if the file does not exist (`hack/docs/hooks.py`).
 
 ## Commits and pull requests
 

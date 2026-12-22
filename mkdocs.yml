@@ -1,0 +1,103 @@
+# The documentation site, https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/.
+# `make docs-serve` previews it, `make docs` builds it as CI does.
+site_name: KubeRBACGuard
+site_url: https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/
+site_description: Find the Kubernetes RBAC permissions nobody uses, from what your cluster actually did.
+repo_url: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard
+repo_name: Kube-RBAC-Guard
+edit_uri: edit/main/docs/
+copyright: Apache 2.0. The Kubernetes logo is a registered trademark of The Linux Foundation. Not affiliated with the CNCF.
+
+docs_dir: docs
+site_dir: site
+exclude_docs: "*.excalidraw"
+
+nav:
+  - Home: README.md
+  - Getting started:
+      - Quick start: getting-started.md
+      - Deployment guide: deploy.md
+  - Architecture: architecture.md
+  - Internals:
+      - Audit sources and cursors: internals/sources.md
+      - The observation window: internals/window.md
+      - The store: internals/store.md
+      - Verdicts: internals/verdicts.md
+      - Report, generated roles, and the web UI: internals/report-generate-ui.md
+  - Security:
+      - Security model: internals/security.md
+      - Report a vulnerability: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/security/policy
+  - Glossary: glossary.md
+  - Contributing:
+      - Contributing: contributing.md
+      - Roadmap (design notes): plan.md
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+theme:
+  name: material
+  custom_dir: hack/docs/theme
+  logo: assets/icon.svg
+  favicon: assets/icon.svg
+  font: false # the web UI's system fonts, set in site.css
+  icon:
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to dark mode
+  features:
+    - content.action.edit
+    - content.code.copy
+    - navigation.footer
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.top
+    - search.highlight
+    - search.suggest
+    - toc.follow
+
+extra_css:
+  - assets/site.css
+
+hooks:
+  - hack/docs/hooks.py
+
+plugins:
+  - search
+  - privacy # serves Mermaid from the site, so a page loads no third-party script
+
+markdown_extensions:
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      # GitHub's anchors, so one link works in both places
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.magiclink
+  - pymdownx.tasklist
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
