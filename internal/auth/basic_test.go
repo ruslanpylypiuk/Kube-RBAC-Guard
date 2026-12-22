@@ -37,14 +37,17 @@ func TestBasicAcceptsOnlyBcrypt(t *testing.T) {
 		"duplicate user":   "alice:" + good + "\nalice:" + good,
 		"no user":          ":" + good,
 		"no hash":          "alice",
+		"hash first":       good + ":alice",
+		"password first":   "s3cret:alice",
+		"password as user": "s3cret:" + good + "\ns3cret:" + good,
 		"empty":            "",
 		"comments only":    "# nobody\n",
 		"one bad of two":   "alice:" + good + "\nbob:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=",
 	} {
 		if _, err := NewBasic([]byte(file)); err == nil {
 			t.Errorf("%s: accepted", name)
-		} else if strings.Contains(err.Error(), "W6ph5") || strings.Contains(err.Error(), good[7:]) {
-			t.Errorf("%s: the error leaks the hash: %v", name, err)
+		} else if strings.Contains(err.Error(), "W6ph5") || strings.Contains(err.Error(), good[7:]) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: the error leaks the file: %v", name, err)
 		}
 	}
 }
@@ -179,8 +182,26 @@ func TestBasicLimitsConcurrentBcrypt(t *testing.T) {
 	}
 }
 
+// The cache key of a credential differs between processes, so one read from
+// memory cannot be matched against hashes of guessed passwords.
+func TestBasicCacheKeysAreSecretPerProcess(t *testing.T) {
+	file := "alice:" + bcryptHash(t, "s3cret")
+	first, second := newCountingBasic(t, file), newCountingBasic(t, file)
+	for _, b := range []*countingBasic{first, second} {
+		if got := serve(b.Handler(ok), basicRequest("alice", "s3cret")).Code; got != http.StatusOK || len(b.verified) != 1 {
+			t.Fatalf("sign-in: %d, %d credentials cached, want 1", got, len(b.verified))
+		}
+	}
+	for k := range first.verified {
+		if _, same := second.verified[k]; same {
+			t.Error("two processes cache one credential under the same key")
+		}
+	}
+}
+
 func TestCredentialKeyIsUnambiguous(t *testing.T) {
-	if credentialKey("ab", "c") == credentialKey("a", "bc") {
+	b := newCountingBasic(t, "alice:"+bcryptHash(t, "s3cret"))
+	if b.credentialKey("ab", "c") == b.credentialKey("a", "bc") {
 		t.Fatal("user and password boundary is not part of the key")
 	}
 }

@@ -615,7 +615,7 @@ helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --v
   --set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui
 ```
 
-Put the same Ingress with TLS in front of it: Basic credentials travel with every request. A verified credential is remembered for 5 minutes by its SHA-256, so bcrypt runs once per user, not per request, and at most two bcrypt checks run at once, so a password-guessing client costs at most two cores and locks nobody out.
+Put the same Ingress with TLS in front of it: Basic credentials travel with every request. A verified credential is remembered for 5 minutes by its HMAC-SHA-256 under a random key made at start, so bcrypt runs once per user, not per request, and at most two bcrypt checks run at once, so a password-guessing client costs at most two cores and locks nobody out.
 
 ### Behind oauth2-proxy (proxy)
 
