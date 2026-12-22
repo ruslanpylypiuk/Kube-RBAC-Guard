@@ -2,7 +2,7 @@
 
 Three commands turn stored usage into something you can act on. `report` writes findings. `generate` writes replacement roles for one identity and the steps to switch to them. `serve` shows both in a browser.
 
-All three read the same inputs and call the same analysis, so they cannot disagree about a verdict. This page explains what each adds on top. For flags and examples, read the [README](../../README.md#workflows) and the [deployment guide](../deploy.md#web-ui).
+All three read the same inputs and call the same analysis, so they cannot disagree about a verdict. This page explains what each adds on top. For flags and examples, read the [quick start](../getting-started.md) and the [deployment guide](../deploy.md#web-ui).
 
 ## Shared inputs
 
