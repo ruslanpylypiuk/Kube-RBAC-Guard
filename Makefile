@@ -55,7 +55,7 @@ vulncheck:
 	$(GOVULNCHECK) ./...
 
 # The documentation site needs uv, which installs the versions in hack/docs/uv.lock.
-.PHONY: docs docs-serve
+.PHONY: docs docs-serve docs-cli
 MKDOCS := uv run --project hack/docs --locked mkdocs
 
 docs:
@@ -63,6 +63,10 @@ docs:
 
 docs-serve:
 	$(MKDOCS) serve
+
+# Writes the command-line reference from the tool's own help.
+docs-cli:
+	python3 hack/docs/cli.py > docs/reference/cli.md
 
 .PHONY: cover fuzz
 

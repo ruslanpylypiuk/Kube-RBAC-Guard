@@ -1,26 +1,25 @@
-/* The colors and fonts of the web UI, from internal/ui/web/app.css. */
+/* The palette. Amber, slate, and blue come from the logo and the web UI (internal/ui/web/app.css). */
 :root {
-  --md-text-font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue";
-  --md-code-font: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono";
+  --kbg-amber: #f2b53a;
+  --kbg-amber-light: #ffc552;
+  --kbg-on-amber: #1a1300;
 }
 
 [data-md-color-scheme="default"] {
-  --md-primary-fg-color: #ffffff;
-  --md-primary-fg-color--light: #f4f6f9;
-  --md-primary-fg-color--dark: #e9edf2;
-  --md-primary-bg-color: #121821;
-  --md-primary-bg-color--light: #4f5b6b;
-  --md-accent-fg-color: #b07a00;
-  --md-accent-fg-color--transparent: rgb(255 204 0 / .12);
+  --md-primary-fg-color: #0f172a;
+  --md-primary-fg-color--light: #1e293b;
+  --md-primary-fg-color--dark: #020617;
+  --md-primary-bg-color: #f8fafc;
+  --md-primary-bg-color--light: #cbd5e1;
+  --md-accent-fg-color: #996600;
+  --md-accent-fg-color--transparent: rgb(242 181 58 / .14);
   --md-typeset-a-color: #2459d6;
   --md-default-fg-color: #121821;
   --md-default-fg-color--light: #4f5b6b;
   --md-code-bg-color: #f4f6f9;
-  --md-footer-bg-color: #11161d;
-  --md-footer-bg-color--dark: #090c10;
+  --md-footer-bg-color: #0f172a;
+  --md-footer-bg-color--dark: #0b1120;
   --kbg-line: #d5dbe4;
-  --kbg-hero-bg: #f4f6f9;
-  --kbg-dot: #d6dbe3;
 }
 
 [data-md-color-scheme="slate"] {
@@ -30,7 +29,7 @@
   --md-primary-fg-color--dark: #090c10;
   --md-primary-bg-color: #edf1f6;
   --md-primary-bg-color--light: #a2adbb;
-  --md-accent-fg-color: #f2b53a;
+  --md-accent-fg-color: var(--kbg-amber);
   --md-accent-fg-color--transparent: rgb(242 181 58 / .12);
   --md-typeset-a-color: #7aa5ff;
   --md-default-bg-color: #0f0f11;
@@ -43,8 +42,6 @@
   --md-footer-bg-color: #11161d;
   --md-footer-bg-color--dark: #090c10;
   --kbg-line: #242c39;
-  --kbg-hero-bg: #0f0f11;
-  --kbg-dot: #222226;
 }
 
 .md-grid {
@@ -52,21 +49,16 @@
 }
 
 .md-header,
-.md-tabs {
-  border-bottom: .05rem solid var(--kbg-line);
-}
-
-.md-header,
 .md-header--shadow {
   box-shadow: none;
 }
 
-.md-tabs__item--active .md-tabs__link {
-  color: var(--md-accent-fg-color);
+[data-md-color-scheme="slate"] .md-tabs {
+  border-bottom: .05rem solid var(--kbg-line);
 }
 
-[data-md-color-scheme="default"] .md-search__input {
-  background-color: #f4f6f9;
+.md-tabs__item--active .md-tabs__link {
+  color: var(--kbg-amber);
 }
 
 .md-typeset h1 {
@@ -81,20 +73,25 @@
 }
 
 .md-typeset .md-button--primary {
-  background-color: #f2b53a;
-  border-color: #f2b53a;
-  color: #1a1300;
+  background-color: var(--kbg-amber);
+  border-color: var(--kbg-amber);
+  color: var(--kbg-on-amber);
 }
 
 .md-typeset .md-button--primary:is(:hover, :focus) {
-  background-color: #ffc552;
-  border-color: #ffc552;
-  color: #1a1300;
+  background-color: var(--kbg-amber-light);
+  border-color: var(--kbg-amber-light);
+  color: var(--kbg-on-amber);
 }
 
 .md-content .md-typeset img:not(.twemoji) {
   border: .05rem solid var(--kbg-line);
   border-radius: .4rem;
+}
+
+/* Callouts carry the warnings about Unused, so they are no smaller than the tables. */
+.md-typeset :is(.admonition, details) {
+  font-size: .7rem;
 }
 
 /* The tables compare values, so they take the full width. */
@@ -112,68 +109,7 @@
   word-break: normal;
 }
 
-.kbg-hero {
-  background: radial-gradient(var(--kbg-dot) .06rem, transparent .06rem) 0 0 / 1rem 1rem var(--kbg-hero-bg);
-  border-bottom: .05rem solid var(--kbg-line);
-}
-
-.kbg-hero__inner {
-  align-items: center;
-  display: grid;
-  gap: 2.4rem;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  padding: 2.8rem 1.2rem;
-}
-
-.kbg-hero__logo {
-  height: auto;
-  width: 4.8rem;
-}
-
-.kbg-hero__title {
-  font-size: 1.7rem;
-  font-weight: 700;
-  letter-spacing: -.02em;
-  line-height: 1.2;
-  margin: .8rem 0 .6rem;
-}
-
-.kbg-hero__lead {
-  color: var(--md-default-fg-color--light);
-  font-size: .85rem;
-  line-height: 1.55;
-  margin: 0 0 1.2rem;
-}
-
-.kbg-hero .md-button {
-  border: .1rem solid var(--kbg-line);
-  border-radius: .4rem;
-  color: var(--md-default-fg-color);
-  display: inline-block;
-  font-size: .75rem;
-  font-weight: 600;
-  margin: 0 .4rem .4rem 0;
-  padding: .5rem 1.1rem;
-}
-
-.kbg-hero .md-button--primary {
-  background-color: #f2b53a;
-  border-color: #f2b53a;
-  color: #1a1300;
-}
-
-.kbg-hero__shot img {
-  border: .05rem solid var(--kbg-line);
-  border-radius: .5rem;
-  box-shadow: 0 .8rem 2.4rem rgb(0 0 0 / .35);
-  display: block;
-  height: auto;
-  width: 100%;
-}
-
-@media screen and (max-width: 59.9375em) {
-  .kbg-hero__inner {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 1.6rem .8rem;
-  }
+/* Around the tables of reference/cli.md: a flag stays on one line. */
+.kbg-flags td:first-child code {
+  white-space: nowrap;
 }

@@ -1,0 +1,89 @@
+# Review a report
+
+This guide takes you from recorded usage to a list of changes you can defend. You need a database that `collect` filled for long enough to cover your slowest cycle, and permission to `list` RBAC objects.
+
+## Write the report
+
+```bash
+kuberbacguard report --cluster prod --db rbac.db --out report.md
+```
+
+The report is Markdown. Add `--format json` to get the same content for a script. To click through it instead, [open the web UI](../getting-started.md#open-the-web-ui).
+
+## Read the warnings and the confidence lines
+
+They come before any finding. A warning names a problem that puts the whole report in doubt. The confidence lines say how long usage was observed and what the collector could not read.
+
+> [!WARNING]
+> `Unused` means that no request needed the rule during the observation window. A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, reads `Unused` too.
+
+If the window is too short for your cluster, keep `collect` running and write the report again later.
+
+## Start with the dangerous permissions
+
+These let a compromised subject read credentials, run code, reach the host, or become another identity. The report sorts them by what you can do about them, most dangerous first.
+
+| Section of the report | In JSON | Holds |
+|---|---|---|
+| **Remove first** | `.risks.remove` | Dangerous permissions that read `Unused`, each with the safe action |
+| **Narrow first** | `.risks.narrow` | Wildcards that reach a danger nobody used through them |
+| **Review by hand** | `.risks.review` | Dangers whose use the log cannot show, and those that everyone holds |
+
+```bash
+kuberbacguard report --cluster prod --db rbac.db --format json | jq '.risks.remove'
+```
+
+## Decide on each finding
+
+The rest of the report groups the rules by subject, binding, and role.
+
+| Verdict | What to do |
+|---|---|
+| `Used` | Keep it. If the report suggests a narrower rule, that rule still allows every request the log shows |
+| `Unused` | Confirm with the owner that nothing rare needs it, then apply the suggestion. With no suggestion, read the note below the table |
+| `Unobservable` | Keep it, unless you know from elsewhere that nothing needs it. The reason says why the log cannot tell |
+| `Excepted` | Keep it. Someone recorded that it is needed |
+| `Redundant` | You can remove this grant while the grant that covers it stays |
+
+An `Unused` rule can come without a suggestion, and the note then says why. If the rule is used through another binding of the same role, take this subject out of the binding and leave the role as it is. If Kubernetes manages the role, leave it, because cluster components depend on it.
+
+To replace everything one identity holds at once, [generate its roles](generate-roles.md) instead of editing shared ones.
+
+## Keep a permission that is rare but needed
+
+Record an exception, and the permission reads `Excepted` and not `Unused`, in the web UI and in `report`.
+
+1. Open the web UI and click the workload.
+2. Click the unused permission in the panel.
+3. Choose how long to keep it: 1 week, 1 month, or forever. You can add a reason.
+
+A dangerous permission stays visible after you except it. The report lists every active exception with who made it. `--ignore-exceptions` shows the verdicts as they would be without any. [Exceptions](../deploy.md#exceptions) describes the rules and the API.
+
+## Run the report another way
+
+```bash
+# From an exported copy of the RBAC objects, with no access to the cluster
+kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml > rbac.yaml
+kuberbacguard report --cluster prod --db rbac.db --snapshot-file rbac.yaml
+
+# With the control-plane subjects that are hidden by default
+kuberbacguard report --cluster prod --db rbac.db --include-system
+
+# Only the totals per verdict
+kuberbacguard report --cluster prod --db rbac.db --format json | jq '.summary'
+```
+
+> [!NOTE]
+> An exported file does not say when it was read, so the tool cannot check that the audit log reaches that far. A grant you changed after the log's end reads `Unused`. Export the file while `collect` is running.
+
+## When a permission you expect is not Unused
+
+The tool proposes nothing that its inputs cannot support. The report says which of these applies.
+
+| Reason | What to do |
+|---|---|
+| The audit log ends more than `--max-audit-lag` (15 minutes) before RBAC was read | Run `collect` to catch up. In EKS mode, raise the limit along with `--settle` |
+| More than half of the log went unread | Keep `collect` running until the gaps are less than half of the window |
+| The binding or the role was created inside the window | Use the web UI. `report` reads the whole stored window, but the web UI looks back only 3, 7, or 30 days, so it can judge a grant older than that |
+
+[Verdicts](../internals/verdicts.md#rules-about-the-whole-window) explains each rule.

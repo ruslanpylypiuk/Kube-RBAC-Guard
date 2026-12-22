@@ -6,7 +6,10 @@ It is optional. Nothing changes if you never run it, and it opens no port.
 
 ## What leaves your machine
 
-The assistant sees what the tools answer, and most assistants send that to a model provider. That includes the names of your clusters, namespaces, users, groups, ServiceAccounts, roles, and bindings, what each may do, what each did and when, and the exceptions with their authors and reasons. Together these tell a reader whom to attack. Connect it only to an assistant you would give an RBAC export to.
+The assistant sees what the tools answer, and most assistants send that to a model provider. That includes the names of your clusters, namespaces, users, groups, ServiceAccounts, roles, and bindings, what each may do, what each did and when, and the exceptions with their authors and reasons.
+
+> [!WARNING]
+> Together these tell a reader whom to attack. Connect it only to an assistant you would give an RBAC export to.
 
 These never reach the assistant:
 
@@ -16,19 +19,22 @@ These never reach the assistant:
 
 ## Set it up
 
-`mcp` came after release 0.2.0. Until the next release, install `@main` ([Install](getting-started.md#install)).
+> [!NOTE]
+> `mcp` came after release 0.2.0. Until the next release, install `@main` ([Install](getting-started.md#install)).
 
 The command takes the flags of `report`. Try the same flags with `report` first: if that works, so will this.
 
 Pass an absolute path to `--db`, since a desktop client starts the command in a directory of its own.
 
-### Claude Code
+<!-- tabs -->
+
+#### Claude Code
 
 ```bash
 claude mcp add kuberbacguard -- /usr/local/bin/kuberbacguard mcp --db /var/lib/kuberbacguard/kuberbacguard.db
 ```
 
-### Claude Desktop
+#### Claude Desktop
 
 Add the server to `claude_desktop_config.json` (Settings, Developer, Edit Config), then restart Claude Desktop.
 
@@ -43,9 +49,11 @@ Add the server to `claude_desktop_config.json` (Settings, Developer, Edit Config
 }
 ```
 
-### Cursor
+#### Cursor
 
 Put the same `mcpServers` object in `~/.cursor/mcp.json`, or in `.cursor/mcp.json` of one project.
+
+<!-- /tabs -->
 
 ### Every cluster of a shared database
 

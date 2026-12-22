@@ -12,7 +12,10 @@ To try it on your own machine first, start with [a local cluster](#try-it-on-a-l
 go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest
 ```
 
-You need Go 1.27. `generate` and `serve --all-clusters` came after release 0.2.0. Until the next release, install `@main` instead of `@latest` to use them.
+You need Go 1.27.
+
+> [!NOTE]
+> `generate` and `serve --all-clusters` came after release 0.2.0. Until the next release, install `@main` instead of `@latest` to use them.
 
 If you do not want a local binary, [run the collector in the cluster](#run-it-in-the-cluster) with the Helm chart.
 
@@ -44,7 +47,8 @@ kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod -
 
 Leave it running while people and workloads use the cluster. If you stop it, the next run resumes where it left off.
 
-Choose a time that covers your slowest cycle. A permission that only a monthly CronJob uses reads `Unused` after one week.
+> [!IMPORTANT]
+> Choose a time that covers your slowest cycle. A permission that only a monthly CronJob uses reads `Unused` after one week.
 
 ## Read the report
 
@@ -76,7 +80,7 @@ kuberbacguard report --cluster prod --db rbac.db --format json | jq '.risks.remo
 kuberbacguard generate --cluster prod --db rbac.db --subject ServiceAccount:demo/excess --out plan.yaml
 ```
 
-KubeRBACGuard never writes to your cluster. Read `plan.yaml`, then run its steps yourself.
+KubeRBACGuard never writes to your cluster. Read `plan.yaml`, then run its steps yourself. [Generate least-privilege roles](guides/generate-roles.md) walks through the file.
 
 ## Open the web UI
 
@@ -110,7 +114,11 @@ The [deployment guide](deploy.md) covers the webhook and EKS modes, Postgres, an
 
 ## Try it on a local cluster
 
-You need Go 1.27, Docker, and [kind](https://kind.sigs.k8s.io/).
+You need Go 1.27, Docker, and [kind](https://kind.sigs.k8s.io/) or [k3d](https://k3d.io/).
+
+<!-- tabs -->
+
+#### kind
 
 ```bash
 git clone https://github.com/ruslanpylypiuk/Kube-RBAC-Guard
@@ -120,10 +128,21 @@ make e2e        # builds the tool, grants permissions, uses some, and checks the
 make kind-down
 ```
 
-`make k3s-up` and `make e2e-k3s` do the same with [k3d](https://k3d.io/).
+#### k3d
+
+```bash
+git clone https://github.com/ruslanpylypiuk/Kube-RBAC-Guard
+cd Kube-RBAC-Guard
+make k3s-up     # a k3s cluster in Docker with audit logging on
+make e2e-k3s    # builds the tool, grants permissions, uses some, and checks the report
+make k3s-down
+```
+
+<!-- /tabs -->
 
 ## Next steps
 
-- [Architecture](architecture.md) shows how an audit event becomes a verdict.
+- [Review a report](guides/review-a-report.md) helps you decide what to remove.
+- [How it works](how-it-works.md) explains the verdicts, and why some permissions read `Unobservable`.
 - [Security model](internals/security.md) lists what the tool can read and what it stores.
 - [Glossary](glossary.md) defines the terms the report uses.

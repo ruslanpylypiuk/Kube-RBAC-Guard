@@ -1,40 +1,45 @@
 # KubeRBACGuard documentation
 
-KubeRBACGuard reads Kubernetes audit logs and reports which RBAC permissions each subject never used. These pages explain how it works inside, so that you can check its reasoning before you act on a report.
+KubeRBACGuard reads Kubernetes audit logs and reports which RBAC permissions each subject never used.
 
-To install and run the tool, start with the [quick start](getting-started.md) and the [deployment guide](deploy.md).
+This is the index for reading the pages in the repository. The same pages are a site with search: <https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/>.
 
-You can read these pages in the repository or as a site with search: <https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/>.
-
-## Start here
+## Getting started
 
 | Page | Read it to learn |
 |---|---|
 | [Quick start](getting-started.md) | How to install the tool, record usage, read the report, and open the web UI |
+| [How it works](how-it-works.md) | What happens between an audit log and a verdict, and why some permissions read `Unobservable` |
+
+## Guides
+
+| Page | Read it to |
+|---|---|
+| [Review a report](guides/review-a-report.md) | Decide what to remove, dangerous permissions first |
+| [Generate least-privilege roles](guides/generate-roles.md) | Move one identity to roles that hold what it used |
+| [Run it in a cluster](deploy.md) | Install file, webhook, or EKS mode, TLS, Postgres, the web UI and its sign-in modes, metrics, and releases |
+| [Ask an AI assistant (MCP)](mcp.md) | Let Claude, Cursor, or another MCP client answer questions from the report, and know what it then sees |
+
+## Concepts
+
+| Page | Read it to learn |
+|---|---|
 | [Architecture](architecture.md) | The components, how one audit event becomes a verdict, and the deployment shapes |
 | [Verdicts](internals/verdicts.md) | How `Used`, `Unused`, `Unobservable`, `Excepted`, and `Redundant` are decided, and every rule that prevents a false `Unused` |
-| [Glossary](glossary.md) | What window, cursor, gap, grant, and the other terms mean |
+| [The observation window](internals/window.md) | Start and end, gaps and quiet time, object names, cluster identity, and what several collectors of one cluster share |
+| [Security model](internals/security.md) | What the tool can read, what it stores, credentials, the web UI, and the Helm chart's RBAC and network rules |
 
 ## Internals
 
-One page per part of the tool. Each cites the files and functions it describes.
+[Internals](internals/README.md) has one page per part of the tool. Each cites the files and functions it describes.
 
-| Page | Covers |
+## Reference
+
+| Page | Lists |
 |---|---|
-| [Audit sources and cursors](internals/sources.md) | The log file, webhook, and EKS sources. How each resumes after a restart, handles rotation and late records, and records what it could not read |
-| [The observation window](internals/window.md) | Start and end, gaps and quiet time, object names, cluster identity, and what several collectors of one cluster share |
-| [The store](internals/store.md) | The schema, SQLite and Postgres, the flush transaction, the merge rules, and concurrency |
-| [Verdicts](internals/verdicts.md) | The analysis, rule by rule |
-| [Report, generated roles, and the web UI](internals/report-generate-ui.md) | What `report`, `generate`, and `serve` add on top of the analysis |
-| [Security model](internals/security.md) | What the tool can read, what it stores, credentials, the web UI, and the Helm chart's RBAC and network rules |
-
-## Operate
-
-| Page | Covers |
-|---|---|
-| [Deployment guide](deploy.md) | File, webhook, and EKS mode setup, TLS, the EKS IAM policy, the web UI and its sign-in modes, metrics, and releases |
-| [AI assistants (MCP)](mcp.md) | Letting Claude, Cursor, or another MCP client answer questions from the report, and what it then sees |
-| [Security policy](../SECURITY.md) | How to report a vulnerability |
+| [Command line](reference/cli.md) | Every command and flag, with defaults |
+| [Helm chart values](reference/helm-values.md) | The values of the chart, with defaults |
+| [Glossary](glossary.md) | What window, cursor, gap, grant, and the other terms mean |
 
 ## Contribute
 
@@ -42,3 +47,4 @@ One page per part of the tool. Each cites the files and functions it describes.
 |---|---|
 | [Contributing](contributing.md) | Building, the test layout, Postgres and fuzz tests, end-to-end scripts, and what CI checks |
 | [Roadmap (design notes)](plan.md) | The roadmap, the design decisions with the options that were rejected, and the findings of each design review. It is a working record, not reader documentation |
+| [Security policy](../SECURITY.md) | How to report a vulnerability |
