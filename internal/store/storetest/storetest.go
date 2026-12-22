@@ -357,6 +357,42 @@ func UsageReadsOneFlush(t *testing.T, newDB NewDB) {
 	t.Logf("%d consistent reads during %d flushes", reads, n)
 }
 
+// UsageAfterReadsRBACFirst checks that UsageAfter returns what a collector
+// stores while RBAC is read, and reads no RBAC while no request is counted.
+func UsageAfterReadsRBACFirst(t *testing.T, newDB NewDB) {
+	ctx := context.Background()
+	target := newDB(t)
+	s := open(t, target)
+	flush := func(ctx context.Context, verb string) error {
+		return s.Flush(ctx, []rbac.Usage{usage(verb, 1, t0)},
+			rbac.Window{Cluster: "kind", ClusterUID: uid, Start: t0, End: t0.Add(time.Minute), EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"})
+	}
+	r, err := store.OpenReadOnly(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	us, w, err := store.UsageAfter(ctx, r, "kind", func(context.Context) error { return errors.New("RBAC was read") })
+	if err != nil || len(us) != 0 || w.Cluster != "kind" || w.EventsSeen != 0 {
+		t.Errorf("nothing counted: %d usage rows, window %+v, %v", len(us), w, err)
+	}
+	if err := flush(ctx, "get"); err != nil {
+		t.Fatal(err)
+	}
+	us, w, err = store.UsageAfter(ctx, r, "kind", func(ctx context.Context) error { return flush(ctx, "list") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(us) != 2 || us[1].Verb != "list" || w.EventsCounted != 2 {
+		t.Errorf("a request stored while RBAC was read is missing: usage %+v, %d counted", us, w.EventsCounted)
+	}
+	down := errors.New("the API is down")
+	if us, _, err := store.UsageAfter(ctx, r, "kind", func(context.Context) error { return down }); !errors.Is(err, down) || us != nil {
+		t.Errorf("a failed read of RBAC gives %d usage rows and %v", len(us), err)
+	}
+}
+
 func flushAs(t *testing.T, s store.Writer, uid, offset string) error {
 	t.Helper()
 	return s.Flush(context.Background(), []rbac.Usage{usage("get", 1, t0)},

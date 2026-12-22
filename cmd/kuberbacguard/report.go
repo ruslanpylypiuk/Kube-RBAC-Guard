@@ -58,6 +58,9 @@ type inputs struct {
 	db, dbPasswordFile, cluster, kubeconfig, kubeContext, snapshotFile, rbac *string
 	ignoreExceptions                                                         *bool
 	maxAuditLag, maxRBACAge                                                  *time.Duration
+	// all is mcp's --all-clusters, which refuses --cluster and --rbac live, so
+	// no error may suggest them beside it.
+	all bool
 }
 
 func inputFlags(fs *flag.FlagSet) inputs {
@@ -146,8 +149,8 @@ func (l loaded) plan(id rbac.Subject) (rbac.Plan, error) {
 	return p, nil
 }
 
-// load reads the usage and the exceptions in force from the database and
-// the RBAC snapshot from the file, the API or the database; cmd prefixes its
+// load reads the RBAC snapshot from the file, the API or the database, and
+// the usage and the exceptions in force from the database; cmd prefixes its
 // errors.
 func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	var l loaded
@@ -159,9 +162,13 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 		return l, fmt.Errorf("%s: %w", cmd, err)
 	}
 	defer st.Close()
-	l.usage, l.window, err = st.Usage(ctx, *in.cluster)
+	var readAt time.Time
+	l.usage, l.window, err = store.UsageAfter(ctx, st, *in.cluster, func(ctx context.Context) (err error) {
+		l.snap, readAt, err = in.readRBAC(ctx, st)
+		return err
+	})
 	if err != nil {
-		return l, err
+		return l, fmt.Errorf("%s: %w", cmd, err)
 	}
 	if l.window.EventsSeen == 0 {
 		return l, fmt.Errorf("%s: %w", cmd, in.noEvents(ctx, st))
@@ -176,29 +183,33 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 		}
 		l.exceptions = rbac.ActiveExceptions(all, now())
 	}
-
-	var readAt time.Time // stays zero for a file, which has no time it was read at: the report says so instead
-	switch {
-	case *in.snapshotFile != "":
-		l.fromFile = true
-		l.snap, err = kube.ReadSnapshotFile(*in.snapshotFile)
-	case *in.rbac == "stored":
-		l.snap, readAt, err = in.storedRBAC(ctx, st)
-	default:
-		cs, cerr := kube.Client(*in.kubeconfig, *in.kubeContext)
-		if cerr != nil {
-			return l, fmt.Errorf("%s: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cmd, cerr)
-		}
-		l.snap, err = loadSnapshot(ctx, cs)
-		readAt = now()
-	}
-	if err != nil {
-		return l, fmt.Errorf("%s: read RBAC snapshot: %w", cmd, err)
-	}
+	l.fromFile = *in.snapshotFile != ""
 	if why := report.AuditLag(l.window, readAt, *in.maxAuditLag); why != "" {
 		l.hold = []string{why}
 	}
 	return l, nil
+}
+
+// readRBAC returns the RBAC snapshot and when it was read from the API. That
+// is zero for a file, which has no such time: the report says so instead.
+func (in inputs) readRBAC(ctx context.Context, st store.Reader) (s rbac.Snapshot, readAt time.Time, err error) {
+	switch {
+	case *in.snapshotFile != "":
+		s, err = kube.ReadSnapshotFile(*in.snapshotFile)
+	case *in.rbac == "stored":
+		s, readAt, err = in.storedRBAC(ctx, st)
+	default:
+		cs, cerr := kube.Client(*in.kubeconfig, *in.kubeContext)
+		if cerr != nil {
+			return s, readAt, fmt.Errorf("no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cerr)
+		}
+		s, err = loadSnapshot(ctx, cs)
+		readAt = now()
+	}
+	if err != nil {
+		err = fmt.Errorf("read RBAC snapshot: %w", err)
+	}
+	return s, readAt, err
 }
 
 // storedRBAC returns the RBAC the cluster's collector stored, and when it was
@@ -218,7 +229,11 @@ func (in inputs) storedRBAC(ctx context.Context, st store.Reader) (rbac.Snapshot
 func (in inputs) checkStored(found bool, checkedAt time.Time, age time.Duration) error {
 	switch {
 	case !found:
-		return fmt.Errorf("%s holds no stored RBAC of cluster %q: run its collector with --publish-snapshot, or pass --rbac live", *in.db, *in.cluster)
+		or := "pass --rbac live"
+		if in.all {
+			or = fmt.Sprintf("start mcp with --cluster %q in place of --all-clusters to read RBAC from its API", *in.cluster)
+		}
+		return fmt.Errorf("%s holds no stored RBAC of cluster %q: run its collector with --publish-snapshot, or %s", *in.db, *in.cluster, or)
 	case age < 0:
 		return fmt.Errorf("the stored RBAC of cluster %q is dated %s, after the database's own time, so its age is not known: the collector dates it again at its next refresh",
 			*in.cluster, report.Stamp(checkedAt))
@@ -244,7 +259,11 @@ func writeOutput(path string, stdout io.Writer, write func(io.Writer) error) err
 }
 
 func (in inputs) noEvents(ctx context.Context, st store.Reader) error {
-	return fmt.Errorf("no events recorded for cluster %q in %s%s", *in.cluster, *in.db, otherClusters(ctx, st, *in.cluster))
+	others := ""
+	if !in.all {
+		others = otherClusters(ctx, st, *in.cluster)
+	}
+	return fmt.Errorf("no events recorded for cluster %q in %s%s", *in.cluster, *in.db, others)
 }
 
 // otherClusters names the clusters the database has events for, when the

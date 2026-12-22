@@ -44,6 +44,9 @@ type Writer interface {
 
 // Reader is the handle of report, generate and serve.
 type Reader interface {
+	// Window returns the cluster's stored window, one with only its cluster
+	// set when it has none.
+	Window(ctx context.Context, cluster string) (rbac.Window, error)
 	// Usage returns every stored usage row of the cluster, ordered by key,
 	// and its window, read so that they never come from different flushes.
 	Usage(ctx context.Context, cluster string) ([]rbac.Usage, rbac.Window, error)
@@ -60,6 +63,24 @@ type Reader interface {
 	// them.
 	Snapshot(ctx context.Context, cluster string) (s StoredSnapshot, found bool, err error)
 	Close() error
+}
+
+// UsageAfter calls readRBAC and then reads the cluster's usage and window.
+// What compares the two must read them through it: RBAC read after the usage
+// could hold a permission granted, or first used, between the two reads, and
+// that would look unused.
+//
+// Nothing is compared while the window credits no request, so readRBAC is
+// then not called and there is no usage.
+func UsageAfter(ctx context.Context, r Reader, cluster string, readRBAC func(context.Context) error) ([]rbac.Usage, rbac.Window, error) {
+	w, err := r.Window(ctx, cluster)
+	if err != nil || w.EventsCounted == 0 {
+		return nil, w, err
+	}
+	if err := readRBAC(ctx); err != nil {
+		return nil, w, err
+	}
+	return r.Usage(ctx, cluster)
 }
 
 // ExceptionWriter writes exceptions and nothing else, so the UI, which holds

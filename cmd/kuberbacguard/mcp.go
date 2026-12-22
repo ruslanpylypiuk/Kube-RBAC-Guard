@@ -82,14 +82,14 @@ func newMCP(args []string) (*mcp.Server, error) {
 		err = errors.New("--idle must not be negative")
 	default:
 		if *all {
-			*in.rbac = "stored"
+			in.all, *in.rbac = true, "stored"
 		}
 		err = in.check()
 	}
 	if err != nil {
 		return nil, usageError{"mcp", err}
 	}
-	src := &mcpSource{in: in, all: *all, includeSystem: *includeSystem, idle: *idle}
+	src := &mcpSource{in: in, includeSystem: *includeSystem, idle: *idle}
 	cfg := mcpserver.Config{Source: src, Version: buildVersion(), Public: src.public, Logf: log.Printf}
 	if !*all {
 		cfg.Cluster = *in.cluster
@@ -104,9 +104,9 @@ func newMCP(args []string) (*mcp.Server, error) {
 // flags. Answers within mcpKeep share one read of a cluster: a client asks
 // several questions in a row, and the pages of one list must agree.
 type mcpSource struct {
-	in                 inputs
-	all, includeSystem bool
-	idle               time.Duration
+	in            inputs
+	includeSystem bool
+	idle          time.Duration
 
 	// mu is held during a read, so calls at once wait for one read.
 	mu   sync.Mutex
@@ -196,11 +196,11 @@ func (s *mcpSource) Clusters(ctx context.Context) ([]mcpserver.Cluster, error) {
 	}
 	var out []mcpserver.Cluster
 	for _, i := range infos {
-		if s.all || i.Name == *s.in.cluster {
+		if s.in.all || i.Name == *s.in.cluster {
 			out = append(out, s.of(i.Name).describe(i))
 		}
 	}
-	if len(out) == 0 && !s.all {
+	if len(out) == 0 && !s.in.all {
 		return nil, s.in.noEvents(ctx, st)
 	}
 	return out, nil

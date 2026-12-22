@@ -26,6 +26,7 @@ func TestFlushOfAKeyTwice(t *testing.T)           { each(t, storetest.FlushOfAKe
 func TestWindowIsTheStoredWindow(t *testing.T)    { each(t, storetest.WindowIsTheStoredWindow) }
 func TestFlushStoresAGapOnce(t *testing.T)        { each(t, storetest.FlushStoresAGapOnce) }
 func TestUsageReadsOneFlush(t *testing.T)         { each(t, storetest.UsageReadsOneFlush) }
+func TestUsageAfterReadsRBACFirst(t *testing.T)   { each(t, storetest.UsageAfterReadsRBACFirst) }
 func TestFlushRefusesAnotherCluster(t *testing.T) { each(t, storetest.FlushRefusesAnotherCluster) }
 func TestFirstFlushWithAnIdentityClaims(t *testing.T) {
 	each(t, storetest.FirstFlushWithAnIdentityClaims)
