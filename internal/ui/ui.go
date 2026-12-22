@@ -697,10 +697,14 @@ func jsonError(w http.ResponseWriter, code int, msg string) {
 // readFailure answers 503 with why the inputs could not be read, in words,
 // and the raw error as detail.
 func readFailure(w http.ResponseWriter, err error) {
-	what, why := describe(err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Could not read " + what + ": " + why + ".", "detail": err.Error()})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": failure(err), "detail": err.Error()})
+}
+
+func failure(err error) string {
+	what, why := describe(err)
+	return "Could not read " + what + ": " + why + "."
 }
 
 // readError is a failed read of one of the inputs.
@@ -856,6 +860,19 @@ func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 	}
 	// A request after a write never joins a reread that began before it.
 	return s.wait(ctx, fmt.Sprintf("exceptions@%d", gen), func() (any, error) { return s.rereadExceptions(gen) })
+}
+
+// current returns inputs whose read is not due, for work that can wait for it.
+func (s *Server) current(ctx context.Context) (*inputs, error) {
+	s.mu.Lock()
+	due := s.cur == nil || !s.Now().Before(s.cur.expires)
+	s.mu.Unlock()
+	if due {
+		if _, err := s.wait(ctx, "read", s.read); err != nil {
+			return nil, err
+		}
+	}
+	return s.inputs(ctx)
 }
 
 // stale says RBAC was last read from the API MaxRBACAge or longer before now,

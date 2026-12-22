@@ -33,12 +33,19 @@ type Cluster struct {
 	StoppedAt time.Time `json:"stoppedAt,omitzero"`
 	// Held is set when the cluster's views propose nothing, or it has none.
 	Held *Held `json:"held,omitempty"`
+	// Summary counts the cluster's default view. A UI of every cluster fills
+	// it in the background; without stored RBAC a cluster never has one.
+	Summary *Summary `json:"summary,omitempty"`
+	// NoView says why a cluster with stored RBAC has nothing to count.
+	NoView string `json:"noView,omitempty"`
 }
 
 type clusterList struct {
 	Clusters []Cluster `json:"clusters"`
 	// All is set when the UI serves every cluster of its database.
 	All bool `json:"all"`
+	// Counting is set while a summary is missing or out of date: ask again soon.
+	Counting bool `json:"counting,omitempty"`
 }
 
 // stoppedAfter is the least time without a sign of life after which a cluster
@@ -125,6 +132,11 @@ type Fleet struct {
 	// exceptions outlive their cluster's place in memory, so a write that
 	// ends after its cluster was dropped still reaches the one read since.
 	exceptions map[string]*Exceptions
+	// counts are the clusters' summaries, which outlive their place in memory
+	// too. counting is set while they are brought up to date; bg tracks it.
+	counts   map[string]counted
+	counting bool
+	bg       sync.WaitGroup
 }
 
 type openCluster struct {
@@ -181,6 +193,16 @@ func (f *Fleet) reopen(name string, add bool) http.Handler {
 	if !add {
 		return nil
 	}
+	s := f.server(name)
+	if len(f.open) >= f.InMemory {
+		f.open = slices.Delete(f.open, 0, 1)
+	}
+	f.open = append(f.open, openCluster{Server: s, api: s.api()})
+	return f.open[len(f.open)-1].api
+}
+
+// server makes what answers for a cluster, with nothing read yet. f.mu is held.
+func (f *Fleet) server(name string) *Server {
 	x := f.exceptions[name]
 	if x == nil {
 		x = &Exceptions{DB: f.DB, Cluster: name, PasswordFile: f.PasswordFile}
@@ -192,11 +214,7 @@ func (f *Fleet) reopen(name string, add bool) http.Handler {
 	s := &Server{Config: f.Config, Cluster: name, Exceptions: x,
 		Fetch: func(ctx context.Context) (Inputs, error) { return f.fetch(ctx, name) }}
 	s.Logf = func(format string, args ...any) { f.Logf("cluster %q: "+format, append([]any{name}, args...)...) }
-	if len(f.open) >= f.InMemory {
-		f.open = slices.Delete(f.open, 0, 1)
-	}
-	f.open = append(f.open, openCluster{Server: s, api: s.api()})
-	return f.open[len(f.open)-1].api
+	return s
 }
 
 func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +234,7 @@ func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Clusters[n] = f.listing(i, held)
 	}
+	out.Counting = f.addSummaries(out.Clusters, now)
 	writeJSON(w, http.StatusOK, out)
 }
 

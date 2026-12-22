@@ -68,7 +68,12 @@ func (ft *fleetTest) collect(t *testing.T, name string, end time.Time) {
 // publish stores the fixture's RBAC of the cluster, read just now.
 func (ft *fleetTest) publish(t *testing.T, name string) {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(snapshotYAML))
+	ft.publishRBAC(t, name, snapshotYAML)
+}
+
+func (ft *fleetTest) publishRBAC(t *testing.T, name, yaml string) {
+	t.Helper()
+	snap, err := kube.ParseSnapshot([]byte(yaml))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +119,7 @@ func (ft *fleetTest) view(t *testing.T, name string) (View, string) {
 }
 
 func (ft *fleetTest) wait() {
+	ft.f.bg.Wait()
 	ft.f.mu.Lock()
 	open := slices.Clone(ft.f.open)
 	ft.f.mu.Unlock()
@@ -122,12 +128,21 @@ func (ft *fleetTest) wait() {
 	}
 }
 
+// list asks for the clusters once, and waits for any count it started.
 func (ft *fleetTest) list(t *testing.T) map[string]Cluster {
 	t.Helper()
+	out, _ := ft.listing(t)
+	return out
+}
+
+func (ft *fleetTest) listing(t *testing.T) (map[string]Cluster, bool) {
+	t.Helper()
 	w := get(ft.h, "/api/v1/clusters")
+	ft.wait()
 	var l struct {
 		Clusters []Cluster
 		All      bool
+		Counting bool
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &l); err != nil || w.Code != http.StatusOK || !l.All || l.Clusters == nil {
 		t.Fatalf("clusters: %d %s (%v)", w.Code, w.Body, err)
@@ -136,7 +151,7 @@ func (ft *fleetTest) list(t *testing.T) map[string]Cluster {
 	for _, c := range l.Clusters {
 		out[c.Name] = c
 	}
-	return out
+	return out, l.Counting
 }
 
 func (ft *fleetTest) except(t *testing.T, name, body string) rbac.Exception {
