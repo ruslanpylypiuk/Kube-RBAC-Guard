@@ -3,6 +3,7 @@ package auth
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -23,10 +24,10 @@ const (
 )
 
 // Basic checks HTTP Basic credentials against bcrypt hashes. A verified
-// credential is remembered by its SHA-256 for basicCacheTTL, so bcrypt runs
-// once per user and password, not per request. At most basicConcurrency
-// checks run at once, so failed attempts cost at most that many cores and
-// lock nobody out.
+// credential is remembered by its HMAC-SHA-256, under a random key made at
+// start, for basicCacheTTL, so bcrypt runs once per user and password, not per
+// request. At most basicConcurrency checks run at once, so failed attempts
+// cost at most that many cores and lock nobody out.
 type Basic struct {
 	users map[string][]byte
 	// dummy is checked for an unknown user, so a reply does not reveal
@@ -34,6 +35,7 @@ type Basic struct {
 	dummy []byte
 	sem   chan struct{}
 
+	cacheKey []byte
 	mu       sync.Mutex
 	verified map[[sha256.Size]byte]time.Time
 
@@ -49,10 +51,12 @@ func NewBasic(htpasswd []byte) (*Basic, error) {
 	b := &Basic{
 		users:    map[string][]byte{},
 		sem:      make(chan struct{}, basicConcurrency),
+		cacheKey: make([]byte, sha256.Size),
 		verified: map[[sha256.Size]byte]time.Time{},
 		now:      time.Now,
 		compare:  bcrypt.CompareHashAndPassword,
 	}
+	rand.Read(b.cacheKey)
 	sc := bufio.NewScanner(bytes.NewReader(htpasswd))
 	cost := bcrypt.MinCost
 	for n := 1; sc.Scan(); n++ {
@@ -107,7 +111,7 @@ func (b *Basic) Handler(app http.Handler) http.Handler {
 }
 
 func (b *Basic) check(r *http.Request, user, password string) bool {
-	key := credentialKey(user, password)
+	key := b.credentialKey(user, password)
 	now := b.now()
 	b.mu.Lock()
 	until, ok := b.verified[key]
@@ -144,8 +148,8 @@ func (b *Basic) check(r *http.Request, user, password string) bool {
 }
 
 // credentialKey length-prefixes the user, so no two credentials share a key.
-func credentialKey(user, password string) [sha256.Size]byte {
-	h := sha256.New()
+func (b *Basic) credentialKey(user, password string) [sha256.Size]byte {
+	h := hmac.New(sha256.New, b.cacheKey)
 	h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(user))))
 	h.Write([]byte(user))
 	h.Write([]byte(password))
