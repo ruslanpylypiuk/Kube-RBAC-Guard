@@ -28,6 +28,9 @@ type Cluster struct {
 	RBACCheckedAt time.Time `json:"rbacCheckedAt,omitzero"`
 	RBACAge       *int64    `json:"rbacAge,omitempty"`
 	AuditLag      *int64    `json:"auditLag,omitempty"`
+	// StoppedAt is the last sign of life of a cluster that has stopped
+	// reporting. It is set only on a held cluster.
+	StoppedAt time.Time `json:"stoppedAt,omitzero"`
 	// Held is set when the cluster's views propose nothing, or it has none.
 	Held *Held `json:"held,omitempty"`
 }
@@ -38,22 +41,48 @@ type clusterList struct {
 	All bool `json:"all"`
 }
 
-func listing(i store.ClusterInfo, held *Held) Cluster {
-	c := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: i.Sources, Held: held}
-	if c.Sources == nil {
-		c.Sources = []string{}
+// stoppedAfter is the least time without a sign of life after which a cluster
+// has stopped reporting, however short MaxRBACAge is: a collector that
+// restarts, or a quiet log, is no stopped one.
+const stoppedAfter = time.Hour
+
+// stoppedAt is when a cluster that has stopped reporting last did, else zero.
+// A sign of life is either half of what a collector stores: the end of the
+// audit log it read, or the time it last read RBAC from the API. A cluster
+// has stopped once the later of the two is MaxRBACAge old and at least
+// stoppedAfter, by the database's clock. One half that moves means a broken
+// half, not a stopped collector, and that cluster is held only. So is one
+// whose RBAC has no known age.
+func (c *Config) stoppedAt(i store.ClusterInfo) time.Time {
+	if i.RBACCheckedAt.IsZero() || i.RBACAge < 0 || c.MaxRBACAge <= 0 {
+		return time.Time{}
+	}
+	last := i.RBACCheckedAt
+	if i.End.After(last) {
+		last = i.End
+	}
+	if i.RBACAge-last.Sub(i.RBACCheckedAt) < max(c.MaxRBACAge, stoppedAfter) {
+		return time.Time{}
+	}
+	return last.UTC()
+}
+
+func (c *Config) listing(i store.ClusterInfo, held *Held) Cluster {
+	out := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: i.Sources, Held: held, StoppedAt: c.stoppedAt(i)}
+	if out.Sources == nil {
+		out.Sources = []string{}
 	}
 	if i.RBACCheckedAt.IsZero() {
-		return c
+		return out
 	}
-	c.RBACCheckedAt = i.RBACCheckedAt.UTC()
+	out.RBACCheckedAt = i.RBACCheckedAt.UTC()
 	if i.RBACAge >= 0 {
-		c.RBACAge = new(int64(i.RBACAge / time.Second))
+		out.RBACAge = new(int64(i.RBACAge / time.Second))
 	}
 	if !i.End.IsZero() {
-		c.AuditLag = new(int64(i.AuditLag / time.Second))
+		out.AuditLag = new(int64(i.AuditLag / time.Second))
 	}
-	return c
+	return out
 }
 
 // serveCluster answers GET /api/v1/clusters with the one cluster.
@@ -74,7 +103,7 @@ func (s *Server) serveCluster(w http.ResponseWriter, r *http.Request) {
 		}
 		held = s.held(cur, now)
 	}
-	writeJSON(w, http.StatusOK, clusterList{Clusters: []Cluster{listing(i, held)}})
+	writeJSON(w, http.StatusOK, clusterList{Clusters: []Cluster{s.listing(i, held)}})
 }
 
 // Fleet serves every cluster of one database, each by the RBAC its collector
@@ -185,7 +214,7 @@ func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
 			cur.date(now)
 			held = f.held(cur, now)
 		}
-		out.Clusters[n] = listing(i, held)
+		out.Clusters[n] = f.listing(i, held)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

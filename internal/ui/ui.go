@@ -92,6 +92,9 @@ type Held struct {
 	// WindowEnd is the end of the audit log the view reads.
 	WindowEnd time.Time `json:"windowEnd"`
 	Reasons   []string  `json:"reasons"`
+	// StaleRBAC is set when RBAC is too old, or of no known age, and not only
+	// the audit log behind it.
+	StaleRBAC bool `json:"staleRBAC,omitempty"`
 }
 
 // Coverage splits the window's span, in seconds: the time the audit log
@@ -857,8 +860,10 @@ func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 
 // stale says RBAC was last read from the API MaxRBACAge or longer before now,
 // or at a time nobody knows.
-func (c *Config) stale(cur *inputs, now time.Time) bool {
-	return c.MaxRBACAge > 0 && !now.Before(cur.since.Add(c.MaxRBACAge))
+func (c *Config) stale(cur *inputs, now time.Time) bool { return c.staleSince(cur.since, now) }
+
+func (c *Config) staleSince(since, now time.Time) bool {
+	return c.MaxRBACAge > 0 && !now.Before(since.Add(c.MaxRBACAge))
 }
 
 // held says why a view of cur proposes nothing at now, or is nil. Stale
@@ -867,7 +872,8 @@ func (c *Config) stale(cur *inputs, now time.Time) bool {
 // MaxAuditLag before RBAC was last read.
 func (c *Config) held(cur *inputs, now time.Time) *Held {
 	var reasons []string
-	if c.stale(cur, now) {
+	stale := c.stale(cur, now)
+	if stale {
 		why := "RBAC was last read at " + report.Stamp(cur.readAt) + ", and "
 		switch {
 		case cur.since.IsZero():
@@ -885,7 +891,7 @@ func (c *Config) held(cur *inputs, now time.Time) *Held {
 	if len(reasons) == 0 {
 		return nil
 	}
-	return &Held{RBACReadAt: cur.readAt.UTC(), WindowEnd: cur.in.Window.End, Reasons: reasons}
+	return &Held{RBACReadAt: cur.readAt.UTC(), WindowEnd: cur.in.Window.End, Reasons: reasons, StaleRBAC: stale}
 }
 
 func (s *Server) wait(ctx context.Context, key string, fn func() (any, error)) (*inputs, error) {
