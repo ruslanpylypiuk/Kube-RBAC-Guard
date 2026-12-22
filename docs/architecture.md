@@ -6,7 +6,7 @@ The worst mistake the tool can make is a false `Unused`. It would tell you to re
 
 This page describes the parts and how they connect. The [internals pages](README.md#internals) describe each part in depth. To install and run the tool, read the [deployment guide](deploy.md). The design history and the review record are in [plan.md](plan.md).
 
-## One binary, four jobs
+## One binary, five jobs
 
 `kuberbacguard` is one binary. `cmd/kuberbacguard/main.go` dispatches its commands.
 
@@ -16,8 +16,9 @@ This page describes the parts and how they connect. The [internals pages](README
 | `report` | Writes the report as JSON or Markdown | `store.Reader` | Lists RBAC objects, or reads them from `--snapshot-file`. With `--rbac stored` it reads nothing from the cluster, only what `collect --publish-snapshot` stored |
 | `generate` | Writes least-privilege roles and the steps to switch to them | `store.Reader` | The same as `report` |
 | `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs. None with `--all-clusters` |
+| `mcp` | Answers an [AI assistant](mcp.md) from the report, over stdin and stdout | `store.Reader`, and `store.ExceptionWriter` for an exception with `--allow-writes` | The same as `report`. Nothing with `--all-clusters` |
 
-The fifth command, `version`, prints the build version.
+The sixth command, `version`, prints the build version.
 
 Only `collect` writes usage. The other commands open the store through handles that cannot change a count. [The store](internals/store.md#three-handles) explains the split.
 
@@ -88,6 +89,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 | `internal/risk` | The catalogue of dangerous permissions | yes |
 | `internal/report` | Building and rendering the report and the plan | yes |
 | `internal/ui` | The `serve` command: the cached view, the exceptions API, the plan API, security headers, and the embedded front end | no |
+| `internal/mcpserver` | The tools of `mcp`: which part of a report answers each question, pages, and size limits | no |
 | `internal/auth` | The sign-in modes of the UI: `none`, `basic`, `oidc`, and `proxy` | no |
 | `internal/metrics` | Prometheus metrics and `/healthz` for `collect` | no |
 

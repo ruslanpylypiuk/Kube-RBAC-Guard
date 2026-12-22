@@ -4,9 +4,11 @@ Three commands turn stored usage into something you can act on. `report` writes 
 
 All three read the same inputs and call the same analysis, so they cannot disagree about a verdict. This page explains what each adds on top. For flags and examples, read the [quick start](../getting-started.md) and the [deployment guide](../deploy.md#web-ui).
 
+[`mcp`](../mcp.md) hands parts of the same report and plans to an AI assistant. It adds no analysis.
+
 ## Shared inputs
 
-`report` and `generate` load their inputs with `inputs.load` in [`cmd/kuberbacguard/report.go`](../../cmd/kuberbacguard/report.go). The UI does the same in `Loader.Fetch` in [`internal/ui/ui.go`](../../internal/ui/ui.go).
+`report`, `generate`, and `mcp` load their inputs with `inputs.load` in [`cmd/kuberbacguard/report.go`](../../cmd/kuberbacguard/report.go). The UI does the same in `Loader.Fetch` in [`internal/ui/ui.go`](../../internal/ui/ui.go).
 
 1. Open the store read-only and read the usage rows and the window in one read ([Reads](store.md#reads)).
 2. Stop if the window has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).

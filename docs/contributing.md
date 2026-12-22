@@ -106,6 +106,7 @@ Several need no cluster. They feed the binary recorded audit events.
 | `hack/e2e-gaps.sh` | A window lists its gaps in one order, whichever collector flushed first |
 | `hack/e2e-quiet.sh` | A collector that receives nothing while another writer is busy records no quiet gap |
 | `hack/e2e-identity.sh` | A collector of another cluster under the same name stops, and changes nothing |
+| `hack/e2e-mcp.sh` | The official MCP inspector talks to `kuberbacguard mcp` over stdio and gets what `report` and `generate` write. Needs `jq` and `npx` |
 | `hack/e2e-pg.sh` | Two webhook collectors share a Postgres database. One is killed and restarted. The password rotates. The report equals a SQLite run's. Run it under `hack/pg.sh` |
 
 The others need a local cluster with audit logging on. The Makefile creates one.

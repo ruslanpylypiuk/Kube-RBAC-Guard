@@ -33,6 +33,7 @@ One page per part of the tool. Each cites the files and functions it describes.
 | Page | Covers |
 |---|---|
 | [Deployment guide](deploy.md) | File, webhook, and EKS mode setup, TLS, the EKS IAM policy, the web UI and its sign-in modes, metrics, and releases |
+| [AI assistants (MCP)](mcp.md) | Letting Claude, Cursor, or another MCP client answer questions from the report, and what it then sees |
 | [Security policy](../SECURITY.md) | How to report a vulnerability |
 
 ## Contribute

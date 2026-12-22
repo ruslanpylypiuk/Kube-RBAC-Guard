@@ -11,10 +11,12 @@ The assistant sees what the tools answer, and most assistants send that to a mod
 These never reach the assistant:
 
 - The database's password. It is read from `--db-password-file` or `PGPASSWORD`, and a `--db` URL that holds one is refused.
-- The database's URL, the API server's address, and your kubeconfig's credentials. Errors that name an address go to the command's log on stderr, and the assistant is told only that the connection failed.
+- The database's URL, the API server's address, and your kubeconfig's credentials. An error that names an address goes to the command's log on stderr, and the assistant is told only that the connection failed. A login that Postgres refuses is named, without its password.
 - The audit events themselves. The database does not hold them.
 
 ## Set it up
+
+`mcp` came after release 0.2.0. Until the next release, install `@main` ([Install](getting-started.md#install)).
 
 The command takes the flags of `report`. Try the same flags with `report` first: if that works, so will this.
 
@@ -70,10 +72,10 @@ Give it a login that can only `SELECT` ([A login for each component](deploy.md#a
 | Tool | Answers | Same as |
 |---|---|---|
 | `list_clusters` | The clusters served, with their window, the age of their RBAC, and why one is held | |
-| `summary` | Per cluster: grants per verdict, removal candidates, dangerous permissions by level, warnings, and how far to trust them | `report` |
-| `find_subject` | Subjects whose name matches, with grants per verdict | `report` |
+| `summary` | Per cluster: grants per verdict, removal candidates, dangerous permissions by level, warnings, and how far to trust them. Without a cluster, all of them | `report` |
+| `find_subject` | Subjects whose name matches, with grants and permissions per verdict | `report` |
 | `explain_subject` | Every permission of one subject, with its verdict, the reason, and what was used and when | `report` |
-| `dangerous` | Grants that reach a dangerous permission, most dangerous first | `report` |
+| `dangerous` | Grants that reach a dangerous permission, most dangerous first: the lists of `report`, and those in use | `report` |
 | `suggest_role` | The roles, bindings, and steps for one identity, as YAML | `generate --subject` |
 | `list_exceptions` | The exceptions in force | |
 | `add_exception`, `remove_exception` | Only with `--allow-writes`, see [Let it write exceptions](#let-it-write-exceptions) | |
@@ -100,7 +102,7 @@ A tool reads the database and RBAC when it is called, with the limits of `report
 
 ### How much comes back
 
-A list answers with a page. `limit` is 50 items unless the assistant asks for up to 200, and a page also ends at 64 KiB. `total` counts everything, and `nextOffset` is where the next page starts. `explain_subject` counts permissions, so a role with a thousand of them comes in pages too. An answer over 256 KiB, such as an enormous plan, is refused with the command that writes it to a file. It is never cut short, because half a role applied is an outage.
+A list answers with a page. `limit` is 50 items unless the assistant asks for up to 200, and a page also ends at 64 KiB. `summary` reads whole clusters, so it answers for 10 at once and at most 50. `total` counts everything, and `nextOffset` is where the next page starts. `explain_subject` counts permissions, so a role with a thousand of them comes in pages too. An answer over 256 KiB, such as an enormous plan, is refused with the command that writes it to a file. It is never cut short, because half a role applied is an outage.
 
 ## Flags
 
