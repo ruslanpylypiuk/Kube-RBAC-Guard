@@ -404,6 +404,62 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	}
 }
 
+// The deployment guide's SQL for a retired cluster leaves nothing of it in any
+// table, and everything of the others.
+func TestPostgresRetiredClusterOfTheDeploymentGuide(t *testing.T) {
+	ctx := context.Background()
+	s := openPG(t, pgTarget(t))
+	for _, cluster := range []string{"kind", "old-prod"} {
+		u, e, snap := usage("get", 1, t0), exception(cluster, rbac.BindingScope(), time.Time{}), oneRole("a")
+		u.Cluster, e.Cluster, snap.Cluster = cluster, cluster, cluster
+		if err := s.Flush(ctx, []rbac.Usage{u}, rbac.Window{Cluster: cluster, ClusterUID: "uid-" + cluster, Start: t0, End: t0, EventsSeen: 1, EventsCounted: 1},
+			rbac.Cursor{Source: "webhook"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutSnapshot(ctx, snap, "uid-"+cluster, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every table that names a cluster, so one added later is not forgotten.
+	rows := func() map[string]int {
+		t.Helper()
+		var tables []string
+		if err := s.db.QueryRow(`SELECT array_agg(table_name::text) FROM information_schema.columns
+			WHERE table_schema = current_schema() AND column_name = 'cluster'`).Scan(pq.Array(&tables)); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, table := range tables {
+			for _, cluster := range []string{"kind", "old-prod"} {
+				var n int
+				if err := s.db.QueryRow(`SELECT count(*) FROM `+table+` WHERE cluster = $1`, cluster).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				out[table+" "+cluster] = n
+			}
+		}
+		return out
+	}
+	want := rows()
+	for at, n := range want {
+		if n != 1 {
+			t.Fatalf("%s: %d rows before, want 1", at, n)
+		}
+		if strings.HasSuffix(at, "old-prod") {
+			want[at] = 0
+		}
+	}
+	if _, err := s.db.Exec(strings.Join(guideSQL(t, "### Remove a retired cluster"), ";\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(got) != 10 || !maps.Equal(got, want) {
+		t.Errorf("rows left %v, want %v", got, want)
+	}
+}
+
 // A read-only handle reads a database an older collector wrote, a column
 // added since at its default, and never adds it.
 func TestPostgresReadOnlyReadsAnOlderSchema(t *testing.T) {
