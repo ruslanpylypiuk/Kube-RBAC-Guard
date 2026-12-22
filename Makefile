@@ -90,6 +90,14 @@ kind-incluster-up:
 e2e-kind-incluster:
 	RUNTIME=kind CLUSTER=$(CLUSTER) CTX=kind-$(CLUSTER) WEBHOOK_DIR=$(CURDIR)/.kind-webhook ./hack/e2e-incluster.sh
 
+.PHONY: e2e-central
+
+# The central page over two clusters that collect into one Postgres container.
+# It creates the clusters, one at a time, and deletes them. RUNTIME=k3d runs
+# it on k3s.
+e2e-central:
+	RUNTIME=$(or $(RUNTIME),kind) ./hack/e2e-central.sh
+
 .PHONY: test-pg e2e-pg
 
 # Postgres from hack/pg.sh: server binaries on PATH or PG_BIN, else docker.
