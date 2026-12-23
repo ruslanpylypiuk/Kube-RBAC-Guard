@@ -57,6 +57,10 @@ cosign verify "$IMAGE" \
 
 All three name the multi-arch image index, the digest the tag points to. The SBOM lists the linux/amd64 image; the arm64 image is built from the same modules.
 
+## Upgrade the chart
+
+`helm upgrade --reuse-values` keeps every value of the release, the old chart's defaults among them. A value the new chart added takes its default there. A default the new chart changed stays as it was: `--reset-then-reuse-values` (Helm 3.14 or later) keeps only the values you set, and takes every other from the new chart. CI renders the chart over the values of each earlier release (`make chart-upgrade`).
+
 ## File mode
 
 ```bash
@@ -404,7 +408,9 @@ GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors, snapshots TO krg_collec
 GRANT SELECT, INSERT ON meta TO krg_collector;
 ```
 
-It can still write every cluster's counts, but no exception. Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`.
+It can still write every cluster's counts, but it can neither write nor read an exception. `report` and the UI read them, so with this login both fail with `permission denied for table exceptions`. [Report as `krg_report`](#report), and in place of `ui.enabled` run the [central page](#central-page) as `krg_ui`.
+
+Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`.
 
 CI runs this SQL on Postgres 18 and checks what each login can and cannot do. [One role per command](internals/security.md#one-role-per-command) says why the logins are split.
 
@@ -745,6 +751,14 @@ POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/name=kuberbacguard,a
 kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \
   --db 'postgres://kuberbacguard@db.example.com:5432/kuberbacguard' --db-password-file /etc/kuberbacguard/db/password \
   --cluster prod --format markdown > report.md
+```
+
+That is the collector's login. One that does not own the tables, such as `krg_collector`, may not read the exceptions. Report as [`krg_report`](#a-login-for-each-component) then, from the same pod, with the password on stdin:
+
+```bash
+kubectl -n kuberbacguard exec -i "$POD" -- kuberbacguard report \
+  --db 'postgres://krg_report@db.example.com:5432/kuberbacguard' --db-password-file /dev/stdin \
+  --cluster prod --format markdown < krg_report-password > report.md
 ```
 
 The report reads the live RBAC snapshot with the chart's ServiceAccount, which has only `list` on Roles, ClusterRoles, RoleBindings and ClusterRoleBindings.

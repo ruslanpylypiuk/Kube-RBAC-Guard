@@ -1,3 +1,4 @@
+{{- include "kuberbacguard.newValues" . -}}
 {{- if and (eq .Values.mode "file") (not .Values.central.enabled) }}
 # One collector per control-plane node, reading that node's audit log. The
 # database is one ReadWriteOnce volume, so file mode supports a single API

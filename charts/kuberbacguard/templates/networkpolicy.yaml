@@ -1,3 +1,4 @@
+{{- include "kuberbacguard.newValues" . -}}
 {{- if .Values.networkPolicy.enabled }}
 {{- $webhook := and (eq .Values.mode "webhook") .Values.networkPolicy.webhookFrom }}
 {{- $metrics := ternary (list) .Values.networkPolicy.metricsFrom .Values.central.enabled }}

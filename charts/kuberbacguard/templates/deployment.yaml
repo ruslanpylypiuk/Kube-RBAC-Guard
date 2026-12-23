@@ -1,3 +1,4 @@
+{{- include "kuberbacguard.newValues" . -}}
 {{- if has .Values.mode (list "webhook" "eks") }}
 {{- $m := index .Values .Values.mode }}
 {{- $rolling := and (eq .Values.mode "webhook") (ne .Values.database.url "") }}

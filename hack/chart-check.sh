@@ -324,6 +324,12 @@ check "NOTES with a URL report from a collector with the URL and password file" 
 		grep -q -- "--db '"'"'postgres://krg@db.example.com:5432/krg'"'"' --db-password-file /etc/kuberbacguard/db/password" <<<"$1" &&
 		grep -q "port-forward deployment/kbg-kuberbacguard-ui" <<<"$1"' _ \
 	"$(notes "${ha[@]}" --set ui.enabled=true)"
+# A collector's login that does not own the tables may not read exceptions, so
+# report needs another login, whose password no mounted Secret holds.
+# shellcheck disable=SC2016
+check "NOTES with a URL also report as krg_report, its password on stdin" \
+	bash -c 'grep -q "exec -i" <<<"$1" && grep -q -- "--db '"'"'postgres://krg_report@db.example.com:5432/krg'"'"' --db-password-file /dev/stdin" <<<"$1"' _ \
+	"$(notes "${ha[@]}")"
 
 # shellcheck disable=SC2016
 check "NOTES for the central page name publishSnapshot and no collector" \
