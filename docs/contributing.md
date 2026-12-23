@@ -159,7 +159,7 @@ k3s differs from kind in ways the tool already accounts for.
 | `zizmor` | A security audit of the workflow files | A workflow has an unsafe pattern |
 | `dependency-review` | A review of changed dependencies | A change adds a dependency with a high-severity advisory |
 | `fuzz` | One job per fuzz target, 30 seconds each, with a Postgres service | A target finds a failing input |
-| `chart` | `make chart-check` | The chart does not lint, or a rendering breaks an assertion, such as a ClusterRole that grants more than `list` |
+| `chart` | `make chart-check` and `make chart-upgrade` | The chart does not lint, a rendering breaks an assertion, such as a ClusterRole that grants more than `list`, or `helm upgrade --reuse-values` from a release tag does not give a value added since its default |
 | `e2e` | `make kind-up e2e` | The report for the demo scenario is wrong |
 
 The workflow also runs once a week, so a new vulnerability or a flaky fuzz target shows up without a pull request.

@@ -14,9 +14,6 @@ go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest
 
 You need Go 1.27.
 
-> [!NOTE]
-> `generate` and `serve --all-clusters` came after release 0.2.0. Until the next release, install `@main` instead of `@latest` to use them.
-
 If you do not want a local binary, [run the collector in the cluster](#run-it-in-the-cluster) with the Helm chart.
 
 ## Turn on the audit log

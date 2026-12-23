@@ -33,10 +33,10 @@ The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (abo
 
 ## Verify a release
 
-Releases after 0.2.0 push three things to GHCR next to the image: a keyless cosign signature, a GitHub artifact attestation of its build provenance, and one of its SPDX SBOM. Each is tied to the release workflow running at the release's tag. Check them with the GitHub CLI and cosign 3 or later:
+Releases from 0.3.0 on push three things to GHCR next to the image: a keyless cosign signature, a GitHub artifact attestation of its build provenance, and one of its SPDX SBOM. Each is tied to the release workflow running at the release's tag. Check them with the GitHub CLI and cosign 3 or later:
 
 ```bash
-VERSION=0.3.0 # any release after 0.2.0
+VERSION=0.3.0 # 0.3.0 or later
 IMAGE=ghcr.io/ruslanpylypiuk/kuberbacguard:$VERSION
 WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
 
@@ -64,7 +64,7 @@ All three name the multi-arch image index, the digest the tag points to. The SBO
 ## File mode
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --create-namespace \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --create-namespace \
   --set mode=file --set cluster=prod
 ```
 
@@ -89,7 +89,7 @@ The API server posts `audit.k8s.io/v1` EventLists to the collector. The collecto
 2. Install the chart:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls
    ```
 
@@ -218,7 +218,7 @@ Then give the policy to the chart's ServiceAccount (`<release>-kuberbacguard`, o
 ### 3. Install
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --create-namespace \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --create-namespace \
   --set mode=eks --set cluster=demo --set eks.clusterName=demo --set eks.region=us-west-2
 ```
 
@@ -355,7 +355,7 @@ Without the check the second cluster's requests merged into the first cluster's 
 3. Install with the URL, without a password in it:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -467,7 +467,7 @@ The steps are for webhook and eks mode, whose collector is a Deployment, with re
 3. Upgrade the release to the database, which deletes the volume, and remove the copy's pod:
 
    ```bash
-   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --reuse-values \
+   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --reuse-values \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
    kubectl -n kuberbacguard delete pod kbg-copy
@@ -480,7 +480,7 @@ Verified on 21 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outsi
 ### Webhook HA
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
   --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls --set webhook.replicas=2 \
   --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
   --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -500,13 +500,10 @@ Verified on 21 Dec 2026 with `make kind-incluster-up e2e-kind-incluster` (kind v
 
 One page can show every cluster whose collector writes to one Postgres database. Each cluster's collector stores that cluster's RBAC beside its counts (`publishSnapshot=true`), and a release of its own, `central.enabled=true`, runs `kuberbacguard serve --all-clusters` on that database. The page asks no Kubernetes API, so it holds no login to any cluster and needs no route to one.
 
-> [!IMPORTANT]
-> `publishSnapshot` and `central.enabled` came after release 0.2.0. Its chart ignores them, and would install a file-mode collector in place of the page, so use the next release in the commands below.
-
 1. In each cluster, run a collector on [Postgres](#postgres), in webhook or eks mode, with a [cluster name of its own](#one-cluster-per-name) and `publishSnapshot=true`:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod-eu --set webhook.tls.secretName=kbg-webhook-tls --set publishSnapshot=true \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -525,7 +522,7 @@ One page can show every cluster whose collector writes to one Postgres database.
 3. Install the page, and open it:
 
    ```bash
-   helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard-central \
+   helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard-central \
      --set central.enabled=true --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=central-db --set database.caSecret.name=kbg-db-ca
    kubectl -n kuberbacguard-central port-forward deployment/central-kuberbacguard-ui 8080:8080
@@ -620,7 +617,7 @@ Every refusal is JSON, `{"error": "..."}`.
 ### Port-forward (auth none)
 
 ```bash
-helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --reuse-values --set ui.enabled=true
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --reuse-values --set ui.enabled=true
 POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
 kubectl -n kuberbacguard port-forward "$POD" 8080:8080
 open http://localhost:8080/
@@ -692,7 +689,7 @@ Other issuers: Keycloak and Okta work the same way. Google sends no groups claim
 ```bash
 htpasswd -nbB alice '<password>' > htpasswd      # bcrypt only; other hash types are refused at start
 kubectl -n kuberbacguard create secret generic kbg-ui --from-file=htpasswd
-helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 -n kuberbacguard --reuse-values \
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --reuse-values \
   --set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui
 ```
 
@@ -798,7 +795,7 @@ groups:
 
 ## Releasing
 
-1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide.
-2. After that is merged, tag the commit on `main`: `git tag v0.2.0 && git push origin v0.2.0`.
+1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide. Add the release to [`CHANGELOG.md`](../CHANGELOG.md).
+2. After that is merged, tag the commit on `main`: `git tag -a v0.3.0 -m v0.3.0 && git push origin v0.3.0`.
 
 The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image with its [signature and attestations](#verify-a-release), the chart and a GitHub release.

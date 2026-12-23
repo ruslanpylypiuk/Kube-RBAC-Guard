@@ -19,9 +19,6 @@ These never reach the assistant:
 
 ## Set it up
 
-> [!NOTE]
-> `mcp` came after release 0.2.0. Until the next release, install `@main` ([Install](getting-started.md#install)).
-
 The command takes the flags of `report`. Try the same flags with `report` first: if that works, so will this.
 
 Pass an absolute path to `--db`, since a desktop client starts the command in a directory of its own.
