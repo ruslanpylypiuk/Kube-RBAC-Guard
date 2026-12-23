@@ -1,0 +1,52 @@
+# Changelog
+
+What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
+
+## 0.3.0 (2026-12-23)
+
+### Upgrade from 0.2.0
+
+- `helm upgrade --reuse-values --version 0.3.0` works. The default values render the same objects as before. [Upgrade the chart](docs/deploy.md#upgrade-the-chart) says what `--reuse-values` keeps.
+- The collector adds the new tables and columns to an existing SQLite database when it starts. The recorded usage stays.
+- A report may list fewer `Unused` permissions than 0.2.0 did. The entries under Changed and Fixed say why.
+
+### Added
+
+- `kuberbacguard generate` writes least-privilege roles and bindings for one identity or for all, with a diff and ordered steps to switch over. The web UI has the same as **Generate roles**. [Generate least-privilege roles](docs/guides/generate-roles.md)
+- A Postgres store: `--db postgres://...`, or `database.url` in the chart. The password comes from a file or `PGPASSWORD`, and a URL that holds one is refused. A login needs `SELECT` on the table `meta`, which the guide's SQL grants, and is refused without it. [Postgres](docs/deploy.md#postgres)
+- Several webhook collectors for one cluster, with `webhook.replicas` on Postgres. Webhook mode on Postgres needs Kubernetes 1.30 or later. [Webhook HA](docs/deploy.md#webhook-ha)
+- `kuberbacguard copy` moves one cluster's usage, window, cursors, and exceptions between SQLite and Postgres, in either direction. [From SQLite to Postgres](docs/deploy.md#from-sqlite-to-postgres)
+- `collect --publish-snapshot` (`publishSnapshot` in the chart) stores a cluster's RBAC beside its usage. `report` and `generate` read it with `--rbac stored`, with no route to the cluster's API.
+- `serve --all-clusters` shows every cluster in one database. It opens on a card for each cluster, the ones that need attention first. `central.enabled=true` installs that page as a release of its own, with no collector and no ClusterRole. [Central page](docs/deploy.md#central-page)
+- `kuberbacguard mcp`, an optional MCP server that answers an AI assistant's questions from the same report. It only reads, unless you pass `--allow-writes`. [Set up the MCP server](docs/mcp.md)
+- `POST /api/v1/exceptions` takes a list of up to 500 exceptions and stores all of them or none.
+- The image is signed with cosign and carries build provenance and an SBOM. [Verify a release](docs/deploy.md#verify-a-release)
+- A documentation site: <https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/>.
+
+### Changed
+
+- **API change:** `DELETE /api/v1/exceptions?id=A&id=B` removes all the exceptions it names or none. If an id does not exist, it answers `404`, lists the ids it did not find in `missing`, and removes nothing. Builds of `main` before this release answered `204` and removed the ones they found. Release 0.2.0 has only `DELETE /api/v1/exceptions/{id}`, which still answers `204` or `404`.
+- `report`, `generate`, and `serve` propose nothing when the audit log ends more than 15 minutes before RBAC was read. To report on an older log, raise `--max-audit-lag`.
+- `serve` proposes nothing when it last read RBAC more than 15 minutes ago (`--max-rbac-age`). It refuses a longer `--refresh`, so a `ui.refresh` above 15m stops the UI from starting.
+- A collector refuses to add a cluster's usage to another cluster's under the same `--cluster` name. Give each cluster a name of its own. [One cluster per name](docs/deploy.md#one-cluster-per-name)
+- File and webhook mode record 10 minutes or more without an audit record as a quiet gap (`--quiet-gap`), which does not count as time the log covered.
+- Nothing reads `Unused` in the web UI while the log covers less time than the idle threshold.
+- Three kinds of permission now read `Unobservable` where they read `Unused`, because the audit log cannot show that they are not needed:
+  - `create` for an identity that gets and updates the same object, such as a leader election lock.
+  - Permissions checked inside another request, such as `update` on `*/finalizers`.
+  - Grants whose subject, namespace, or rule holds bytes that are not text.
+
+### Fixed
+
+- `report` and the web UI could call a permission `Unused` if it was first used while they were reading. They now read RBAC before usage.
+- The collector could count lines twice if the audit log was rewritten in place during a read.
+- Two collectors that started together on a new SQLite file could fail with `database is locked`.
+- Failed authentications no longer raise the warning that most requests credited no one. They have their own count, `unauthenticated`, in `kuberbacguard_events_total`.
+- The observation window no longer starts before the first audit record when a watch was already open.
+- The web UI keeps answering from its last read while the Kubernetes API is slow or down.
+- `report --out` fails if the file could not be written in full.
+- `serve` no longer writes a malformed htpasswd line, which can hold a password, to its log.
+
+## 0.2.0 (2026-12-19)
+
+The first release: `collect` in file, webhook, and EKS mode, `report`, the web UI, and the Helm chart. The [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/tag/v0.2.0) lists every change.

@@ -32,7 +32,7 @@ KubeRBACGuard reads the API server's audit log, compares what each subject did w
     go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest
     ```
 
-    You need Go 1.27. Install `@main` instead of `@latest` for the commands that came after release 0.2.0: `generate`, `mcp`, and `copy`.
+    You need Go 1.27.
 
 === "Helm"
 

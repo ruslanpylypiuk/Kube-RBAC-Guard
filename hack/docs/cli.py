@@ -10,7 +10,7 @@ HEAD = """\
 
 # Command line
 
-`kuberbacguard` is one binary with a command for each job. This page lists every flag on the `main` branch. `generate`, `mcp`, and `copy`, and some flags of the others, came after release 0.2.0. `kuberbacguard <command> -h` prints the flags of the version you run.
+`kuberbacguard` is one binary with a command for each job. This page lists every flag on the `main` branch. `kuberbacguard <command> -h` prints the flags of the version you run.
 
 ```
 kuberbacguard <command> [flags]

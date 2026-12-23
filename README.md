@@ -309,7 +309,7 @@ The Helm chart runs the collector in one of three modes:
 
 ```bash
 # 1) Install in file mode
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 \
   -n kuberbacguard --create-namespace \
   --set mode=file --set cluster=prod
 
@@ -330,13 +330,13 @@ The page proposes nothing from RBAC it could not read lately. When RBAC was last
 `serve --all-clusters` shows every cluster in one database. The page opens on a card per cluster, the ones that need attention first, and each opens that cluster's map. It asks no Kubernetes API: each cluster's collector stores its RBAC beside its counts (`collect --publish-snapshot`). In the chart, `publishSnapshot=true` turns that on for a collector that writes Postgres, and `central.enabled=true` installs the page as a release of its own:
 
 ```bash
-helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 \
+helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 \
   -n kuberbacguard-central --create-namespace --set central.enabled=true \
   --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
   --set database.passwordSecret.name=central-db
 ```
 
-That release has no collector, no ClusterRole and no ServiceAccount token. A cluster whose collector stopped more than 15 minutes ago stays on the page and is held: nothing in it reads `Unused`, and nothing is proposed for removal. Both values came after release 0.2.0, whose chart ignores them and would install a collector here, so use the next release. [Set up the central page](docs/deploy.md#central-page)
+That release has no collector, no ClusterRole and no ServiceAccount token. A cluster whose collector stopped more than 15 minutes ago stays on the page and is held: nothing in it reads `Unused`, and nothing is proposed for removal. [Set up the central page](docs/deploy.md#central-page)
 
 &nbsp;
 

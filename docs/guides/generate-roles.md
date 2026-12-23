@@ -4,9 +4,6 @@ A report suggests edits to the roles you have. Those roles are often shared, so 
 
 You need recorded usage that covers your slowest cycle, and permission to `list` RBAC objects. To run the steps at the end, you also need permission to create and change roles and bindings.
 
-> [!NOTE]
-> `generate` came after release 0.2.0. Until the next release, install `@main` ([Install](../getting-started.md#install)).
-
 ## Write the plan
 
 ```bash
