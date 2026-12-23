@@ -22,6 +22,9 @@ type Report struct {
 	Cluster     string      `json:"cluster"`
 	GeneratedAt time.Time   `json:"generatedAt"`
 	Window      rbac.Window `json:"window"`
+	// IdleSeconds is the idle threshold the verdicts were judged by. It is
+	// left out for the whole window.
+	IdleSeconds int64 `json:"idleSeconds,omitempty"`
 	// Warnings say the inputs may not support the findings. They come first.
 	Warnings   []string `json:"warnings,omitempty"`
 	Confidence []string `json:"confidence"`
@@ -102,6 +105,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Cluster:           res.Window.Cluster,
 		GeneratedAt:       generatedAt.UTC(),
 		Window:            res.Window,
+		IdleSeconds:       int64(res.Idle / time.Second),
 		Confidence:        confidence(res.Window),
 		RemovableBindings: res.Removals,
 		DanglingBindings:  res.Dangling,
@@ -129,6 +133,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	}
 	if w := unboundWarning(res.Unbound); w != "" {
 		r.Warnings = append(r.Warnings, w)
+	}
+	if res.Young > 0 && res.Idle == 0 {
+		r.Confidence = append(r.Confidence, youngLine(res.Young, res.Window))
 	}
 	if n := len(r.Exceptions); n > 0 {
 		r.Confidence = append(r.Confidence, fmt.Sprintf("%s never-used permissions that someone expects to be used rarely; those read Excepted and are never proposed for removal. Report with --ignore-exceptions to see them as Unused.",
@@ -206,6 +213,19 @@ func confidence(w rbac.Window) []string {
 			"A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See " + changesDoc,
 	}
 	return append(out, DataLoss(w)...)
+}
+
+// youngLine says how to have n permissions judged whose role or binding is
+// younger than the window: the start of a whole window never passes a change.
+func youngLine(n int, w rbac.Window) string {
+	const week = 7 * 24 * time.Hour
+	then := ""
+	if covered, _, _ := w.Coverage(); covered < week {
+		then = "once the log covers 7 days, "
+	}
+	return fmt.Sprintf("%s role or binding was created or changed inside the %s window. "+
+		"A report without --idle reads the whole window, where that never ends: %spass --idle %dh to judge the last 7 days alone.",
+		count(n, "permission reads Unobservable because its", "permissions read Unobservable because their"), analyze.Short(w.End.Sub(w.Start)), then, week/time.Hour)
 }
 
 // DataLoss lists what the collector missed in the window, one line per
@@ -612,6 +632,13 @@ func WriteMarkdown(w io.Writer, r Report) error {
 		r.Window.EventsSeen, r.Window.EventsCounted, r.Window.EventsDenied, ignored(r.Window), cell(strings.Join(r.Window.Sources, ", ")))
 	if why := Ignored(r.Window); len(why) > 0 {
 		fmt.Fprintf(&b, "Ignored events: %s.\n\n", strings.Join(why, ", "))
+	}
+	if idle := time.Duration(r.IdleSeconds) * time.Second; idle > 0 {
+		short := ""
+		if covered, _, _ := r.Window.Coverage(); covered < idle {
+			short = " The log covers less than that, " + analyze.Short(covered) + ", so nothing reads Unused."
+		}
+		fmt.Fprintf(&b, "Idle threshold: %s.%s\n\n", analyze.Short(idle), short)
 	}
 	for _, w := range r.Warnings {
 		fmt.Fprintf(&b, "> **Warning:** %s\n\n", w)

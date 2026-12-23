@@ -483,3 +483,32 @@ func TestAuditLag(t *testing.T) {
 		t.Errorf("no events: %q", got)
 	}
 }
+
+// Permissions too young to judge get one line, which does not send the reader
+// to a threshold that a log this short cannot meet, and none under a
+// threshold.
+func TestYoungLine(t *testing.T) {
+	const after = " A report without --idle reads the whole window, where that never ends: "
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		young, days int
+		idle        time.Duration
+		want        string
+	}{
+		{0, 41, 0, ""},
+		{12, 41, 0, "12 permissions read Unobservable because their role or binding was created or changed inside the 41d window." + after + "pass --idle 168h to judge the last 7 days alone."},
+		{1, 2, 0, "1 permission reads Unobservable because its role or binding was created or changed inside the 2d window." + after + "once the log covers 7 days, pass --idle 168h to judge the last 7 days alone."},
+		{12, 41, 7 * 24 * time.Hour, ""},
+	} {
+		w := rbac.Window{Cluster: "c", Start: start, End: start.AddDate(0, 0, c.days), EventsSeen: 1}
+		var got []string
+		for _, line := range Build(analyze.Result{Window: w, Young: c.young, Idle: c.idle}, start).Confidence {
+			if strings.Contains(line, "was created or changed") {
+				got = append(got, line)
+			}
+		}
+		if s := strings.Join(got, "\n"); s != c.want {
+			t.Errorf("%+v:\n got %q\nwant %q", c, s, c.want)
+		}
+	}
+}

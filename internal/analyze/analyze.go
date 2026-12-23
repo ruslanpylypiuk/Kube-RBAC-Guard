@@ -95,6 +95,11 @@ type Result struct {
 	// Untracked is set when no object of the snapshot has managedFields, as
 	// in a file kubectl wrote without them. Nothing reads Unused then.
 	Untracked bool
+	// Idle is Options.Idle.
+	Idle time.Duration
+	// Young counts the permissions of Findings that would read Unused if
+	// their role and binding were not created or changed inside the window.
+	Young int
 	// Held is Options.Hold: why nothing is proposed.
 	Held []string
 }
@@ -148,6 +153,8 @@ type grantState struct {
 	implied map[concrete]impliedKind
 	// excepted holds, per tuple, the exception that keeps it, or nil.
 	excepted []*rbac.Exception
+	// young counts the tuples that only the age of the grant keeps from Unused.
+	young int
 	// dangers holds, per tuple, the catalogue entries it reaches.
 	dangers []danger
 	// hold is why a tuple that would read Unused does not, or "".
@@ -488,7 +495,15 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			st.tuples[ti].spots = blind(st.tuples[ti])
 		}
 		// a subject's exceptions are stored under its key with no binding or role
-		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
+		keepers := slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}])
+		st.excepted = except(st, keepers)
+		if len(young) > 0 && !undated && st.hold == "" {
+			for ti := range st.tuples {
+				if st.uses[ti].count == 0 && slices.Equal(st.reasons(ti), young) && st.keeper(ti, keepers) == nil {
+					st.young++
+				}
+			}
+		}
 		st.verdict, st.reason = classify(st)
 		st.dangers = dangers(st, func(t tuple) []string {
 			why := append(whys(blind(t)), st.impliedReasons(t)...)
@@ -515,13 +530,14 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	locations := locate(states, ps.aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap, coveredBy, !held)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Held: opts.Hold}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Idle: opts.Idle, Held: opts.Hold}
 	unreadNote := unreadNotes(w, usage)
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {
 			continue
 		}
+		res.Young += st.young
 		f := rbac.Finding{
 			Grant:         st.grant,
 			Verdict:       st.verdict,
@@ -578,19 +594,26 @@ type exceptionKey struct {
 }
 
 // except finds, for each tuple that is neither used nor unobservable, the
-// exception that keeps it. Of several, the one that lasts longest wins, so
-// the permission shows when it next becomes a removal candidate.
+// exception that keeps it.
 func except(st *grantState, candidates []*rbac.Exception) []*rbac.Exception {
 	out := make([]*rbac.Exception, len(st.tuples))
-	for ti, t := range st.tuples {
-		if st.uses[ti].count > 0 || len(st.reasons(ti)) > 0 {
-			continue
+	for ti := range st.tuples {
+		if st.uses[ti].count == 0 && len(st.reasons(ti)) == 0 {
+			out[ti] = st.keeper(ti, candidates)
 		}
-		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
-		for _, e := range candidates {
-			if e.Covers(st.grant, p) && (out[ti] == nil || lasts(e, out[ti])) {
-				out[ti] = e
-			}
+	}
+	return out
+}
+
+// keeper is the exception among candidates that covers tuple ti, or nil. Of
+// several, the one that lasts longest wins, so the permission shows when it
+// next becomes a removal candidate.
+func (st *grantState) keeper(ti int, candidates []*rbac.Exception) (out *rbac.Exception) {
+	t := st.tuples[ti]
+	p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
+	for _, e := range candidates {
+		if e.Covers(st.grant, p) && (out == nil || lasts(e, out)) {
+			out = e
 		}
 	}
 	return out
