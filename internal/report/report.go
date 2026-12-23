@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -463,34 +464,56 @@ func WriteJSON(w io.Writer, r Report) error {
 // FormatRule renders a rule as "verbs on resources", for example
 // "get,list on pods, deployments.apps [names: a]".
 func FormatRule(rule rbacv1.PolicyRule) string {
-	targets := append([]string(nil), rule.NonResourceURLs...)
+	var targets []string
+	for _, u := range rule.NonResourceURLs {
+		targets = append(targets, value(u))
+	}
 	for _, g := range rule.APIGroups {
 		for _, res := range rule.Resources {
 			targets = append(targets, qualify(g, res))
 		}
 	}
-	s := strings.Join(rule.Verbs, ",") + " on " + strings.Join(targets, ", ")
+	s := values(rule.Verbs) + " on " + strings.Join(targets, ", ")
 	if len(rule.ResourceNames) > 0 {
-		s += " [names: " + strings.Join(rule.ResourceNames, ",") + "]"
+		s += " [names: " + values(rule.ResourceNames) + "]"
 	}
 	return s
 }
 
+// value quotes a value of a rule that would read as several in a list: RBAC
+// takes "get,list" for one verb, which no request has.
+func value(v string) string {
+	if strings.ContainsAny(v, ",; ") {
+		return strconv.Quote(v)
+	}
+	return v
+}
+
+func values(list []string) string {
+	out := make([]string, len(list))
+	for i, v := range list {
+		out[i] = value(v)
+	}
+	return strings.Join(out, ",")
+}
+
 func qualify(group, resource string) string {
 	if group == "" {
-		return resource
+		return value(resource)
 	}
-	if group == "*" {
-		return resource + ".*"
-	}
-	return resource + "." + group
+	return value(resource + "." + group)
 }
 
 func formatPermission(p rbac.Permission) string {
+	return value(p.Verb) + " " + target(p)
+}
+
+// target is the resource or the URL of p.
+func target(p rbac.Permission) string {
 	if p.NonResourceURL != "" {
-		return p.Verb + " " + p.NonResourceURL
+		return value(p.NonResourceURL)
 	}
-	return p.Verb + " " + qualify(p.APIGroup, p.Resource)
+	return qualify(p.APIGroup, p.Resource)
 }
 
 func formatSuggestion(s *rbac.Suggestion) string {

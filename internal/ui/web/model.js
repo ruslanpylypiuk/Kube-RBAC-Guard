@@ -195,7 +195,7 @@ export function groupRows(binding) {
   const resources = new Map();
   (binding.rules || []).forEach((rule, ri) => (rule.permissions || []).forEach((p, pi) => {
     const name = p.nonResourceURL || p.resource, group = p.nonResourceURL ? 'url' : (p.apiGroup || '');
-    const key = group + '|' + name;
+    const key = JSON.stringify([group, name]);
     if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
     const verbs = resources.get(key).verbs, seen = verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
     const danger = dangerOf(p, managed, namesOf(rule));
@@ -211,7 +211,7 @@ export function groupRows(binding) {
   const rows = new Map();
   for (const res of resources.values()) {
     const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
-    const signature = res.group + '|' + verbs.map(v => v.verb + ':' + v.verdict + (v.danger ? ':' + v.danger.level + ':' + v.danger.id : '')).join(',');
+    const signature = JSON.stringify([res.group, ...verbs.map(v => [v.verb, v.verdict, v.danger && v.danger.level, v.danger && v.danger.id])]);
     const row = rows.get(signature);
     if (!row) rows.set(signature, { group: res.group, names: [res.name], managed, verbs: verbs.map(v => ({ ...v })) });
     else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); }); }

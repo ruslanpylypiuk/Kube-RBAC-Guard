@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	rbacv1 "k8s.io/api/rbac/v1"
+
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
@@ -89,6 +91,31 @@ func TestGoldenMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "report.golden.md", buf.Bytes())
+}
+
+// RBAC takes "get,list" for one verb, which no request has. In text it is
+// quoted, so that who follows a suggestion by hand does not write two.
+func TestAValueWithACommaReadsAsOneValue(t *testing.T) {
+	for want, r := range map[string]rbacv1.PolicyRule{
+		`get,list on pods, jobs.batch [names: a,b]`: {Verbs: []string{"get", "list"}, APIGroups: []string{""},
+			Resources: []string{"pods", "jobs.batch"}, ResourceNames: []string{"a", "b"}},
+		`"get,list" on "pods, secrets" [names: "a,b"]`: {Verbs: []string{"get,list"}, APIGroups: []string{""},
+			Resources: []string{"pods, secrets"}, ResourceNames: []string{"a,b"}},
+		`get on "/a,/b", /metrics`: {Verbs: []string{"get"}, NonResourceURLs: []string{"/a,/b", "/metrics"}},
+	} {
+		if got := FormatRule(r); got != want {
+			t.Errorf("rule %q reads %s, want %s", r, got, want)
+		}
+	}
+	perm := rbac.Permission{Verb: "get,list", APIGroup: "x,y", Resource: "pods"}
+	if got, want := formatPermission(perm), `"get,list" "pods.x,y"`; got != want {
+		t.Errorf("permission reads %s, want %s", got, want)
+	}
+	url := rbac.Permission{Verb: "get", NonResourceURL: "/a,/b"}
+	got := changes([]rbac.Change{{Permission: perm}, {Permission: url}})
+	if want := `"get,list" "pods.x,y"; get "/a,/b"`; len(got) != 1 || !strings.HasSuffix(got[0], ": "+want) {
+		t.Errorf("dropped permissions read %q, want %s", got, want)
+	}
 }
 
 // A report with system subjects flags them, and every other subject reads
