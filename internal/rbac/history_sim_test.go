@@ -335,7 +335,7 @@ type tally struct {
 
 type trial struct {
 	dater
-	tally
+	*tally
 	reads   []time.Time // when each read taken began, in order
 	counted map[simEarly]bool
 }
@@ -459,49 +459,46 @@ func simulate(seed uint64, collectors int, lying bool, days int, trials []*trial
 // the plan accepts and states. The two designs it rejected fail the same
 // count. The plan's numbers are of 40 runs of 14 days: -sim.runs 40.
 func TestFoldNeverDatesAnAtomEarly(t *testing.T) {
-	newTrial := func(d dater) *trial { return &trial{dater: d, counted: map[simEarly]bool{}} }
 	for _, tc := range []struct {
 		collectors int
 		lying      bool
 		days       int
 	}{{1, false, 4}, {2, false, 2}, {3, false, 2}, {1, true, 5}, {3, true, 2}} {
-		for run := range *simRuns {
-			t.Run(fmt.Sprintf("%d collectors, own times lie %v, run %d", tc.collectors, tc.lying, run), func(t *testing.T) {
-				t.Parallel()
-				days := tc.days
-				if *simRuns > 1 {
-					days = 14
-				}
+		t.Run(fmt.Sprintf("%d collectors, own times lie %v", tc.collectors, tc.lying), func(t *testing.T) {
+			t.Parallel()
+			days := tc.days
+			if *simRuns > 1 {
+				days = 14
+			}
+			var fold, draft, optionC tally // of all runs: one run need not meet every way to be early
+			for run := range *simRuns {
 				f := &folder{fold: Fold}
-				fold := newTrial(f)
-				draft := newTrial(&folder{fold: draftFold})
-				optionC := newTrial(&memories{mine: map[int]map[simAtomOf]time.Time{}})
-				trials := []*trial{fold}
+				trials := []*trial{{dater: f, tally: &fold, counted: map[simEarly]bool{}}}
 				if tc.lying {
-					trials = append(trials, draft)
+					trials = append(trials, &trial{dater: &folder{fold: draftFold}, tally: &draft, counted: map[simEarly]bool{}})
 				}
 				if tc.collectors > 1 {
-					trials = append(trials, optionC)
+					trials = append(trials, &trial{dater: &memories{mine: map[int]map[simAtomOf]time.Time{}}, tally: &optionC, counted: map[simEarly]bool{}})
 				}
 				simulate(uint64(1000*tc.collectors+run), tc.collectors, tc.lying, days, trials)
-				t.Logf("fold %+v, draft %+v, option C %+v", fold.tally, draft.tally, optionC.tally)
-
 				if fold.added != 0 || fold.other != 0 || f.moved != 0 {
-					t.Errorf("%d atoms added in an unread stretch and %d others are dated too early, and %d dates moved earlier", fold.added, fold.other, f.moved)
+					t.Fatalf("run %d: %d atoms added in an unread stretch and %d others are dated too early, and %d dates moved earlier", run, fold.added, fold.other, f.moved)
 				}
-				if !tc.lying && fold.first+fold.back != 0 {
-					t.Errorf("%+v: own times that always move were wrong", fold.tally)
-				}
-				if fold.between == 0 || tc.lying && (fold.first == 0 || fold.back == 0) {
-					t.Errorf("%+v: the model did not try every way to be early", fold.tally)
-				}
-				if tc.lying && draft.added == 0 {
-					t.Error("the draft's rule passes, so the model cannot tell it from Fold")
-				}
-				if tc.collectors > 1 && optionC.other == 0 {
-					t.Error("option C passes, so the model cannot tell it from Fold")
-				}
-			})
-		}
+			}
+			t.Logf("fold %+v, draft %+v, option C %+v", fold, draft, optionC)
+
+			if !tc.lying && fold.first+fold.back != 0 {
+				t.Errorf("%+v: own times that always move were wrong", fold)
+			}
+			if fold.between == 0 || tc.lying && (fold.first == 0 || fold.back == 0) {
+				t.Errorf("%+v: the model did not try every way to be early", fold)
+			}
+			if tc.lying && draft.added == 0 {
+				t.Error("the draft's rule passes, so the model cannot tell it from Fold")
+			}
+			if tc.collectors > 1 && optionC.other == 0 {
+				t.Error("option C passes, so the model cannot tell it from Fold")
+			}
+		})
 	}
 }
