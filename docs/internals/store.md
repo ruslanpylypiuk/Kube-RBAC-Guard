@@ -54,7 +54,7 @@ Times are Unix nanoseconds in a `BIGINT`. Lists and maps are JSON text.
 | Every `TEXT` column is `COLLATE "C"` | Rows then sort by byte, as SQLite sorts them. Both stores return usage, clusters, cursors, and exceptions in the same order, so reports from either are identical |
 | `usage` is keyed by `(cluster, key_hash)` | A usage key can be longer than a Postgres index entry allows, because a non-resource URL has no length limit. `keyHash` is the SHA-256 of the key's fields, each prefixed by its length, so two keys share a hash only when they are equal. Every key column is still stored |
 | `BLOB` becomes `BYTEA` | Type names only |
-| A `meta` table holds `min_version` | A future binary can raise it to fence out older binaries that could not read its data. `check` refuses a database whose `min_version` is above the binary's `storeVersion` |
+| A `meta` table holds `min_version` | A future binary can raise it to fence out older binaries that could not read its data. `check` refuses a database whose `min_version` is above the binary's `storeVersion`, and one where the login has no `SELECT` on `meta`. It looks for the table with `to_regclass`, because `information_schema` leaves out a table the login has no privilege on |
 
 ### Keys are text
 
