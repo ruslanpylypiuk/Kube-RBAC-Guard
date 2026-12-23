@@ -120,6 +120,10 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	}
 	// why nothing is proposed comes first
 	r.Warnings = append(r.Warnings, res.Held...)
+	if res.Untracked {
+		r.Warnings = append(r.Warnings, "No object of the RBAC snapshot has managedFields, so nothing reads Unused: a rule or a subject added inside the window would not show. "+
+			"Write the file with "+rbac.SnapshotCommand+".")
+	}
 	if w := Uncredited(res.Window); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
@@ -174,6 +178,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	return r
 }
 
+// changesDoc is the section on how a change of a grant is dated, and missed.
+const changesDoc = "https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed"
+
 func confidence(w rbac.Window) []string {
 	first := fmt.Sprintf("Usage was observed from %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
 		period(w.Start, w.End), analyze.Short(w.End.Sub(w.Start)))
@@ -195,6 +202,8 @@ func confidence(w rbac.Window) []string {
 		first,
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
 		"Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.",
+		"A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable. " +
+			"A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See " + changesDoc,
 	}
 	return append(out, DataLoss(w)...)
 }
@@ -345,7 +354,7 @@ func AuditLag(w rbac.Window, readAt time.Time, limit time.Duration) string {
 // FromFile adds the confidence line of RBAC read from a file, after the
 // window's: no time it was read at is known, so no lag can be told.
 func FromFile(r *Report) {
-	line := fmt.Sprintf("RBAC was read from a file, so a grant changed after the log's end (%s) reads Unused.", Stamp(r.Window.End))
+	line := fmt.Sprintf("RBAC was read from a file, so a permission first used after the log's end (%s) reads Unused.", Stamp(r.Window.End))
 	r.Confidence = slices.Insert(r.Confidence, min(1, len(r.Confidence)), line)
 }
 

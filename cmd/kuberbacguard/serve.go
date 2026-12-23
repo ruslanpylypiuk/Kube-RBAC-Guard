@@ -42,7 +42,7 @@ func runServe(ctx context.Context, args []string) error {
 	readOnly := fs.Bool("read-only", false, "refuse to add or remove exceptions, and offer no such action in the page")
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig (default: standard loading rules, then in-cluster)")
 	kubeContext := fs.String("context", "", "kubeconfig context")
-	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file instead of the API; the view then has no workloads")
+	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file ("+rbac.SnapshotCommand+") instead of the API; the view then has no workloads")
 	mode := fs.String("auth", "none", "sign-in: none (loopback --listen only), basic, oidc or proxy")
 	htpasswdFile := fs.String("htpasswd-file", "", "basic: htpasswd file with bcrypt hashes (htpasswd -B)")
 	proxyHeader := fs.String("proxy-user-header", "X-Forwarded-Email", "proxy: request header that names the signed-in user")

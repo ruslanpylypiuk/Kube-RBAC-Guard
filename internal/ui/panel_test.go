@@ -11,6 +11,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 )
 
@@ -19,7 +20,7 @@ import (
 // a shell and YAML they apply. The shell must read each name as one word,
 // YAML as one value, and a name with a line break gets nothing to copy.
 func TestPanelCopiesQuoteNames(t *testing.T) {
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:
@@ -139,7 +140,7 @@ out(res);`, &got)
 // dangerous access it did not use. And a role whose every rule goes is
 // removed, not narrowed: no copy offers it with no rules.
 func TestPanelTellsWhatAWildcardUsed(t *testing.T) {
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:

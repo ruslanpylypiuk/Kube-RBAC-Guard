@@ -29,7 +29,8 @@
   "confidence": [
     "Usage was observed from Dec 1 00:00 to Dec 8 00:00 UTC (7d). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
     "Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
-    "Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal."
+    "Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.",
+    "A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable. A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed"
   ],
   "summary": {
     "grants": 19,

@@ -19,8 +19,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -495,7 +495,7 @@ func TestExceptedDangersStayListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := kube.ParseSnapshot([]byte(snapshotYAML + `- apiVersion: rbac.authorization.k8s.io/v1
+	later, err := rbactest.ParseSnapshot([]byte(snapshotYAML + `- apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
   metadata: {name: secrets}
   rules: [{apiGroups: [""], resources: [secrets], verbs: [get, list]}]

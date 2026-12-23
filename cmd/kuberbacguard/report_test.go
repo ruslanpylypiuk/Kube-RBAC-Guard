@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -400,7 +401,11 @@ func TestSuggestedMaxAuditLagIsAccepted(t *testing.T) {
 	}
 }
 
-// lagSum is the sum of the JSON and the Markdown report at the clock at.
+// changesLine is the confidence line added since the sums below were taken.
+var changesLine = regexp.MustCompile(`,?\n[ -]*"?A grant whose role or binding last changed inside the window.*#when-a-grant-last-changed"?`)
+
+// lagSum is the sum of the JSON and the Markdown report at the clock at,
+// without changesLine.
 func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
 	t.Helper()
 	var all []byte
@@ -409,7 +414,10 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 		if err != nil {
 			t.Fatal(err)
 		}
-		all = append(all, out...)
+		if !changesLine.MatchString(out) {
+			t.Errorf("the %s report does not say which changes are missed", format)
+		}
+		all = append(all, changesLine.ReplaceAllString(out, "")...)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(all))[:24]
 }
@@ -439,7 +447,7 @@ func TestSnapshotFileSaysItsLagIsUnknown(t *testing.T) {
 	if count, _ := verdicts(r); len(r.Warnings) > 0 || count[rbac.Unused] == 0 {
 		t.Errorf("warnings %q, verdicts %v: want no hold", r.Warnings, count)
 	}
-	want := "RBAC was read from a file, so a grant changed after the log's end (Dec 8 00:00 UTC) reads Unused."
+	want := "RBAC was read from a file, so a permission first used after the log's end (Dec 8 00:00 UTC) reads Unused."
 	var lines []string
 	for _, c := range r.Confidence {
 		if strings.Contains(c, "from a file") {
@@ -497,5 +505,35 @@ func TestReportOutputAndRefusals(t *testing.T) {
 		if c.db == empty && strings.Contains(err.Error(), "it has clusters") {
 			t.Errorf("an empty database names clusters: %v", err)
 		}
+	}
+}
+
+// kubectl leaves managedFields out of what it prints unless asked. Such a
+// file dates nothing, so no permission reads Unused, the report says first how
+// to write a better one, and a plan takes nothing away.
+func TestSnapshotFileWithoutManagedFieldsProposesNothing(t *testing.T) {
+	raw, err := os.ReadFile(fixtureSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := regexp.MustCompile(`(,|\n   ) managedFields: ([&*]\w+)( \[.*\])?`).ReplaceAllString(string(raw), "")
+	if strings.Contains(bare, "managedFields: ") {
+		t.Fatal("the fixture's managedFields were not all removed")
+	}
+	snapshot := writeFile(t, "rbac.yaml", bare)
+	r := lagReport(t, snapshot, fixtureEnd, "--snapshot-file", snapshot)
+	want := "Write the file with kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields."
+	if len(r.Warnings) == 0 || !strings.HasPrefix(r.Warnings[0], "No object of the RBAC snapshot has managedFields, so nothing reads Unused") || !strings.HasSuffix(r.Warnings[0], want) {
+		t.Errorf("warnings %q, want one that ends %q", r.Warnings, want)
+	}
+	if count, _ := verdicts(r); count[rbac.Unused] != 0 || count[rbac.Used] == 0 || count[rbac.Unobservable] == 0 {
+		t.Errorf("verdicts %v, want no Unused beside the Used", count)
+	}
+	out, err := lagRun(t, snapshot, "generate", fixtureEnd, "--snapshot-file", snapshot, "--subject", "ServiceAccount:demo/excess", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "generate again once") || !strings.Contains(out, "has no managedFields, so a change of its") {
+		t.Errorf("the plan does not say why it keeps the binding: %s", out)
 	}
 }

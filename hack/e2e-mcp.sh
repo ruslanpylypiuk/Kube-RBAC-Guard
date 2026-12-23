@@ -42,7 +42,12 @@ kind: List
 items:
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: Role
-  metadata: {name: probe, namespace: kbg-probe, creationTimestamp: "2026-12-01T00:00:00Z"}
+  metadata:
+    name: probe
+    namespace: kbg-probe
+    creationTimestamp: "2026-12-01T00:00:00Z"
+    managedFields:
+    - {manager: kubectl, operation: Update, time: "2026-12-01T00:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
   rules:
   - {apiGroups: [""], resources: [pods], verbs: [get, list, watch, create, delete]}
   - {apiGroups: [""], resources: [pods/exec], verbs: [get, create]}
@@ -50,7 +55,12 @@ items:
   - {apiGroups: [rbac.authorization.k8s.io], resources: [roles], verbs: [bind]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: probe, namespace: kbg-probe, creationTimestamp: "2026-12-01T00:00:00Z"}
+  metadata:
+    name: probe
+    namespace: kbg-probe
+    creationTimestamp: "2026-12-01T00:00:00Z"
+    managedFields:
+    - {manager: kubectl, operation: Update, time: "2026-12-01T00:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: probe}
   subjects:
   - {kind: ServiceAccount, name: probe, namespace: kbg-probe}

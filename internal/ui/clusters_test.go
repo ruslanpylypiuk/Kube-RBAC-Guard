@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -73,7 +73,7 @@ func (ft *fleetTest) publish(t *testing.T, name string) {
 
 func (ft *fleetTest) publishRBAC(t *testing.T, name, yaml string) {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(yaml))
+	snap, err := rbactest.ParseSnapshot([]byte(yaml))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -116,9 +116,36 @@ Three reasons apply to every permission of a grant at once.
 
 | Rule | Code | Why |
 |---|---|---|
-| The binding or the role was created after the window started | `lifetimeReason` | The grant existed for only part of the window. "Unused for seven days" is false for a grant that is two hours old. The later of the two creation times counts |
+| The binding or the role was created or last changed after the window started, or does not say when | `lifetimeReason` | The grant may have existed for only part of the window. "Unused for seven days" is false for a grant that is two hours old ([When a grant last changed](#when-a-grant-last-changed)) |
 | The rule has `resourceNames`, and object names were not recorded for the whole window | `nameReason` | A named grant can only match rows that carry a name ([Object names](window.md#object-names)) |
 | The grant's subject, namespace, or rule holds a NUL or bytes that are not UTF-8 | `textReason` | Usage keys are escaped to text, so no key can ever match such a grant ([Keys are text](store.md#keys-are-text)) |
+
+### When a grant last changed
+
+A rule added to a role that is a year old is as new as a role created today. Kubernetes dates neither a rule nor a subject. It dates the object, in `creationTimestamp`, and the last write of each of the object's managers, in `managedFields`. `lifetimeOf` in [`internal/analyze/lifetime.go`](../../internal/analyze/lifetime.go) reads both, for the role and for the binding.
+
+| What the object holds | The grant reads |
+|---|---|
+| Its creation time or any time in `managedFields` is after the window's start | `Unobservable`. The reason names the time |
+| No `managedFields` | `Unobservable`. Kubernetes does not track later writes of such an object |
+| No time on any entry that owns the role's `rules` or the binding's `subjects` | `Unobservable`. A server-side apply that takes over a field without changing it leaves no time |
+| None of these | By its usage, like any other grant |
+
+The object is dated as a whole, so the rule errs toward doubt in two ways.
+
+- One new rule makes every unused rule of that role `Unobservable`, and one new subject does the same to every subject of that binding.
+- A new label or annotation counts as a change. A Helm upgrade that raises the chart version in a label does this to every role and binding of the release.
+
+A permission that was used reads `Used` whatever the date. A grant is judged again once a whole window has passed since the change. The web UI judges it sooner, because its idle thresholds start the window later.
+
+**What this misses.** A later write can put an older time back. The rule then trusts that time, and a permission added inside the window reads `Unused`. Two sequences are known to do it.
+
+- A role first made by `kubectl apply --server-side` gets a rule from a client-side `kubectl apply`, and then the same file is applied server-side again.
+- A role that Flux applies gets a rule from `kubectl edit` or `kubectl apply`, and then Flux applies the same rule from git.
+
+Every report says so in a confidence line. If you work this way, check when a permission was added before you remove it.
+
+**When waiting does not help.** An object without a time for its rules or subjects stays `Unobservable` until it gets one. This is common right after a move from client-side to server-side apply. To date it, apply it once server-side with a change of its own, such as a new label. It is judged after one more window.
 
 ### Rules about the whole window
 
@@ -143,7 +170,7 @@ An implied permission reads `Unobservable` with that explanation (`impliedReason
 
 ### Hold: the inputs are too old to act on
 
-A verdict compares two inputs read at different times: the audit log and the RBAC snapshot. If they are far apart, a grant added after the log ended has no request in the log and would read `Unused`.
+A verdict compares two inputs read at different times: the audit log and the RBAC snapshot. If they are far apart, a permission first used after the log ended has no request in the log and would read `Unused`.
 
 `Options.Hold` carries the reasons to propose nothing. With a hold, every permission that would read `Unused` reads `Unobservable`, no grant is marked `Redundant`, and no rule edit or plan is produced. The callers set it, because the analysis has no clock.
 
@@ -154,7 +181,7 @@ A verdict compares two inputs read at different times: the audit log and the RBA
 
 With `--rbac stored`, RBAC was read when the collector last read it from the API, by the database's clock. `report` and `generate` refuse RBAC older than `--max-rbac-age` and write nothing ([Where RBAC comes from](report-generate-ui.md#where-rbac-comes-from)).
 
-RBAC read from `--snapshot-file` has no known read time, so neither check runs. The report says so in a confidence line (`report.FromFile`).
+RBAC read from `--snapshot-file` has no known read time, so neither check runs. The report says so in a confidence line (`report.FromFile`). The file must hold `managedFields`, which `kubectl get` leaves out unless you pass `--show-managed-fields`. Without them no object is dated, so nothing reads `Unused`, and the report's first warning gives the command to use.
 
 ## No report at all
 
@@ -222,7 +249,8 @@ The rules above remove the doubts the tool can detect. These are the ones it can
 | Webhook batches that were rejected or throttled on every attempt | A confidence line with the count. No gap, and no verdict changes |
 | EKS records that arrived later than `--late` minus `--margin` | A warning in the collector's log when records approach the bound |
 | Fewer than half of the requests lacked an authorizer decision | Counted in the window. A warning appears only above half (`report.Uncredited`) |
-| RBAC read from a file | No lag check is possible. A confidence line says that a grant changed after the log's end reads `Unused` |
+| A role or binding changed inside the window, and a later write put an older time back in its `managedFields` | [A confidence line](#when-a-grant-last-changed). No verdict changes |
+| RBAC read from a file | No lag check is possible. A confidence line says that a permission first used after the log's end reads `Unused` |
 | A resource permission that some server checks through a SubjectAccessReview, other than the kubelet's | Not in the tables. The tables cover the kubelet's resources and all non-resource URLs |
 
 Read the confidence lines before you act on a report. They are the part of the output that tells you how far the `Unused` verdicts can be trusted for this particular window.

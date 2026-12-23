@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
 var alice = rbac.Subject{Kind: rbac.KindUser, Name: "alice"}
@@ -123,7 +124,7 @@ func TestPlanScopesUseToTheNamespacesItWasIn(t *testing.T) {
 // binding Kubernetes manages is kept, with why, while the identity's own
 // binding to a managed role is replaced and the role left alone.
 func TestPlanLeavesSharedBindingsAndKeepsManagedOnes(t *testing.T) {
-	managed := metav1.ObjectMeta{Name: "system:basic", Annotations: map[string]string{autoupdateAnnotation: "true"}}
+	managed := metav1.ObjectMeta{Name: "system:basic", Annotations: map[string]string{autoupdateAnnotation: "true"}, ManagedFields: rbactest.Old("subjects")}
 	view := clusterRole("view", podsRead)
 	view.Labels = map[string]string{bootstrapLabel: "rbac-defaults"}
 	s := rbac.Snapshot{
