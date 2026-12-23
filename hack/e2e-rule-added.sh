@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
 # A rule added to an old role, or a subject added to an old binding, while the
-# log is read never reads Unused: nobody had the whole window to use it. The
-# script creates the kind cluster krg-ruleadded and deletes it. About two
-# minutes.
+# log is read never reads Unused: nobody had the whole window to use it. With
+# --idle a role is judged again once the change is older than that. The script
+# creates the kind cluster krg-ruleadded and deletes it. About three minutes.
 #
-# 1. Before any collector starts it creates four roles of one rule, each with a
-#    binding to a ServiceAccount of its name: control, grows, joined, and
-#    undated, which is applied client-side and then server-side, so that
-#    Kubernetes no longer dates its rules. The first three also exist as a
-#    ClusterRole with a ClusterRoleBinding.
-# 2. While a collector follows the log, the role grows gets a second rule and
-#    the binding joined a second ServiceAccount, late. Nobody makes a request
-#    with any of it.
+# 1. Before any collector starts it creates five roles of one rule, each with a
+#    binding to a ServiceAccount of its name: control, grows, joined,
+#    relabelled, and undated, which is applied client-side and then
+#    server-side, so that Kubernetes no longer dates its rules. The first three
+#    also exist as a ClusterRole with a ClusterRoleBinding.
+# 2. While a collector follows the log, the role relabelled gets a label. 40
+#    seconds later the role grows gets a second rule and the binding joined a
+#    second ServiceAccount, late. Nobody makes a request with any of it.
 # 3. control must read Unused and the rest Unobservable, each with its reason.
 #    The report from stored RBAC equals the live one, and a file written with
 #    --show-managed-fields gives the same verdicts. From a file without them
 #    nothing reads Unused.
+# 4. With --idle 30s relabelled reads Unused and grows still Unobservable, and
+#    generate drops the rule of relabelled, whose binding it keeps without the
+#    flag.
 #
-# BIN=<binary> runs another build: release 0.3.0 reads all of it Unused.
+# BIN=<binary> runs another build: release 0.3.0 reads all of it Unused, and
+# has no --idle, so it stops there.
 set -euo pipefail
 
 CLUSTER=krg-ruleadded
@@ -100,7 +104,7 @@ YAML
 
 step "before the window: roles of one rule, each bound to a ServiceAccount of its name"
 k create namespace ruleadded >/dev/null
-for name in control grows joined undated; do bound Role "$name" | k apply -f - >/dev/null; done
+for name in control grows joined relabelled undated; do bound Role "$name" | k apply -f - >/dev/null; done
 for name in control grows joined; do bound ClusterRole "krg-$name" | k apply -f - >/dev/null; done
 role Role undated "$PODS" | k apply --server-side -f - >/dev/null
 # Kubernetes dates to the second, and the window must start after that.
@@ -117,14 +121,18 @@ for _ in $(seq 1 100); do
 done
 sleep 10
 
-step "during the window: a second rule for grows, a second ServiceAccount for joined"
+step "during the window: a label for relabelled"
+k -n ruleadded label role relabelled helm.sh/chart=demo-1.1.0 >/dev/null
+sleep 40
+
+step "40 seconds later: a second rule for grows, a second ServiceAccount for joined"
 k -n ruleadded patch role grows --type=json \
 	-p '[{"op": "add", "path": "/rules/-", "value": {"apiGroups": [""], "resources": ["secrets"], "verbs": ["list"]}}]' >/dev/null
 role ClusterRole krg-grows "$PODS, $SECRETS" | k apply -f - >/dev/null
 late='[{"op": "add", "path": "/subjects/-", "value": {"kind": "ServiceAccount", "name": "late", "namespace": "ruleadded"}}]'
 k -n ruleadded patch rolebinding joined --type=json -p "$late" >/dev/null
 k patch clusterrolebinding krg-joined --type=json -p "$late" >/dev/null
-sleep 5
+sleep 10
 
 step "stopping the collector, then draining from its cursor"
 kill -TERM "$COLLECTOR"
@@ -133,6 +141,9 @@ COLLECTOR=""
 "${COLLECT[@]}" --follow=false >>"$WORK/collect.log" 2>&1
 report() { # out, flags
 	"$BIN" report --db "$DB" --cluster "$CLUSTER" --format json --out "$@"
+}
+plan() { # out, flags
+	"$BIN" generate --db "$DB" --cluster "$CLUSTER" --context "$CTX" --subject ServiceAccount:ruleadded/relabelled --format json --out "$@"
 }
 kinds=roles,clusterroles,rolebindings,clusterrolebindings
 k get "$kinds" -A -o yaml --show-managed-fields >"$WORK/rbac.yaml"
@@ -160,10 +171,10 @@ check() { # description, got, want
 
 step "checking the live report"
 grants "$WORK/live.json" >"$WORK/live.tsv"
-expect() { # grant, verdict, part of the reason
-	local got why
-	got=$(awk -F'\t' -v g="$1" '$1 == g {print $2}' "$WORK/live.tsv")
-	why=$(awk -F'\t' -v g="$1" '$1 == g {print $3}' "$WORK/live.tsv")
+expect() { # grant, verdict, part of the reason, report: live by default
+	local got why grants=$WORK/${4:-live}.tsv
+	got=$(awk -F'\t' -v g="$1" '$1 == g {print $2}' "$grants")
+	why=$(awk -F'\t' -v g="$1" '$1 == g {print $3}' "$grants")
 	check "$1" "$got" "$2"
 	[[ -z $why ]] || echo "        $why"
 	[[ $got != "$2" || $why == *"$3"* ]] || check "    its reason names" "$why" "$3"
@@ -179,12 +190,31 @@ for kind in Role ClusterRole; do
 	done
 done
 expect "RoleBinding undated: undated rule 0" Unobservable "Role ruleadded/undated"
+expect "RoleBinding relabelled: relabelled rule 0" Unobservable "Role ruleadded/relabelled last changed at"
 
 step "checking the reports from stored RBAC and from files"
 check "stored RBAC gives the live report" \
 	"$("$ROOT/hack/lib/report-eq.sh" "$WORK/stored.json" "$WORK/live.json" >"$WORK/stored.diff" && echo yes || echo no)" yes
 check "a file with managedFields, differing grants" "$(diff <(jq -c '.subjects' "$WORK/file.json") <(jq -c '.subjects' "$WORK/live.json") | grep -c '^>' || true)" 0
 check "a file without managedFields, unused grants" "$(jq '.summary.unused' "$WORK/undated.json")" 0
+
+step "checking the last 30 seconds alone"
+report "$WORK/idle.json" --context "$CTX" --idle 30s
+grants "$WORK/idle.json" >"$WORK/idle.tsv"
+expect "RoleBinding relabelled: relabelled rule 0" Unused "" idle
+expect "RoleBinding control: control rule 0" Unused "" idle
+for rule in 0 1; do
+	expect "RoleBinding grows: grows rule $rule" Unobservable "Role ruleadded/grows last changed at" idle
+done
+expect "RoleBinding undated: undated rule 0" Unobservable "Role ruleadded/undated" idle
+lines='[.idleSeconds, ([.confidence[] | select(contains("pass --idle"))] | length)] | tostring'
+check "threshold and lines that name --idle, without it" "$(jq -r "$lines" "$WORK/live.json")" "[null,1]"
+check "the same, with it" "$(jq -r "$lines" "$WORK/idle.json")" "[30,0]"
+plan "$WORK/plan.json"
+plan "$WORK/plan-idle.json" --idle 30s
+changes='.plans[0] | "drops \(.dropped | length), leaves \([.leave[].binding.name]), keeps \([.keep[].binding.name])"'
+check "generate" "$(jq -r "$changes" "$WORK/plan.json")" 'drops 0, leaves [], keeps ["relabelled"]'
+check "generate --idle 30s" "$(jq -r "$changes" "$WORK/plan-idle.json")" 'drops 1, leaves ["relabelled"], keeps []'
 
 if [[ $failures -ne 0 ]]; then
 	echo "e2e-rule-added: $failures check(s) failed"
