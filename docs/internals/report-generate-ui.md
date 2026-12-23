@@ -192,7 +192,7 @@ The page offers 3, 7, and 30 days. A preset narrows the window to that much cove
 | `GET /api/v1/plan?subject=&idle=` | A generated plan as a YAML download ([`plan.go`](../../internal/ui/plan.go)). `409` when held or when nothing was counted, `422` when the plan is skipped |
 | `GET /api/v1/exceptions` | Active exceptions |
 | `POST /api/v1/exceptions` | Adds one exception, or a batch |
-| `DELETE /api/v1/exceptions/{id}` and `DELETE /api/v1/exceptions` | Removes one, or several |
+| `DELETE /api/v1/exceptions/{id}` and `DELETE /api/v1/exceptions` | Removes one, or several. `404` with the ids it did not find in `missing`, and then it removes none |
 | `GET /` | The front end, embedded in the binary |
 
 The view, plan, and exceptions routes take `?cluster=`. With `--all-clusters` it is required: `400` without it, and `404` for a cluster the database does not hold. Without `--all-clusters` it is optional, and any other cluster's name answers `404`.
@@ -214,7 +214,7 @@ An exception is the only thing a browser can change. `writer` in [`internal/ui/e
 - An exception for everything a subject holds must have an end date. It cannot last forever.
 - Some grant in the cluster has that target now (`granted`). An exception for access nobody holds yet would silently cover it on the day someone grants it.
 
-The author is the signed-in user's name, and each write is logged with the ID, the author, the target, and the end date. The write goes through `store.ExceptionWriter`, which cannot touch usage ([Three handles](store.md#three-handles)). A batch is one transaction: if any part of it fails, none of it is stored.
+The author is the signed-in user's name, and each write is logged with the ID, the author, the target, and the end date. The write goes through `store.ExceptionWriter`, which cannot touch usage ([Three handles](store.md#three-handles)). A batch is one transaction: if any part of it fails, none of it is stored. Removing several is one transaction too, and an id that is not there fails it. Undo of a batch asks again without the missing ids, since an exception someone else removed is as good as undone.
 
 ### Sign-in
 

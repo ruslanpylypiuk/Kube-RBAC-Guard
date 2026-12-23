@@ -64,6 +64,19 @@ export async function changeException(method, { body, id, ids = [], cluster }) {
   throw await refusal(res);
 }
 
+/* Removes the exceptions with ids. The server removes none when some are missing: gone is as good as removed, so it is asked
+   for the rest. */
+export async function removeExceptions(ids, cluster) {
+  while (ids.length) {
+    try {
+      return await changeException('DELETE', { ids, cluster });
+    } catch (err) {
+      if (!err.missing) throw err;
+      ids = ids.filter(id => !err.missing.includes(id));
+    }
+  }
+}
+
 /* The least-privilege plan for subject, ServiceAccount:<namespace>/<name> or User:<name>, at the idle threshold idle ('' for
    the whole window): the YAML to apply, and the file its steps read it from. Rejects with the server's reason and its
    status, 422 when the identity gets no plan. */
@@ -74,10 +87,11 @@ export async function loadPlan(subject, idle, cluster) {
   return { yaml: await res.text(), file: file ? file[1] : 'plan.yaml' };
 }
 
-/* The error for a refused request: the server's reason as a sentence, and its status. */
+/* The error for a refused request: the server's reason as a sentence, its status, and the ids of the exceptions a removal
+   found missing. */
 async function refusal(res) {
   if (res.status === 401) return new Error('Your session has ended. Reload the page to sign in again.');
-  let reason = '';
-  try { reason = (await res.json()).error || ''; } catch { /* not JSON */ }
-  return Object.assign(new Error(reason ? reason[0].toUpperCase() + reason.slice(1) + (reason.endsWith('.') ? '' : '.') : `The server answered ${res.status}.`), { status: res.status });
+  let reason = '', missing;
+  try { ({ error: reason = '', missing } = await res.json()); } catch { /* not JSON */ }
+  return Object.assign(new Error(reason ? reason[0].toUpperCase() + reason.slice(1) + (reason.endsWith('.') ? '' : '.') : `The server answered ${res.status}.`), { status: res.status, missing });
 }

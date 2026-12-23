@@ -5,6 +5,7 @@ package storetest
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -551,11 +552,8 @@ func ExceptionsRoundTrip(t *testing.T, newDB NewDB) {
 		t.Fatalf("after replacing: %+v", got)
 	}
 
-	if ok, err := w.Delete(ctx, "kind", "c"); err != nil || ok {
-		t.Fatalf("deleted another cluster's exception: %v %v", ok, err)
-	}
-	if ok, err := w.Delete(ctx, "kind", "b"); err != nil || !ok {
-		t.Fatalf("delete: %v %v", ok, err)
+	if missing, err := w.Delete(ctx, "kind", "b"); err != nil || len(missing) != 0 {
+		t.Fatalf("delete: missing %q, %v", missing, err)
 	}
 	if got, _ := ro.Exceptions(ctx, "kind"); len(got) != 1 || got[0].ID != "d" {
 		t.Fatalf("after delete: %+v", got)
@@ -621,6 +619,84 @@ func ExceptionsPutTogether(t *testing.T, newDB NewDB) {
 	if got := ids(); !slices.Equal(got, []string{"b", "c"}) {
 		t.Fatalf("a put of b and c left exceptions %q", got)
 	}
+}
+
+// ExceptionsDeletedTogether deletes three exceptions at once. While the
+// database refuses the last, and with an id that no exception or only another
+// cluster's has, every one of them stays. Without those they go, and only
+// they do.
+func ExceptionsDeletedTogether(t *testing.T, newDB NewDB) {
+	ctx := context.Background()
+	target := newDB(t)
+	var kept []rbac.Exception
+	for i, id := range []string{"a", "b", "c", "d"} {
+		scope, err := rbac.PermissionScope(i, "get", "", "secrets", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, exception(id, scope, time.Time{}))
+	}
+	other := exception("x", rbac.BindingScope(), time.Time{})
+	other.Cluster = "prod"
+	putExceptions(t, target, append(kept, other)...)
+	w, err := store.OpenExceptionWriter(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	holds := func(after string, want []rbac.Exception) {
+		t.Helper()
+		if got := stateOfCluster(t, target, "kind").Exceptions; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s left exceptions\n %+v\nwant\n %+v", after, got, want)
+		}
+		if got := stateOfCluster(t, target, "prod").Exceptions; !reflect.DeepEqual(got, []rbac.Exception{other}) {
+			t.Fatalf("%s left the other cluster's exceptions %+v", after, got)
+		}
+	}
+
+	allow := refuseDelete(t, target, "c")
+	if missing, err := w.Delete(ctx, "kind", "a", "b", "c"); err == nil || !strings.Contains(err.Error(), "refused by the test") {
+		t.Fatalf("a delete the database refuses: missing %q, %v", missing, err)
+	}
+	holds("a refused delete", kept)
+	allow()
+
+	if missing, err := w.Delete(ctx, "kind", "a", "x", "b", "nosuch", "c"); err != nil || !slices.Equal(missing, []string{"nosuch", "x"}) {
+		t.Fatalf("a delete with ids the cluster lacks: missing %q, %v; want nosuch and x", missing, err)
+	}
+	holds("a delete with ids the cluster lacks", kept)
+
+	if missing, err := w.Delete(ctx, "kind", "c", "a", "b", "a"); err != nil || len(missing) != 0 {
+		t.Fatalf("delete of c, a, b and a again: missing %q, %v", missing, err)
+	}
+	holds("a delete of a, b and c", kept[3:])
+}
+
+// refuseDelete makes the database at target fail a delete of the exception id
+// until allow is called.
+func refuseDelete(t *testing.T, target, id string) (allow func()) {
+	t.Helper()
+	driver, create, drop := "sqlite", `CREATE TRIGGER refuse BEFORE DELETE ON exceptions WHEN OLD.id = '%s'
+		BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`, `DROP TRIGGER refuse`
+	if store.IsPostgres(target) {
+		driver, create, drop = "postgres", `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+			AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
+			CREATE TRIGGER refuse BEFORE DELETE ON exceptions FOR EACH ROW WHEN (OLD.id = '%s') EXECUTE FUNCTION refuse()`,
+			`DROP TRIGGER refuse ON exceptions`
+	}
+	db, err := sql.Open(driver, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.ExecContext(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(fmt.Sprintf(create, id))
+	return func() { t.Helper(); exec(drop) }
 }
 
 // BenchmarkFlush reports the median time of one flush of 400 and of 5,000

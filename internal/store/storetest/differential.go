@@ -71,8 +71,8 @@ func StoresAgree(t *testing.T, newA, newB NewDB) {
 				both("put", func(i int) error { return exceptions[i].Put(ctx, e) })
 			case 1:
 				if len(ids) > 0 {
-					id := ids[rng.IntN(len(ids))]
-					both("delete", func(i int) error { _, err := exceptions[i].Delete(ctx, cluster, id); return err })
+					some := []string{ids[rng.IntN(len(ids))], ids[rng.IntN(len(ids))]}
+					both("delete", func(i int) error { _, err := exceptions[i].Delete(ctx, cluster, some...); return err })
 				}
 			case 2:
 				from, to := pick(sources), pick(sources)

@@ -654,14 +654,10 @@ func (s *pgStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Except
 	return err
 }
 
-func (s *pgStore) Delete(ctx context.Context, cluster, id string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = $1 AND id = $2`, cluster, id)
+func (s *pgStore) Delete(ctx context.Context, cluster string, ids ...string) ([]string, error) {
+	missing, err := deleteExceptions(ctx, s.db, `DELETE FROM exceptions WHERE cluster = $1 AND id = $2`, cluster, ids)
 	if undefinedTable(err) {
-		return false, nil
+		return ids, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return missing, err
 }

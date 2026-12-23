@@ -181,7 +181,7 @@ func TestExceptionsInABatch(t *testing.T) {
 	if w := send(h, "DELETE", "/api/v1/exceptions?id=NOSUCH&id=bad-id", ""); w.Code != http.StatusNotFound || s.Exceptions.written() != 1 {
 		t.Errorf("DELETE of unknown ids: %d %s, %d writes", w.Code, w.Body, s.Exceptions.written())
 	}
-	if w := send(h, "DELETE", "/api/v1/exceptions?id="+made[0].ID+"&id="+made[1].ID+"&id=NOSUCH", ""); w.Code != http.StatusNoContent {
+	if w := send(h, "DELETE", "/api/v1/exceptions?id="+made[0].ID+"&id="+made[1].ID, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("batch DELETE: %d %s", w.Code, w.Body)
 	}
 	if got := listed(t, h); len(got) != 0 || s.Exceptions.written() != 2 {

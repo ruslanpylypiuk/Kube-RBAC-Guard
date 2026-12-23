@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
@@ -198,14 +199,38 @@ func (s *sqliteStore) insertException(ctx context.Context, tx *sql.Tx, e rbac.Ex
 	return err
 }
 
-func (s *sqliteStore) Delete(ctx context.Context, cluster, id string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM exceptions WHERE cluster = ? AND id = ?`, cluster, id)
-	if noTable(err) {
-		return false, nil
-	}
+// deleteExceptions runs query, a DELETE of one exception by cluster and id,
+// for every id in one transaction, and commits it only if each found one.
+func deleteExceptions(ctx context.Context, db *sql.DB, query, cluster string, ids []string) (missing []string, err error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	defer tx.Rollback()
+	// In order, so that two deletes of the same rows cannot deadlock.
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
+		res, err := tx.ExecContext(ctx, query, cluster, id)
+		if err != nil {
+			return nil, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return missing, nil
+	}
+	return nil, tx.Commit()
+}
+
+func (s *sqliteStore) Delete(ctx context.Context, cluster string, ids ...string) ([]string, error) {
+	missing, err := deleteExceptions(ctx, s.db, `DELETE FROM exceptions WHERE cluster = ? AND id = ?`, cluster, ids)
+	if noTable(err) {
+		return ids, nil
+	}
+	return missing, err
 }

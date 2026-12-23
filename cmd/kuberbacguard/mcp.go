@@ -272,7 +272,8 @@ func (s *mcpSource) Add(ctx context.Context, cluster string, x mcpserver.NewExce
 
 func (s *mcpSource) Remove(ctx context.Context, cluster, id string) (found bool, err error) {
 	err = s.write(func(w store.ExceptionWriter) error {
-		found, err = w.Delete(ctx, cluster, id)
+		missing, err := w.Delete(ctx, cluster, id)
+		found = err == nil && len(missing) == 0
 		return err
 	})
 	return found, err

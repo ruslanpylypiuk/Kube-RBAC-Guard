@@ -91,9 +91,10 @@ type ExceptionWriter interface {
 	// so excepting the same thing again changes its end and reason rather
 	// than adding a second exception to remove.
 	Put(ctx context.Context, es ...rbac.Exception) error
-	// Delete removes the cluster's exception id and reports whether it
-	// existed.
-	Delete(ctx context.Context, cluster, id string) (bool, error)
+	// Delete removes the cluster's exceptions with the ids in one
+	// transaction, so a failed delete removes none. Nor does one that names
+	// an id the cluster does not have: it returns those ids as missing.
+	Delete(ctx context.Context, cluster string, ids ...string) (missing []string, err error)
 	Close() error
 }
 

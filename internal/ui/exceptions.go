@@ -79,32 +79,22 @@ func (x *Exceptions) put(ctx context.Context, list []rbac.Exception) error {
 	return nil
 }
 
-// remove deletes the exceptions with the ids and returns those it found.
-func (x *Exceptions) remove(ctx context.Context, ids []string) ([]string, error) {
+// remove deletes the exceptions with the ids, all or none: none when some
+// are missing, which it returns.
+func (x *Exceptions) remove(ctx context.Context, ids []string) (missing []string, err error) {
 	w, err := store.OpenExceptionWriter(x.DB, store.PasswordFile(x.PasswordFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return ids, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer w.Close()
-	var found []string
-	defer func() {
-		if len(found) > 0 {
-			x.writes.Add(1)
-		}
-	}()
-	for _, id := range ids {
-		ok, err := w.Delete(ctx, x.Cluster, id)
-		if err != nil {
-			return found, err
-		}
-		if ok {
-			found = append(found, id)
-		}
+	missing, err = w.Delete(ctx, x.Cluster, ids...)
+	if err == nil && len(missing) == 0 {
+		x.writes.Add(1)
 	}
-	return found, nil
+	return missing, err
 }
 
 // ExceptionRequest is the body of POST /api/v1/exceptions. It lapses after
@@ -360,10 +350,9 @@ func (s *Server) deleteException(w http.ResponseWriter, r *http.Request, user st
 }
 
 // deleteExceptions removes the exceptions named by the id parameters,
-// DELETE /api/v1/exceptions?id=A&id=B, and answers 404 only when none of
-// them was found.
+// DELETE /api/v1/exceptions?id=A&id=B, all or none.
 func (s *Server) deleteExceptions(w http.ResponseWriter, r *http.Request, user string) {
-	ids := r.URL.Query()["id"]
+	ids := slices.Compact(slices.Sorted(slices.Values(r.URL.Query()["id"])))
 	if len(ids) == 0 || len(ids) > maxBatch {
 		jsonError(w, http.StatusBadRequest, fmt.Sprintf("name between 1 and %d exceptions with id=", maxBatch))
 		return
@@ -371,24 +360,28 @@ func (s *Server) deleteExceptions(w http.ResponseWriter, r *http.Request, user s
 	s.removeExceptions(w, r, user, ids)
 }
 
+// removeExceptions removes the exceptions with the ids, or answers 404 with
+// the missing ones and removes none.
 func (s *Server) removeExceptions(w http.ResponseWriter, r *http.Request, user string, ids []string) {
-	if !slices.ContainsFunc(ids, validID) {
-		jsonError(w, http.StatusNotFound, "no such exception")
+	missing := slices.DeleteFunc(slices.Clone(ids), validID)
+	if len(missing) == 0 {
+		var err error
+		if missing, err = s.Exceptions.remove(r.Context(), ids); err != nil {
+			s.Logf("exception: %v", err)
+			jsonError(w, http.StatusInternalServerError, "could not remove the exception: "+err.Error())
+			return
+		}
+	}
+	if len(missing) > 0 {
+		msg := "no such exception"
+		if len(ids) > 1 {
+			msg = fmt.Sprintf("no exception has %d of the %d ids, so none was removed", len(missing), len(ids))
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": msg, "missing": missing})
 		return
 	}
-	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !validID(id) })
-	found, err := s.Exceptions.remove(r.Context(), ids)
-	for _, id := range found {
+	for _, id := range ids {
 		s.Logf("exception %s removed by %q", id, user)
-	}
-	if err != nil {
-		s.Logf("exception: %v", err)
-		jsonError(w, http.StatusInternalServerError, "could not remove the exception: "+err.Error())
-		return
-	}
-	if len(found) == 0 {
-		jsonError(w, http.StatusNotFound, "no such exception")
-		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
