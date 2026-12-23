@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)) and a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
+Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)), a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)) and a date for every rule and binding subject ([phase 7](#phase-7-date-rules-and-binding-subjects)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
 
 The worst failure is a false `Unused`: it tells someone to delete a permission that is in use. Every design choice below prefers `Unobservable` over a guess.
 
@@ -1600,7 +1600,7 @@ No run settles these. Each has a recommendation, and the plan above assumes it.
 ### Out of scope for phase 6
 
 - File mode on Postgres, a claim on the cursor row, and `store.Remote`.
-- A rule added to a role that existed before the window. It reads `Unused` while the collector runs, because Kubernetes dates the role and not the rule, and `lifetimeReason` reads the creation time. Trunk has this hole, and the lag rule closes it only for a log that stopped. The premise to test first on a cluster: the latest `managedFields` time of the role moves when a rule changes.
+- A rule added to a role that existed before the window. It reads `Unused` while the collector runs, because Kubernetes dates the role and not the rule, and `lifetimeReason` reads the creation time. Trunk has this hole, and the lag rule closes it only for a log that stopped. The premise to test first on a cluster: the latest `managedFields` time of the role moves when a rule changes. This is [phase 7](#phase-7-date-rules-and-binding-subjects), where the premise was tested and does not hold for what the tool reads later.
 - A kube context per cluster in `serve`.
 - Exceptions across clusters, per-viewer or per-cluster access, and row-level security.
 - More than one `serve` replica.
@@ -1632,6 +1632,473 @@ The PR ids changed with this revision. The draft's 6.1 is now 6.7, 6.2 is 6.8 an
 | E: two collectors that start together on a new SQLite file lose one | Fixed as its own PR (6.1). A transaction around the schema was tried for this revision and does not fix it |
 | N: `MergeWindow` gives a different gap list for the same gaps in another order | Fixed as its own PR (6.2). The property test of 6.8 rests on it |
 | The UI Service's selector matches the collector's pods | Dropped by the review. Trunk's Services use named target ports |
+
+## Phase 7: date rules and binding subjects
+
+Goal: a permission that was added inside the window never reads `Unused`. Kubernetes dates a Role and a binding. It dates no rule and no subject. So a rule added to an old Role an hour ago has the whole window behind it on paper, and nobody had the whole window to use it. This phase gives every rule and every binding subject a date of its own. The collector records when it first read each. Where no collector was reading, the object's own `managedFields` time stands in, and the report says how much rests on it.
+
+Status: planned. 7.1 is being built as this plan is written. The premise that phase 6 left open was tested on 23 Dec 2026 and does not hold in the form the tool needs ([what Kubernetes dates](#what-kubernetes-dates)). The history below was run as a simulation and measured for size. Nothing of 7.2 to 7.6 is built, and no review of this design has happened yet ([review record](#review-record-7)).
+
+### The hole
+
+`lifetimeReason` compares the window's start with the later of two creation times, the binding's and the role's. An edit moves neither.
+
+| Change inside the window | Trunk reads | Why that is wrong |
+|---|---|---|
+| A rule added to an existing Role or ClusterRole | `Unused` | It was held for an hour of a 7 day window |
+| A verb, a resource, an API group or an object name added to an existing rule | `Unused` | The same |
+| A subject added to an existing RoleBinding or ClusterRoleBinding | `Unused`, for every rule of the role | That subject has held the role for an hour |
+| A child ClusterRole gains a rule, and the aggregation controller copies it into `admin` | `Unused`, for everyone bound to `admin` | The same |
+| A Role or a binding deleted and created again | `Unobservable` | Nothing. The creation time moved |
+
+The audit-lag hold of 6.6 covers a log that stopped. This is the other case: the collector runs, the log is current, and the grant is new.
+
+### What Kubernetes dates
+
+Phase 6 named the premise to test: the latest `managedFields` time of a role moves when a rule changes. Tested on 23 Dec 2026 on kind, Kubernetes 1.35.0 and 1.31.14, with the kubectl of each version, Helm 3.19.4 and 4.3.3, client-go 0.37.4 and Flux's `ssa` package 0.87.0. Role and ClusterRole gave the same result in every row, and so did both versions. The scripts are throwaway and are not in the tree.
+
+| Probe | Result |
+|---|---|
+| A write that changes the rules | The latest time moves. Every scripted case: `kubectl apply`, `edit`, `patch`, `replace`, a Go client, Helm, Flux, Argo CD, the aggregation controller. 15,998 of 15,998 rule changes in random writes |
+| A subject added to a binding | The latest time moves |
+| The same content applied again | No write is stored. The time stays |
+| A label or an annotation alone, such as a Helm chart version label | The time moves, and no rule changed |
+| `kubectl apply` adds a rule, then `kubectl apply --server-side` with the same file, on a role first made server-side | **The time goes back** to the first apply. Nothing shows the change |
+| The same, on a role last changed client-side | The time is gone. The only entries have none |
+| Flux applies a rule that `kubectl edit` had added | **The time goes back** to Flux's previous apply |
+| One manager adds a rule, a second applies the same rules, the first withdraws | **The time goes back** to the second manager's |
+| `kubectl replace` twice from a saved copy that carries old `managedFields` | **The time goes back** at the second replace |
+| A patch sets `managedFields` to `[{}]` or `[]` | Gone, and no later write is tracked until the next server-side apply |
+| `kubectl get -o yaml`, the command the tool names for `--snapshot-file` | No `managedFields`: 0 of 179 objects on 1.35. It needs `--show-managed-fields` |
+| `generation` | Never set on these four kinds |
+
+A late time proves that something changed. An old time proves nothing. As the only date it still gives a false `Unused`, and it doubts every role that a Helm upgrade relabels.
+
+### Where the date comes from
+
+| Option | For | Against | Verdict |
+|---|---|---|---|
+| A. The object's own time: the later of creation and the latest `managedFields` time | No store, no collector. It moves at every rule change | A later write sets it back. A label change moves it | Kept as the fallback (7.1) |
+| B. The list's `resourceVersion` at the window's start, and doubt for every object with a higher one | It never went back in the random writes | It flags every label change. The window's start moves with the idle preset. Kubernetes documents the comparison from 1.35 only | Rejected |
+| C. Each collector keeps in memory when it first saw a rule, and the store keeps the earliest | A merge that works in any order, as `MergeWindow` does | A collector that missed a removal puts the old date back. Measured below | Rejected |
+| D. A history in the store. Every read is folded into it, in the order the reads began | A rule seen absent and then present is dated by the read that found it, whoever read | It reaches no further back than the first read, and not across a stretch with no read | Chosen |
+| E. A row per rule | Plain SQL | 257,300 rows for 15,400 objects. Nearly all carry their object's date | Rejected. One body per cluster |
+| F. Every snapshot kept, as a log of RBAC over time | It could answer more than dates | It grows with time. Only the dates are needed | Rejected |
+| G. A watch on the four kinds | It sees a rule removed and added back between two reads | The chart's role is list-only, and a watch needs a reconnect path of its own | Later |
+| H. The audit log's own record of writes to RBAC objects | It cannot be set back, and it is on the window's clock | At Metadata level a write that changes nothing looks like one that does. Untested | Later, premise first ([out of scope](#out-of-scope-for-phase-7)) |
+
+Chosen: **D**, with **A** where D does not reach. The collector lists all four kinds at start and every 5 minutes already (`refreshSnapshot`). So D needs no new request, no new permission and no chart change.
+
+### Measured for phase 7
+
+Run on 23 Dec 2026 on a 4 vCPU VM, about five times slower than the laptop of phase 6, Go 1.27.5. The prototype is throwaway and is not in the tree.
+
+The fold as a simulation. A cluster of 40 roles changes about once a minute: a role is created, deleted, or created again under its name, a permission is added or removed, a label is written. One change in five removes a permission and adds it back, two thirds of those within two minutes, which is far more often than a real cluster does it. Collectors read every 5 minutes, restart, write up to 400 seconds late, and all stop at once about 29 times in 14 days. After every read, the date of every permission in the history is compared with the time it was really last added. Each row is 40 runs of 14 days.
+
+| Collectors | The object's own time | Reads folded | Stale reads dropped | Dated too early: removed and added back between two reads | Dated too early: the own time was wrong across a stretch with no read | Dated too early: any other way |
+|---|---|---|---|---|---|---|
+| 1 | Always moves | 121,201 | 636 | 54,907 | 0 | 0 |
+| 2 | Always moves | 240,112 | 3,542 | 46,559 | 0 | 0 |
+| 3 | Always moves | 359,432 | 7,147 | 39,426 | 0 | 0 |
+| 1 | Set back or removed 146,588 times | 121,814 | 560 | 55,378 | 850 | 0 |
+| 3 | Set back or removed 146,517 times | 359,116 | 7,117 | 39,471 | 803 | 0 |
+
+The same runs with option C, dates from each collector's memory and the earliest kept:
+
+| Collectors | Dated too early: any other way |
+|---|---|
+| 1 | 6,522 |
+| 2 | 26,041 |
+| 3 | 36,713 |
+
+Size. The RBAC of a new kind cluster, v1.35.0: 72 ClusterRoles, 58 ClusterRoleBindings, 12 Roles and 12 RoleBindings, 441,130 bytes of JSON with `managedFields`. The larger clusters are copies of it under other names and UIDs. One copy is longer than gzip's window, so the copies compress as one does (inferred).
+
+| Cluster | Objects | Permissions and subjects | History body | Gzipped | Fold of a read that changes nothing | Gzip |
+|---|---|---|---|---|---|---|
+| kind | 154 | 2,573 | 76,738 bytes | 8,985 bytes | 1 ms | 3 ms |
+| 100 copies | 15,400 | 257,300 | 7.8 MB | 872 KB | 93 ms | 123 ms |
+| 650 copies | 100,100 | 1,672,450 | 50.5 MB | 5.7 MB | 786 ms | 886 ms |
+
+What the numbers decide:
+
+- The order of the folds is the design. The earliest date from several memories makes a newer rule look older, with one collector too.
+- The two ways the fold dates too early are the two it is expected to have. Both are stated limits: [a rule gone and back between two reads](#the-fold), and [an own time that is wrong where nobody read](#where-the-history-does-not-reach).
+- One body per cluster is enough. On kind it is 8,985 bytes, where the stored snapshot of 6.13 is 12,438.
+- A fold takes too long to hold the cluster's lock, which every flush waits for. It runs outside the lock.
+
+### Data shapes added
+
+```
+Atom          the smallest thing an object grants, compared byte for byte
+              Role, ClusterRole     {verb, apiGroup, resource, resourceName}   resourceName "" when the rule names none
+                                    {verb, nonResourceURL}
+              binding               {kind, namespace, name}    the subject as ExpandGrants reads it (bindingSubject)
+
+OwnTime       what the object itself tells                      7.1 adds it to internal/analyze, 7.2 moves it to internal/rbac
+              changed   the later of creationTimestamp and the latest managedFields time
+              known     false without managedFields, and when no entry that owns f:rules
+                        (for a binding, f:subjects) has a time
+
+Read          {began, at, objects[] {ref, uid, part, own OwnTime}}
+              began     when the list began. It orders reads
+              at        when the read is folded. It dates what the read finds new. A file has none
+              part      the rules of a role, or the subjects of a binding
+
+History       {from, checkedAt, gap, changes, unmoved, objects[]}    one per cluster
+              from        when a collector first read this cluster's RBAC
+              checkedAt   began, of the last read folded
+              gap         of the collector that folded last. A reader has no refresh of its own and uses this one
+              changes     how often a collector saw the atoms of an object change between two reads
+              unmoved     how many of those changes the object's own time does not show
+ObjectHistory {ref, uid, watched, since, part, later[]}
+              uid         another UID under the same name is another object, and starts again
+              watched     the first read of the latest unbroken run of reads that found the object.
+                          From here on its dates rest on reads alone
+              since       from when every atom that is not in later is held, as far as anyone knows
+              part        as last read, so that the next read can tell what is new
+              later[]     {atom, since}    the atoms first read after since
+
+Date          {at, by}   by: read    a read found it new
+                             own     the object's own time, over a stretch nobody read
+                             none    no time of any kind. It is before no start
+rbac.Fold(h History, r Read, gap) History      pure, beside ExpandGrants. The only code that dates
+History.Held(ref, atom) Date
+
+table history   cluster PK, from_at, checked_at, gap, sha256, changes, unmoved, body (gzipped JSON of objects[])
+                sha256 covers ref, uid and part of every object
+store.Writer    Observe(read, snapshot?)    in place of PutSnapshot. Every collector that reads RBAC calls it
+store.Reader    += History(cluster) (History, found)
+store.UsageAfter    the window, then RBAC, then the usage, then the history
+store.Export    += History
+
+analyze.Options += History      already folded with the reader's own read
+rbac.Permission += heldSince Date    only on a permission that is Unobservable for its date
+report.Report   += dating {from, weak, weakUntil, changes, unmoved}
+                weak        the Unused permissions with a binding or a role watched from after the window's start
+                weakUntil   the latest such watched
+View            += dating, the same
+metrics         kuberbacguard_rbac_reads_total{result=folded|unchanged|dropped|failed}
+```
+
+### What gets a date
+
+A verdict is per permission, and a grant is a subject, a binding, a role and a rule. Two of the four can change in place: the rules of a role and the subjects of a binding. A binding's `roleRef` cannot. The API refuses the change, so a binding with another `roleRef` is another object with another UID.
+
+The dated unit is the atom. A rule is the cross product of its lists, as `expand` already makes it, times its `resourceNames`.
+
+| Question | Rule | Why |
+|---|---|---|
+| Order of the rules, a rule listed twice, one rule split in two | No effect. The atoms of an object are a set | A rule's index is not its identity. `kubectl edit` can reorder a role without granting anything |
+| A verb or a resource added to a rule | One new atom per combination it adds. The others keep their dates | Only what is new is in doubt |
+| A verb, a resource or a name removed | No new atom | A rule narrowed as the tool suggests keeps the dates of what stays |
+| Names: `resourceNames: [a]` gains `b` | One new atom per verb and resource, for `b` | A permission is dated by the latest of its atoms, so it reads as new until `b` has had a window |
+| A rule gains names where it had none, or loses them all | New atoms either way | The atom with no name means every name. A rule narrowed to names reads as new for one window. That is doubt, not harm |
+| Spelling: case, a trailing `*`, `""` against `core` | Compared byte for byte | Folding two spellings into one would give the newer one the older date |
+| An aggregated ClusterRole | Dated as it is read, by the rules the controller wrote into it | A rule that a child gains is new in the parent at the first read after the controller copied it. The parent's own time moves with that write too |
+| A subject spelled twice, or in a way the authorizer ignores | One atom, or none, as `bindingSubject` reads it | The date must join the grant that `ExpandGrants` makes |
+| An object deleted and created again under its name | Another UID. Every date starts again | `creationTimestamp` says the same, and both are checked |
+
+A permission of a grant is held since the latest of four dates: the subject's in the binding, the binding's creation, the role's creation, and the latest among the atoms of that permission in the role.
+
+### The fold
+
+`Fold` takes the stored history and one read and returns the next history. A read is *watched* when the read before it began at most `gap` earlier. The gap is three `--snapshot-refresh` intervals, 15 minutes by default, so one or two failed lists leave no hole. Every other read ends an *unread stretch*: the first read of a cluster, and the first after a collector was down or could not reach the API.
+
+A watched read:
+
+1. An object the history lacks, or has under another UID, is new. `since` and `watched` are this read.
+2. An atom the history lacks goes into `later`, dated by this read.
+3. An atom the read lacks leaves the history. Added back later, it is new.
+4. An object the read lacks leaves the history.
+5. Everything else keeps its date. The object's own time is not consulted, so a label change causes no doubt.
+
+A read that ends an unread stretch cannot know what happened in it. Rules 3 and 4 still apply. For the rest it asks each object's own time once, and stores the answer:
+
+6. An object the history lacks is dated by its own time when it has one, and by this read when it has none. At a cluster's first read that is every object. `watched` is this read.
+7. An object the history knows, with the same atoms and an own time that is known and not after `checkedAt`, keeps its dates. Only `watched` moves to this read. Its own time vouches for the stretch.
+8. An object whose own time is known and after `checkedAt` was written in the stretch. It is dated again as a whole, by that time. `later` is emptied, and `watched` is this read.
+9. An object with no usable own time, or whose atoms changed while its own time says that nothing did, is dated again as a whole, by this read. A time that missed a change the history saw is not used.
+
+Rules 3 and 5 hold the answer to "removed and added back". A collector that sees the rule gone drops it, and the read that finds it again dates it. What no read sees is a rule gone and back between two watched reads, at most 15 minutes apart. It keeps its old date. That is the resolution of the history, and the first limit the simulation shows. The alternative is to doubt every object whose own time moved between two reads, which brings back the doubt after every Helm upgrade.
+
+A collector that restarts loses nothing, because the history is in the store. Its next read is folded onto what the store holds. If it was down for more than the gap, and no other collector of the cluster read meanwhile, that read ends an unread stretch.
+
+### Several collectors of one cluster
+
+Webhook replicas read the same API at different moments. The history must not depend on who read.
+
+- **The history lives in the store, never in a collector.** A collector that kept its own dates would write back the date of a rule that another collector saw removed. That is option C, measured above.
+- **Reads are folded in the order they began.** The store drops a read that began before the last one folded, as it drops such a snapshot today. A dropped read counts as a read that was never made. The history is then what the other reads give, and those are at most the gap apart.
+- **A hole is the cluster's.** `checkedAt` is the last read by any collector. One collector's restart leaves no hole while another reads.
+- **One clock.** `began` and `at` are the database's time, as for snapshots. Two collectors with different clocks still fold in one order.
+- **The fold runs outside the lock.** A collector reads the stored `sha256`, `checked_at` and body, folds in memory, and writes under the cluster's lock only if `checked_at` is still the one it read. Otherwise it folds again onto the new state, or drops its read when that is now the older one.
+- **A read that changes nothing writes no body.** When `sha256` matches and the read is watched, `checked_at` and `gap` move in one statement.
+
+A collector with `--no-snapshot` reads no RBAC and folds nothing. A collector built before 7.3 does the same. Either may run beside one that folds.
+
+`Observe` checks the cluster's identity as a flush does. A read with no identity is not folded and is logged. That takes a cluster with no ClusterRole `cluster-admin` and no `--cluster-uid`.
+
+### Where the history does not reach
+
+| Stretch | What dates the atoms | Stored |
+|---|---|---|
+| Before the first read: the backlog of a file, `--since` in eks mode, the weeks a store collected before 7.3 | Each object's own time, asked at the first read | Yes |
+| A hole: no collector read for more than the gap | Own time, asked at the first read after it | Yes |
+| From the history's last read to the reader's own, when that is longer than the history's `gap` | Own time, asked by the reader | No. The collector asks again at its next read |
+| No history at all: `--no-snapshot`, a store that no 7.3 collector wrote | Own time. The reader folds its one read into an empty history, which is 7.1's rule | No |
+| `--snapshot-file` | Own time, when the file has `managedFields`. A file has no read time, so it always ends an unread stretch | No |
+
+The own time is asked once, at the read that ends the stretch. A label written a week later cannot raise a doubt about that stretch, and a write that sets the time back later cannot remove one.
+
+An object with no usable own time is dated by the read that found it. With 7.1 alone such a role reads `Unobservable` until its rules next change. With the history it reads so until the read is older than the window's start, which is one idle threshold later on the page.
+
+What this can miss is the second limit the simulation shows. A rule added in an unread stretch, whose time a later write in the same stretch set back, is dated too early. The premise run lists the sequences. The report counts the permissions that rest on it, and the history counts how often this cluster's own times failed to move ([the confidence line](#what-the-operator-sees-in-phase-7)).
+
+### Clocks
+
+A date is compared with the window's start, and the two come from different clocks.
+
+- The window is the API server's clock: `stageTimestamp`.
+- A date `by: read` is the database's time when the read was folded. That is later than the list, which dates later.
+- A date `by: own` is a `managedFields` time or a creation time. The API server wrote it, so it is on the window's clock already.
+- No date `by: read` is earlier than the stored window's `end` at the fold. A database clock that is behind the API server's is corrected up to the audit lag, because the log already holds events later than that clock.
+- A reader's own read is dated by the reader's clock, or by `checked_at` for stored RBAC.
+- What is left: a database clock that is x behind hides at most x, and less than the lag. That is the limit the audit-lag rule already states.
+
+A collector that reads a backlog dates what it finds by the time it reads, not by the events it is reading. A rule first read today is new today, whatever the log's date.
+
+### The store of the history
+
+One table in both stores, and no change to any other:
+
+```sql
+CREATE TABLE IF NOT EXISTS history (
+	cluster    TEXT   NOT NULL PRIMARY KEY,
+	from_at    BIGINT NOT NULL,
+	checked_at BIGINT NOT NULL,
+	gap        BIGINT NOT NULL,
+	sha256     BLOB   NOT NULL,
+	changes    BIGINT NOT NULL,
+	unmoved    BIGINT NOT NULL,
+	body       BLOB   NOT NULL
+);
+```
+
+On Postgres the text is `COLLATE "C"` and the blobs are `BYTEA`, by `postgresDDL`, as for every table.
+
+- **Migration.** The collector creates the table at start, as it creates the others. Nothing is backfilled. `meta.min_version` does not move, since an older binary ignores the table.
+- **An old store.** It has no table, and a reader finds no history. Verdicts are 7.1's. The first read of a 7.3 collector starts the history with every object dated by its own time. One idle threshold later the page rests on reads alone.
+- **An old reader on a new store** ignores the table and gives the verdicts of its own version.
+- **A table the login may not read is an error**, as for `meta`. It is not "no history". A reader that fell back in silence would call `Unused` what the collector saw added. On Postgres the guide's reader logins need `SELECT` on `history`, and the retired cluster's SQL gains the table.
+- **`copy`** carries the history with the usage and the window, in the same export transaction. The dates are times, so they mean the same in the target. The first read there is watched when the move took less than the gap. A stored snapshot is still left behind.
+- **Retention.** Nothing in the history grows with time. An object or an atom that leaves the cluster leaves the history at the next read, and `later` never holds more atoms than the object has. No pruning is needed.
+- **Size.** 8,985 bytes on kind, and 872 KB for 15,400 objects. The body is written only when RBAC changed, and read only then.
+- **Stored snapshots.** A collector with `--publish-snapshot` folds and stores the snapshot in one transaction. The stored RBAC is then the history's last read.
+
+### Readers and the read order
+
+`UsageAfter` reads the window, then RBAC, then the usage. That order stays, and the history comes last.
+
+| Step | Why it is there |
+|---|---|
+| 1. The window | Cheap. Nothing is compared while it credits no request |
+| 2. RBAC | Before the usage. RBAC read after it could hold a grant first used between the two reads |
+| 3. The usage and its window | One transaction, as today |
+| 4. The history | A history read later can only date an atom later, or lack it. An atom the history lacks reads as new |
+
+Read before RBAC, a history could hold the old date of a rule that was removed and added back just before the RBAC was read. Read last, it has had every fold up to that moment.
+
+The reader then folds its own read into the history in memory, and passes the result to `Analyze`, which still has no clock. Given no history, `Analyze` folds the snapshot into an empty one with no read time.
+
+| Reader | Its read | The fold |
+|---|---|---|
+| `report`, `generate`, `mcp`, `serve`, live RBAC | Now, by the reader's clock | Watched, when the history's last read is within its `gap`. `--max-rbac-age` is not that limit: it bounds the age of stored RBAC, and `report` has none for live RBAC. An atom the history lacks was added since, and is new |
+| `--rbac stored`, `serve --all-clusters`, the fleet summaries | `checked_at` of the stored snapshot | Nothing to fold when one transaction wrote both. Otherwise as above |
+| `--snapshot-file` | No time | Always the end of an unread stretch. A file without `managedFields` gives `by: none`, so nothing in it reads `Unused`, as in 7.1 |
+| Any reader, no history | Its own | The first read of an empty history. This is 7.1, by the same code |
+
+`serve` reads the history with its other inputs, once per refresh. With `--all-clusters` it is part of a cluster's inputs and falls under `--clusters-in-memory`.
+
+### Verdicts and reasons
+
+The order of the decision does not change. A date is one more reason the log could have missed a use, so it is checked at step 2, before an exception and before the hold. An exception never hides it. `Redundant` needs a grant with no reason, as today.
+
+A date is after the window's start, or is `by: none`, in one of two ways:
+
+| What is new | Reason is about | Reads `Unobservable` |
+|---|---|---|
+| The subject in its binding, or the binding or the role as a whole: created, first read, or last changed by its own time, inside the window | The whole grant, as `lifetimeReason` is today | Every permission of the grant that was not used |
+| Some atoms of the role, in `later` | Those permissions alone | Only they. The rest of the rule keeps its verdicts |
+
+`Used` stays `Used` at any age. The start is the one `Recent` set, so on the page a rule added eight days ago is old under the 7 day threshold.
+
+The reasons, each with the time and how much of the window is left:
+
+- `list configmaps was first read in Role demo/grows at 2026-12-23T10:05:00Z, so it was held for only 2h of the 7d window`
+- `ServiceAccount demo/late was first read in RoleBinding demo/joined at ..., so it held this grant for only 2h of the 7d window`
+- `Role demo/grows last changed at ..., maybe in its rules, so this grant may have existed for only 2h of the 7d window`. This is 7.1's, for a date `by: own`.
+- `Role demo/undated was first read at ..., and has no time for its rules in managedFields, so this grant may have existed for only 3d of the 7d window`
+- `RoleBinding demo/excess was created at ...`. This is trunk's, unchanged.
+
+The observability table gains two rows:
+
+| Match | Why |
+|---|---|
+| every permission of a grant whose subject was first read in its binding after the window's start, or whose binding or role was first read, or last changed by its own time, after it | The subject held the grant for only part of the window. The reason says how long |
+| a permission first read in its role after the window's start | It was held for only part of the window. The other permissions of the rule keep their verdicts |
+
+### What the operator sees in phase 7
+
+- **`report`.** The reason, in the rule's details. JSON carries `heldSince {at, by}` on each such permission, so a script can tell when it can first be judged: `at` plus the idle threshold.
+- **The confidence line.** Present only while `weak` is above 0: `37 of the 41 permissions that read Unused are dated by the managedFields of their role or binding for the part of the window before 21 Dec 09:14 UTC, when a collector began to read them. A later write can set that time back, and such a permission may be newer than it reads. Since 21 Dec the collector saw 214 changes of rules or subjects, and in 3 of them that time did not move.` With no history the line is 7.1's.
+- **The page.** A permission that is `Unobservable` for its date says so on its chip and in the panel, with the day it can first be judged: "First read 2h ago. It can read unused from 30 Dec." A quiet strip, like the short-window one, carries the confidence line while `weak` is above 0. It is not in `dataLoss`, because no activity is missing.
+- **The central page and the fleet overview** date from the same history, read with each cluster's inputs. A card's counts follow its default view, so they need no change.
+- **MCP.** The tools return the same findings and confidence lines. The server's instructions gain one sentence: a permission that is `Unobservable` for its date can be asked about again after `heldSince` plus the threshold.
+- **`generate`.** A date about the whole grant names no part, so phase 5's rule holds: the binding is not replaced, and the identity stays in it under `keep`. A permission that is new in an old role is carried into the new role as it is, names and wildcards included, with verdict `Unobservable` and its reason as the comment. That is narrower than keeping the whole binding. Generating again after a full window narrows it or drops it.
+- **The collector.** `kuberbacguard_rbac_reads_total{result}` counts reads folded, unchanged, dropped and failed. A collector that cannot list RBAC shows there before the history has a hole.
+
+What stays as it is for one cluster on SQLite: no flag, no permission and no chart value is new. The database grows by about 9 KB on kind. The first window after the upgrade reads as 7.1 reads it.
+
+### PRs of phase 7
+
+Landing order: 7.1 to 7.6, by number. 7.1 closes most of the hole with no store. 7.2 and 7.3 build the history and change no verdict. 7.4 makes the verdicts read it. 7.5 and 7.6 follow.
+
+```mermaid
+flowchart LR
+  trunk --> q1[7.1] --> q2[7.2] --> q3[7.3] --> q4[7.4] --> q6[7.6]
+  q3 --> q5[7.5]
+```
+
+Every arrow means the later PR needs the earlier change. 7.4 and 7.5 touch no common file and may be built at the same time.
+
+| PR | Change | Needs | Files it may touch |
+|---|---|---|---|
+| 7.1 | The object's own time, where nothing better is known | none | `internal/analyze/`, `internal/report/`, `internal/kube/snapshot.go`, `cmd/kuberbacguard/`, `hack/e2e-rule-added.sh`, `README.md`, `docs/internals/verdicts.md`, `docs/plan.md` (the observability table) |
+| 7.2 | The fold, pure | 7.1 | `internal/rbac/{history.go,history_test.go}`, `internal/analyze/{analyze,lifetime}.go` |
+| 7.3 | The history in both stores | 7.2 | `internal/store/{history.go,schema.go,store.go,snapshots.go,sqlite.go,postgres.go,storetest/}`, `internal/collect/collect.go`, `internal/metrics/`, `cmd/kuberbacguard/collect.go`, `docs/deploy.md`, `docs/internals/store.md` |
+| 7.4 | Verdicts read the history | 7.3 | `internal/analyze/`, `internal/rbac/types.go`, `internal/report/`, `internal/ui/{ui,clusters}.go`, `internal/mcpserver/`, `cmd/kuberbacguard/{report,generate,mcp,serve}.go`, `charts/` (the upgrade note), `hack/e2e-rule-added.sh`, `README.md`, `docs/internals/{verdicts,window}.md`, `docs/plan.md` (the observability table) |
+| 7.5 | `copy` carries the history | 7.3 | `internal/store/copy.go` and its tests in the suite, `hack/e2e-copy.sh`, `docs/deploy.md` |
+| 7.6 | The page says what is new, and what the dates rest on | 7.4 | `internal/ui/`, `hack/e2e-ui.sh` |
+
+The rules for every box are phase 6's: the baseline first, what trunk does in every live box, one cluster at a time, and the owner ticks the boxes after the merge.
+
+#### 7.1 The object's own time, where nothing better is known
+
+- [ ] Depends on: nothing. Branches from trunk. Being built on `fix/rule-added-unobservable`.
+- [ ] Files: `internal/analyze/lifetime.go` (new) and `analyze.go`, `internal/report/` (the confidence line), `internal/kube/snapshot.go` and `cmd/kuberbacguard/` (the command the tool names), `hack/e2e-rule-added.sh` (new), `README.md`, `docs/internals/verdicts.md`, `docs/plan.md` (the observability table).
+- [ ] The change: `lifetimeReason` reads each object's own time, the later of its creation and its latest `managedFields` time, for the role and for the binding. An object with no `managedFields`, or with no time on the entry that owns its rules or its subjects, is treated as changed at the window's start. The report says what this dating can miss. The message for `--snapshot-file` names `--show-managed-fields`, and nothing reads `Unused` from a file without them.
+- [ ] You see: a rule added an hour ago reads `Unobservable`: `Role demo/grows last changed at ..., maybe in its rules, so this grant may have existed for only 1h of the 7d window`.
+- [ ] Unit: a role whose latest time is after the start, a binding the same, an object with no `managedFields`, one whose owner of `f:rules` has no time, and one whose times are all before the start, which alone reads `Unused`. Creation inside the window keeps trunk's reason.
+- [ ] Live, on kind with a real audit log: `hack/e2e-rule-added.sh`. Before a collector starts it makes four roles of one rule, each bound to a ServiceAccount of its name: `control`, `grows`, `joined` and `undated`, which is applied client-side and then server-side, so that Kubernetes no longer dates its rules. While the collector follows the log, `grows` gains a rule and the binding `joined` a second ServiceAccount, and nobody uses either. Pass: `control` reads `Unused` and the rest `Unobservable`, each with its reason. The report from stored RBAC equals the live one. A file written with `--show-managed-fields` gives the same verdicts, and from a file without them nothing reads `Unused`. Release 0.3.0 reads all of it `Unused`.
+- [ ] Perf: `report` wall time on the database of the live check, median of 10 runs, merge base measured first. Fails above the baseline plus 10%.
+- [ ] Waits for the operator's review: it changes verdicts. More reads `Unobservable`, among it every role that a Helm upgrade relabelled inside the window, until 7.4.
+
+#### 7.2 The fold, pure
+
+- [ ] Depends on: 7.1.
+- [ ] Files: `internal/rbac/history.go` and `history_test.go` (new), `internal/analyze/lifetime.go` (`OwnTime` moves to `internal/rbac`), `internal/analyze/analyze.go`.
+- [ ] The change: `Atom`, `OwnTime`, `Read`, `History`, `Date`, `Fold` and `Held`. The analysis gets its dates from the fold of its one read into an empty history, in place of 7.1's direct read of `managedFields`. No store yet.
+- [ ] You see: nothing new. Every report is 7.1's.
+- [ ] Unit: the simulation above as a property test, with one, two and three collectors. No atom is ever dated before it was last added, except a rule gone and back between two watched reads, and, with own times that lie, a change inside an unread stretch. The test counts both, and fails on any other. It fails on option C. A table test per rule of [the fold](#the-fold). Atoms: the rows of [what gets a date](#what-gets-a-date), each as a case. Every golden report of 7.1 is unchanged, and `hack/e2e-rule-added.sh` passes unchanged.
+- [ ] Live: none of its own. `hack/e2e-rule-added.sh` passes with the reports of 7.1's binary and this PR's equal.
+- [ ] Perf: `Fold` of a read that changes nothing, 15,400 objects, by `BenchmarkFold`, which this PR adds. The prototype took 93 ms on the VM. A new function has no trunk baseline, so the bound is absolute: fails above 200 ms there. `report` wall time: fails above 7.1's plus 10%.
+
+#### 7.3 The history in both stores
+
+- [ ] Depends on: 7.2.
+- [ ] Files: `internal/store/` (`history.go` new, the schema, `store.go`, `snapshots.go`, both stores, the suite), `internal/collect/collect.go`, `internal/metrics/`, `cmd/kuberbacguard/collect.go`, `docs/deploy.md` (the Postgres grants and the retired cluster's SQL), `docs/internals/store.md`.
+- [ ] The change: the `history` table, `Observe` in place of `PutSnapshot`, `Reader.History`, and the history as the last read of `UsageAfter`. Every collector that reads RBAC folds at start and at every refresh, with or without `--publish-snapshot`. The fold runs outside the lock and is written by compare and set. A read that changes nothing writes no body. No date is before the stored window's `end`. Nothing reads the history for a verdict yet.
+- [ ] You see: `kuberbacguard_rbac_reads_total` on `/metrics`. Every report is 7.1's.
+- [ ] Unit, the suite, on both stores: a history round-trips. A read that changes nothing writes no body. Two writers that fold at once leave what their reads give in the order they began. A read that began before `checked_at` changes nothing. A fold that lost the race is folded again onto the new state. A read with another cluster's identity is refused and changes nothing. `StoresAgree` compares the histories too. A store written by 0.3.0 opens, a reader finds no history in it, and the collector's start adds the table. A login without `SELECT` on `history` gets an error that names the grant. A fold that lands between the RBAC read and the history read of `UsageAfter` never dates an atom earlier. `FlushIsOneTransaction` and `ConcurrentFlushesLoseNothing` pass while a second writer folds in a loop.
+- [ ] Live: `hack/e2e-rule-added.sh` and `hack/e2e-stored.sh` pass, with reports equal to the merge base's. On kind, a collector with `--snapshot-refresh 5s` for 60s with RBAC unchanged: `result="folded"` is 1 and `result="unchanged"` is 11 or 12. Add a rule: `folded` becomes 2. Two webhook collectors on the Postgres of `hack/pg.sh`, as in `hack/e2e-pg.sh`: neither is refused, and `dropped` plus `folded` plus `unchanged` equals the reads both made. Trunk has no such metric and no table.
+- [ ] Perf: collector `memory.peak` on the kind e2e cluster, merge base measured first. Fails above 8 MiB more. Flush p50 into 20,000 rows while another writer folds 15,400 objects in a loop, by the benchmark of 6.3. Fails above the baseline plus 20%, which is what running the fold outside the lock is for. Body writes over an hour with RBAC unchanged: 1. Fails at 2. Stored bytes on kind, recorded here: the prototype gives 8,985.
+
+#### 7.4 Verdicts read the history
+
+- [ ] Depends on: 7.3.
+- [ ] Files: `internal/analyze/{analyze,tables,generate}.go` and their tests, `internal/rbac/types.go` (`heldSince`), `internal/report/`, `internal/ui/{ui,clusters}.go` (the history among the inputs, no change to the page), `internal/mcpserver/` (one sentence of the instructions), `cmd/kuberbacguard/{report,generate,mcp,serve}.go`, `charts/` (the upgrade note for the Postgres grant), `hack/e2e-rule-added.sh`, `README.md`, `docs/internals/{verdicts,window}.md`, `docs/plan.md` (the observability table).
+- [ ] The change: every reader reads the history through `UsageAfter`, folds its own read into it and passes it as `Options.History`. The two kinds of reason, `heldSince`, `dating` and the confidence line with its counts. `generate` carries a new permission of an old role into the new role.
+- [ ] You see: three things. A rule added to an old role reads `Unobservable` by itself, and the role's other rules keep their verdicts. A role that Helm relabelled reads as before the label. A rule whose time a later write set back reads `Unobservable`, where 7.1 reads `Unused`.
+- [ ] Unit, analysis: the phase 1 safety test gains histories. Over its random clusters, a permission whose atom or subject is dated inside the window never reads `Unused`, and never appears in a removal, a narrowed rule or under `dropped`. A permission dated before the start reads as it does with no history given. `Used` and `Excepted` are unchanged by any history, and an excepted permission with a date reads `Unobservable`. The phase 5 property test gains them too: all five properties hold, and a new permission of an old role is in the new role, as it is.
+- [ ] Unit, readers, with the clock replaced: a history whose last read is older than its `gap` is bridged by own times and not written, whatever `--max-rbac-age` says. A stored snapshot and its history from one transaction fold to the history itself. A file gives `by: none` without `managedFields`. No history gives 7.1's report, byte for byte. The line counts `weak` as the `Unused` permissions with a binding or role watched from after the start, and is absent when that is 0.
+- [ ] Live, on kind: `hack/e2e-rule-added.sh`, extended, with `--snapshot-refresh 5s`. (a) `grows` gains a rule: the new rule reads `Unobservable`, "first read", and its old rule `Unused`. 7.1 reads both `Unobservable`. (b) `relabelled` gets a label while the collector runs: `Unused`. 7.1: `Unobservable`. (c) `setback` was made with `kubectl apply --server-side` and a label before the window. A rule is added with `kubectl apply`, then the same file is applied with `--server-side`, so its time goes back to the first apply. Pass: `Unobservable`. 7.1: `Unused`, which is the false `Unused` it cannot see. (d) `joined` gains a subject: the new subject's grant reads `Unobservable`, the old subject's `Unused`. (e) `narrowed` loses a verb: the verbs left keep their verdicts. (f) The collector is stopped for 30s and started again before the report: the same verdicts. (g) `--rbac stored` equals live. (h) `generate --subject ServiceAccount:demo/grows` keeps the new rule in its role with the reason, and drops the old unused one.
+- [ ] Perf: `report` wall time on the database of the live check, and the first request for a preset by the step of 6.5, merge base measured first. Fails above the baseline plus 10%.
+- [ ] Waits for the operator's review: it changes verdicts, reasons and the report's JSON.
+
+#### 7.5 `copy` carries the history
+
+- [ ] Depends on: 7.3. No common file with 7.4.
+- [ ] Files: `internal/store/copy.go` and its tests in the suite, `hack/e2e-copy.sh`, `docs/deploy.md`.
+- [ ] The change: `Export` holds the history, read in the export's one transaction and written in the import's.
+- [ ] You see: a cluster moved to Postgres keeps the dates of its rules.
+- [ ] Unit: a copy either way gives an equal history. A source with no table copies as a cluster with no history. 200 exports while a collector folds and flushes in a loop: every export holds a body that matches its `sha256`. A failed import leaves no history.
+- [ ] Live: `hack/e2e-copy.sh`, extended. After the copy the collector's first read on the target counts as `unchanged`, not `folded`, when the move took less than the gap. The merge base copies no history, and there that read counts as `folded`.
+- [ ] Perf: the bound of 6.12 holds with a history of 15,400 objects beside the 20,000 rows: 2 s and 100 MiB.
+
+#### 7.6 The page says what is new, and what the dates rest on
+
+- [ ] Depends on: 7.4.
+- [ ] Files: `internal/ui/` (the view, the web files and their tests), `hack/e2e-ui.sh`.
+- [ ] The change: `View.dating`, the strip, and the day a new permission can first be judged, on its chip and in the panel. No new control.
+- [ ] You see: "First read 2h ago. It can read unused from 30 Dec." on a new permission, and, while dates rest on `managedFields`, one quiet line that says for how much of the view.
+- [ ] Unit: a view with `weak` 0 has no `dating` and the merge base's bytes. The front-end model, run with node: the day is `heldSince` plus the threshold, the strip follows `weak`, and a new permission offers no Except action, as no `Unobservable` one does.
+- [ ] Live, in headless Chrome on the store of 7.4's live check: the chip, the panel and the strip, in both themes. Dismissing the strip is remembered per cluster and history start. `ALL_CLUSTERS=1 hack/e2e-ui.sh` passes, and each cluster's view equals `report --rbac stored`.
+- [ ] Perf: page weight, fails above 2 KB gzipped more than 7.4. First request for a preset: the step of 6.5.
+- [ ] Waits for the operator's review: new text on the page.
+
+### Review gates of phase 7
+
+7.1, 7.4 and 7.6 change what the operator sees and wait for review before merge. 7.1 and 7.4 change verdicts. 7.6 adds text to the page.
+
+7.2 changes no report. 7.3 adds a table, a write of a few kilobytes when RBAC changes, and a metric, and changes no report. On Postgres it needs no grant, because the collector's login creates the table and so owns it (inferred from the guide's grants). 7.4 does need one: the reader logins need `SELECT` on `history`, and the guide and the chart's upgrade note say so. 7.5 changes what `copy` moves and no existing run.
+
+### Open product questions of phase 7
+
+No run settles these. Each has a recommendation, and the plan above assumes it.
+
+| Question | Recommendation |
+|---|---|
+| A new verdict for a permission that is too new, or `Unobservable` with a reason | `Unobservable`. The enum stays closed, a binding created inside the window reads so today, and `heldSince` carries what a new verdict would |
+| Should every collector that reads RBAC keep the history, with no flag | Yes. A flag that is off leaves the false `Unused`. The cost is 9 KB on kind and no request |
+| Three refreshes before a stretch counts as unread, for the collector and, through the stored `gap`, for a reader | Yes. It is what `--max-rbac-age` defaults to, and one failed list should not date a whole cluster again |
+| A rule gone and back between two reads keeps its date | Accept and state it. The rule was missing for under 15 minutes. To doubt every object written between two reads would undo 7.4 for Helm |
+| A rule narrowed to `resourceNames` reads as new for one window | Accept. Atoms are compared byte for byte, and a wider rule is never read as a narrower one's past |
+| `report` and `generate` read the whole window, so an object with no own time, first read a minute after the window's start, never settles there | Leave it, and say so in the reason. The page and `mcp --idle` move the start. Add `--idle` to `report` and `generate` when someone asks |
+| `generate` and a new permission in an old role: carry it, or keep the old binding | Carry it. It grants less than the binding, and the next run settles it |
+| Count how often this cluster's own times fail to move (`changes`, `unmoved`) | Yes. Two counters turn "can be set back" into a number from the operator's own cluster. Cut them and the line still stands |
+| A file without `managedFields`, beside a stored history | Nothing reads `Unused`. A file has no read time, so nothing ties it to the history's last read |
+| The first window after the upgrade rests on `managedFields` | Accept, and show the line. After one idle threshold it is gone from the page |
+| The strip on the page | Yes, quiet and dismissible. Decide its words in 7.6's review |
+| Test option H next | Yes, after 7.4. It is what could close the second limit where the log is whole |
+
+### Unproven in phase 7
+
+- The fold is a simulation against a model of a cluster written for this plan. It was not run against a cluster or a store. The stored form, the compare and set, and the reader's fold are designed, not prototyped.
+- The simulation has no clock skew. The rule that no date is before the window's `end` is reasoned.
+- The sizes are kind's RBAC and copies of it. No cluster with thousands of CRDs was measured, where one aggregated role can hold tens of thousands of atoms. The body stores rules as written, not atoms, so it should grow with the rules.
+- How often the unsafe sequences of the premise run happen on real clusters. `unmoved` would measure a part of it.
+- Kubernetes before 1.31, an etcd restore, and k3s on an SQL store were not in the premise run. Flux and Argo CD were their libraries' calls, not the controllers.
+- The aggregation controller's write was seen to move the parent's time. A read that falls between a child's change and the controller's copy was not tried. The parent is dated when the copy is read, which is later.
+- The collector's memory while it decodes a body of megabytes, and the fold's time on the chart's CPU limit.
+- 7.1 is being built by another hand as this is written. Its box describes its draft.
+- A live scenario that needs a cluster was run for none of the boxes. The `setback` sequence of 7.4 is the premise run's, by hand.
+
+### Out of scope for phase 7
+
+- A watch on RBAC. It would see a rule gone and back between two reads.
+- Option H, the audit log's own record of RBAC writes. Every write to a Role or a binding is a request, so the log holds its time, on the window's clock, and no later write can set that back. It could vouch for a stretch that no collector read: no write to the object in the stretch, and no gap in the log there. The premises to test first on a cluster: that a server-side apply that changes nothing is logged as a `patch` like one that does, how often GitOps tools send one, whether a `create` carries the object's name at Metadata level, and whether the API server's own reconciliation of the default roles is logged.
+- Counting writes between two reads to rule out a rule gone and back. It needs option H.
+- A history of what a role held in the past. Only dates are kept.
+- A date for a group's members. Membership is the identity provider's.
+- `--idle` on `report` and `generate`.
+- A command that shows or resets the history.
+
+### Review record (7)
+
+No review yet. The reviewers of this design record here, per finding, the run that confirmed it and what was done.
+
+| Finding | Disposition |
+|---|---|
 
 ## Later phases
 
