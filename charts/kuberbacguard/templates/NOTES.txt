@@ -1,3 +1,4 @@
+{{- include "kuberbacguard.newValues" . -}}
 {{- if .Values.central.enabled -}}
 {{- $a := .Values.ui.auth.mode -}}
 The central page shows every cluster whose collector writes to
@@ -68,9 +69,20 @@ Write the report from inside the collector pod:
 {{- if $d.url }}
 
   POD=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/name={{ include "kuberbacguard.name" . }},app.kubernetes.io/instance={{ .Release.Name }} -o name | head -1)
+
+With the release's own login, if it owns the tables:
+
   kubectl -n {{ .Release.Namespace }} exec "$POD" -- kuberbacguard report \
     --db {{ $d.url | squote }}{{ if $d.passwordSecret.name }} --db-password-file /etc/kuberbacguard/db/password{{ end }} \
     --cluster {{ .Values.cluster }} --format markdown
+
+With krg_report, if it does not: a collector login such as krg_collector may
+not read the exceptions, and its report fails. Create krg_report as in
+docs/deploy.md#a-login-for-each-component, and put its password in a file:
+
+  kubectl -n {{ .Release.Namespace }} exec -i "$POD" -- kuberbacguard report \
+    --db {{ regexReplaceAll "^(postgres(?:ql)?://)(?:[^/?#@]*@)?" $d.url "${1}krg_report@" | squote }} --db-password-file /dev/stdin \
+    --cluster {{ .Values.cluster }} --format markdown < krg_report-password
 {{- else }}
 
   POD=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }} -o name | head -1)

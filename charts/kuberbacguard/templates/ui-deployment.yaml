@@ -1,3 +1,4 @@
+{{- include "kuberbacguard.newValues" . -}}
 {{- if and (include "kuberbacguard.uiEnabled" .) .Values.database.url }}
 # The UI reads the Postgres database the collectors write, from its own pod.
 # One replica: two would each cache views, and one would show the other's

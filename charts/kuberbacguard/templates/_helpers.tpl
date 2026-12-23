@@ -1,3 +1,19 @@
+{{/* The values added since chart 0.2.0, with the defaults values.yaml gives
+them. `helm upgrade --reuse-values` keeps the values.yaml of the chart the
+release was installed from, which has none of them. Every template that renders
+includes this first; it fills in what is missing and prints nothing.
+hack/chart-upgrade.sh fails for a value that is missing here. */}}
+{{- define "kuberbacguard.newValues" -}}
+{{- $_ := merge .Values (dict
+  "publishSnapshot" false
+  "central" (dict "enabled" false)
+  "database" (dict
+    "url" ""
+    "passwordSecret" (dict "name" "" "key" "password")
+    "caSecret" (dict "name" "" "key" "ca.crt"))
+  "webhook" (dict "replicas" 1)) -}}
+{{- end -}}
+
 {{- define "kuberbacguard.name" -}}
 {{- .Chart.Name | trunc 63 | trimSuffix "-" -}}
 {{- end -}}

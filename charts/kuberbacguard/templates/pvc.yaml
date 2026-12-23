@@ -1,3 +1,4 @@
+{{- include "kuberbacguard.newValues" . -}}
 {{- if not (or .Values.persistence.existingClaim .Values.database.url) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
