@@ -119,15 +119,17 @@ func (t tuple) shape() concrete {
 	return concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
 }
 
-func (t tuple) rule(names []string) rbacv1.PolicyRule {
-	if t.url != "" {
-		return rbacv1.PolicyRule{Verbs: []string{t.verb}, NonResourceURLs: []string{t.url}}
-	}
-	return rbacv1.PolicyRule{Verbs: []string{t.verb}, APIGroups: []string{t.apiGroup}, Resources: []string{t.resource}, ResourceNames: names}
-}
+func (t tuple) rule(names []string) rbacv1.PolicyRule { return t.shape().rule(names) }
 
 // concrete is a seen request shape, or a tuple kept verbatim.
 type concrete struct{ verb, apiGroup, resource, url string }
+
+func (c concrete) rule(names []string) rbacv1.PolicyRule {
+	if c.url != "" {
+		return rbacv1.PolicyRule{Verbs: []string{c.verb}, NonResourceURLs: []string{c.url}}
+	}
+	return rbacv1.PolicyRule{Verbs: []string{c.verb}, APIGroups: []string{c.apiGroup}, Resources: []string{c.resource}, ResourceNames: names}
+}
 
 type tupleUse struct {
 	count int64
@@ -931,57 +933,22 @@ func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, map[concrete]
 	return compress(keep, first.grant.Rule.ResourceNames), implied, true
 }
 
-// compress folds request shapes into as few rules as possible: shapes with
-// the same verbs are merged by resource, then by API group.
+// compress writes request shapes as few rules, each with resourceNames names,
+// that together allow what the shapes do and nothing else.
 func compress(keep map[concrete]bool, names []string) []rbacv1.PolicyRule {
-	verbs := map[concrete][]string{}
+	rules := make([]rbacv1.PolicyRule, 0, len(keep))
 	for c := range keep {
-		k := concrete{apiGroup: c.apiGroup, resource: c.resource, url: c.url}
-		verbs[k] = append(verbs[k], c.verb)
+		rules = append(rules, c.rule(nil))
 	}
-	type byVerbs struct {
-		verbs string
-		group string
-		url   bool
-	}
-	resources := map[byVerbs][]string{}
-	for k, vs := range verbs {
-		slices.Sort(vs)
-		if k.url != "" {
-			key := byVerbs{verbs: strings.Join(vs, ","), url: true}
-			resources[key] = append(resources[key], k.url)
-			continue
+	rules = rbac.MergeRules(rules)
+	for i := range rules {
+		if len(rules[i].NonResourceURLs) == 0 {
+			rules[i].ResourceNames = slices.Clone(names)
 		}
-		key := byVerbs{verbs: strings.Join(vs, ","), group: k.apiGroup}
-		resources[key] = append(resources[key], k.resource)
-	}
-	groups := map[[2]string][]string{}
-	var rules []rbacv1.PolicyRule
-	for k, rs := range resources {
-		slices.Sort(rs)
-		if k.url {
-			rules = append(rules, rbacv1.PolicyRule{Verbs: strings.Split(k.verbs, ","), NonResourceURLs: rs})
-			continue
-		}
-		key := [2]string{k.verbs, strings.Join(rs, ",")}
-		groups[key] = append(groups[key], k.group)
-	}
-	for k, gs := range groups {
-		slices.Sort(gs)
-		rules = append(rules, rbacv1.PolicyRule{
-			Verbs:         strings.Split(k[0], ","),
-			APIGroups:     gs,
-			Resources:     strings.Split(k[1], ","),
-			ResourceNames: slices.Clone(names),
-		})
 	}
 	slices.SortFunc(rules, func(a, b rbacv1.PolicyRule) int {
-		return cmp.Or(
-			cmp.Compare(strings.Join(a.APIGroups, ","), strings.Join(b.APIGroups, ",")),
-			cmp.Compare(strings.Join(a.Resources, ","), strings.Join(b.Resources, ",")),
-			cmp.Compare(strings.Join(a.NonResourceURLs, ","), strings.Join(b.NonResourceURLs, ",")),
-			cmp.Compare(strings.Join(a.Verbs, ","), strings.Join(b.Verbs, ",")),
-		)
+		return cmp.Or(slices.Compare(a.APIGroups, b.APIGroups), slices.Compare(a.Resources, b.Resources),
+			slices.Compare(a.NonResourceURLs, b.NonResourceURLs), slices.Compare(a.Verbs, b.Verbs))
 	})
 	return rules
 }

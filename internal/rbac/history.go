@@ -416,6 +416,14 @@ func partOf(atoms []Atom) Part {
 			p.Subjects = append(p.Subjects, a.BindingSubject())
 		}
 	}
+	p.Rules = MergeRules(p.Rules)
+	return p
+}
+
+// MergeRules writes rules as fewer ones that grant exactly what they did:
+// first those that differ in their verbs alone become one, then those that
+// differ in another list alone. A list that it merges comes out sorted.
+func MergeRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	for _, list := range []func(*rbacv1.PolicyRule) *[]string{
 		func(r *rbacv1.PolicyRule) *[]string { return &r.Verbs },
 		func(r *rbacv1.PolicyRule) *[]string { return &r.Resources },
@@ -423,9 +431,9 @@ func partOf(atoms []Atom) Part {
 		func(r *rbacv1.PolicyRule) *[]string { return &r.ResourceNames },
 		func(r *rbacv1.PolicyRule) *[]string { return &r.NonResourceURLs },
 	} {
-		p.Rules = mergeRules(p.Rules, list)
+		rules = mergeRules(rules, list)
 	}
-	return p
+	return rules
 }
 
 // mergeRules merges the rules that differ in one list alone. A rule is the

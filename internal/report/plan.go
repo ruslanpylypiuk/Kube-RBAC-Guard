@@ -279,7 +279,7 @@ func changes(cs []rbac.Change) []string {
 		}
 		var parts []string
 		for _, t := range targets {
-			parts = append(parts, strings.Join(verbs[t], ",")+" "+t)
+			parts = append(parts, values(verbs[t])+" "+t)
 		}
 		lines = append(lines, fmt.Sprintf("%s → %s rule %d: %s", showRef(at.Binding), showRef(at.Role), at.RuleIndex, strings.Join(parts, "; ")))
 		targets, verbs = nil, map[string][]string{}
@@ -289,10 +289,7 @@ func changes(cs []rbac.Change) []string {
 			flush()
 			at = c.GrantRef
 		}
-		t := c.Permission.NonResourceURL
-		if t == "" {
-			t = qualify(c.Permission.APIGroup, c.Permission.Resource)
-		}
+		t := target(c.Permission)
 		if _, ok := verbs[t]; !ok {
 			targets = append(targets, t)
 		}

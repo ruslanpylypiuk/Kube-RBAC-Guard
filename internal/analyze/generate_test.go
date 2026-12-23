@@ -14,13 +14,15 @@ import (
 )
 
 // extraRules are what phase 1's generator leaves out: a cluster-admin, verbs
-// the log never shows, non-resource URLs and kubelet resources.
+// the log never shows, non-resource URLs, kubelet resources and values with a
+// comma.
 var extraRules = [][]rbacv1.PolicyRule{
 	{{Verbs: []string{"*"}, APIGroups: []string{"*"}, Resources: []string{"*"}}, {Verbs: []string{"*"}, NonResourceURLs: []string{"*"}}},
 	{{Verbs: []string{"bind", "escalate", "get"}, APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"clusterroles"}}},
 	{{Verbs: []string{"get"}, NonResourceURLs: []string{"/metrics", "/healthz*"}}},
 	{{Verbs: []string{"*"}, APIGroups: []string{""}, Resources: []string{"nodes/proxy", "nodes/metrics", "pods"}}},
 	{{Verbs: []string{"watch"}, APIGroups: []string{"*"}, Resources: []string{"*"}}, {Verbs: []string{"list"}, APIGroups: []string{"", "apps"}, Resources: []string{"*"}}},
+	{{Verbs: []string{"get,list", "delete"}, APIGroups: []string{""}, Resources: []string{"secrets"}}, {Verbs: []string{"list"}, APIGroups: []string{""}, Resources: []string{"*"}}},
 }
 
 // extraRequests are requests extraRules may allow.
@@ -31,6 +33,7 @@ var extraRequests = []rbac.AccessKey{
 	{Verb: "get", Resource: "nodes", Subresource: "proxy", Name: "n1"},
 	{Verb: "list", Resource: "pods"},
 	{Verb: "watch", APIGroup: "apps", Resource: "deployments", Namespace: "a"},
+	{Verb: "list", Resource: "pods,secrets", Namespace: "a"},
 }
 
 // genPlanCluster is genCluster with, half the time, one of extraRules bound
