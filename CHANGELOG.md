@@ -11,6 +11,7 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 ### Fixed
 
 - A rule added to an existing role, or a subject added to an existing binding, while the collector ran could read `Unused`. Such a grant now reads `Unobservable` until a whole window has passed. So does every grant of a role or binding whose labels changed, as after a Helm upgrade that raises the chart version, or that Kubernetes gives no time for. A report may therefore list fewer `Unused` permissions than 0.3.0 did. Some changes are still missed, and a confidence line in every report says which. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
+- A narrowed or generated rule could grant more than the original. RBAC takes `verbs: ["get,list"]` for one verb, which no request has, but `report`, `generate` and the web UI split it into `get` and `list`. A resource such as `pods,secrets` was split too, in a rule or in a request made through a wildcard. Such values now stay whole, and the text output quotes them. If you applied a suggested or generated rule for a role with such a value, generate it again.
 
 ## 0.3.0 (2026-12-23)
 

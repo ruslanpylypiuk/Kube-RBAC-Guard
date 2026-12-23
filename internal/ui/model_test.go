@@ -527,6 +527,19 @@ out(M.groupRows(binding).map(r => r.verbs[0].danger.level + ' ' + r.names.join('
 	}
 }
 
+// A rule can hold any character, so resources share a row of the chain only
+// when their group and verbs do, whatever the names are made of.
+func TestModelGroupsRowsByWholeValues(t *testing.T) {
+	var got []string
+	runModel(t, struct{}{}, `const p = (verb, apiGroup, resource) => ({ verb, apiGroup, resource, verdict: 'Unobservable' });
+const binding = { binding: { kind: 'ClusterRoleBinding', name: 'b' }, role: { kind: 'ClusterRole', name: 'r' },
+  rules: [{ permissions: [p('get', '', 'nodes/proxy'), p('list', '', 'nodes/proxy'), p('get:Unobservable,list', '', 'pods'), p('use', 'a|b', 'c'), p('use', 'a', 'b|c')] }] };
+out(M.groupRows(binding).map(r => [r.group, ...r.names, ...r.verbs.map(v => v.verb)].join(' ')));`, &got)
+	if want := []string{" nodes/proxy get list", " pods get:Unobservable,list", "a|b c use", "a b|c use"}; !slices.Equal(got, want) {
+		t.Errorf("rows %q, want %q", got, want)
+	}
+}
+
 // The Dangerous list names an identity once, over all its rows, and keeps the
 // worst identity first.
 func TestModelGroupsDangersByIdentity(t *testing.T) {
