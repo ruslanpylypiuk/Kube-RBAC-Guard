@@ -1,63 +1,36 @@
 package analyze
 
 import (
-	"encoding/json"
 	"time"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
 // lifetime is what a role or a binding tells of how long it has granted what
-// it grants now. Kubernetes dates neither a rule nor a subject, only the
-// object and, in managedFields, the last write of each of its managers.
+// it grants now.
 type lifetime struct {
 	// part is what of the object grants something: the rules of a role, or
-	// the subjects of a binding, whose roleRef cannot change.
+	// the subjects of a binding.
 	part    string
 	created time.Time
-	// written is the latest time in managedFields. The write may have changed
-	// a label alone.
-	written time.Time
-	// tracked is set when the object has managedFields, and dated when an
-	// entry that owns part has a time. A change of an undated part leaves no
-	// trace: Kubernetes tracks no write of an object whose managedFields were
-	// cleared, and a server-side apply that takes over a field without
-	// changing it records no time.
-	tracked, dated bool
+	// tracked is set when the object has managedFields.
+	tracked bool
+	// changed is when the object last changed, as far as it tells, and since
+	// the date of all it grants, which has no time when changed says nothing
+	// about part.
+	changed time.Time
+	since   rbac.Date
 }
 
-func lifetimeOf(m *metav1.ObjectMeta, part string) lifetime {
-	l := lifetime{part: part, created: m.CreationTimestamp.Time, tracked: len(m.ManagedFields) > 0}
-	for _, e := range m.ManagedFields {
-		if e.Time.IsZero() {
-			continue
-		}
-		if e.Time.After(l.written) {
-			l.written = e.Time.Time
-		}
-		l.dated = l.dated || owns(e.FieldsV1, "f:"+part)
+// addDates sets the changed and since of every lifetime from the one read of s:
+// folded into an empty history, it dates each object by its own time.
+func addDates(lifetimes map[rbac.ObjectRef]lifetime, s rbac.Snapshot) {
+	read := rbac.ReadOf(s, time.Time{}, rbac.Date{By: rbac.ByNone})
+	for _, o := range rbac.Fold(rbac.History{}, read, false).Objects {
+		l := lifetimes[o.Ref]
+		l.changed, l.since = o.Own.Changed, o.Dated[0].Since
+		lifetimes[o.Ref] = l
 	}
-	return l
-}
-
-// owns reports whether a managedFields entry owns a top-level field.
-func owns(f *metav1.FieldsV1, field string) bool {
-	var fields map[string]json.RawMessage
-	if f == nil || json.Unmarshal(f.GetRawBytes(), &fields) != nil {
-		return false
-	}
-	_, ok := fields[field]
-	return ok
-}
-
-// changed is when the object last changed, as far as it tells.
-func (l lifetime) changed() time.Time {
-	if l.written.After(l.created) {
-		return l.written
-	}
-	return l.created
 }
 
 // lifetimeReason explains why a grant whose binding or role was created or
@@ -70,11 +43,11 @@ func lifetimeReason(g rbac.Grant, lifetimes map[rbac.ObjectRef]lifetime, w rbac.
 		return nil, false
 	}
 	ref := g.Binding
-	if lifetimes[g.Role].changed().After(lifetimes[ref].changed()) {
+	if lifetimes[g.Role].changed.After(lifetimes[ref].changed) {
 		ref = g.Role
 	}
 	l := lifetimes[ref]
-	if at := l.changed(); at.After(w.Start) {
+	if at := l.changed; at.After(w.Start) {
 		span := Short(max(w.End.Sub(at), 0)) + " of the " + Short(w.End.Sub(w.Start)) + " window"
 		if !at.After(l.created) {
 			return []string{ref.String() + " was created at " + at.UTC().Format(time.RFC3339) + ", so it existed for only " + span}, false
@@ -86,7 +59,7 @@ func lifetimeReason(g rbac.Grant, lifetimes map[rbac.ObjectRef]lifetime, w rbac.
 		switch l := lifetimes[ref]; {
 		case !l.tracked:
 			return []string{ref.String() + " has no managedFields, so a change of its " + l.part + " inside the window would not show"}, true
-		case !l.dated:
+		case l.since.At.IsZero():
 			return []string{ref.String() + " has no time for its " + l.part + " in managedFields, so a change of them inside the window would not show"}, true
 		}
 	}
