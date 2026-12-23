@@ -381,7 +381,8 @@ type pass struct {
 	untracked bool
 	// unread is why the whole window cannot vouch for anything, if it cannot.
 	unread []string
-	// hold is Options.Hold.
+	// idle and hold are those of Options.
+	idle time.Duration
 	hold []string
 }
 
@@ -516,7 +517,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		states[gi] = st
 	}
 	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
-		untracked: len(lifetimes) > 0 && !tracked, unread: unread, hold: opts.Hold}
+		untracked: len(lifetimes) > 0 && !tracked, unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {

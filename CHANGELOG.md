@@ -6,7 +6,7 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ### Added
 
-- `report --idle` and `generate --idle` judge a permission by the last stretch of the log alone, such as `--idle 168h` for 7 days, with the verdicts of the web UI at the same threshold. A role or binding that changed longer ago than that is judged again. The report and the generated YAML name the threshold, and their JSON has it as `idleSeconds`. Without the flag both commands read the whole window, as before. A report then says how many permissions read `Unobservable` for a change inside the window alone, and names the flag. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
+- `report --idle` and `generate --idle` judge a permission by the last stretch of the log alone, such as `--idle 168h` for 7 days, with the verdicts of the web UI at the same threshold. A role or binding that changed longer ago than that is judged again. The report and the generated YAML name the threshold, and their JSON has it as `idleSeconds`. Without the flag both commands read the whole window, as before. A report then says how many permissions read `Unobservable` for a change inside the window alone, and names the flag. A plan names it for each binding it keeps for such a change. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
 
 ### Changed
 

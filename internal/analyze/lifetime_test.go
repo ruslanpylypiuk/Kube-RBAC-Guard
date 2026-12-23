@@ -177,29 +177,36 @@ func TestUntrackedSnapshot(t *testing.T) {
 }
 
 // A plan leaves alone a binding that changed inside the window or may have.
-// Another window settles only the first.
+// Another window settles only the first, and without an idle threshold no
+// other window comes, so the advice names the flag.
 func TestPlanKeepsBindingsThatMayHaveChanged(t *testing.T) {
 	w := window()
-	const again = "generate again once a whole window has passed"
+	const (
+		flag  = "a plan without --idle reads the whole window, where that never ends: once the log covers 7 days since, pass --idle 168h to judge the last 7 days alone"
+		again = "generate again once a whole window has passed"
+	)
 	for name, tc := range map[string]struct {
 		fields []metav1.ManagedFieldsEntry
+		idle   time.Duration
 		why    string
-		again  bool
+		advice string
 	}{
-		"changed inside the window": {[]metav1.ManagedFieldsEntry{rbactest.Entry(w.End.Add(-time.Hour), "rules")}, "ClusterRole reader last changed at", true},
-		"no managedFields":          {nil, "ClusterRole reader has no managedFields", false},
-		"no time":                   {[]metav1.ManagedFieldsEntry{rbactest.Entry(time.Time{}, "rules")}, "ClusterRole reader has no time for its rules", false},
+		"changed inside the window":      {[]metav1.ManagedFieldsEntry{rbactest.Entry(w.End.Add(-time.Hour), "rules")}, 0, "ClusterRole reader last changed at", flag},
+		"changed, and an idle threshold": {[]metav1.ManagedFieldsEntry{rbactest.Entry(w.End.Add(-time.Hour), "rules")}, 24 * time.Hour, "ClusterRole reader last changed at", again},
+		"no managedFields":               {nil, 0, "ClusterRole reader has no managedFields", ""},
+		"no time":                        {[]metav1.ManagedFieldsEntry{rbactest.Entry(time.Time{}, "rules")}, 0, "ClusterRole reader has no time for its rules", ""},
 	} {
 		r := clusterRole("reader", podsRead)
 		r.ManagedFields = tc.fields
 		s := rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{r}, RoleBindings: []rbacv1.RoleBinding{roleBinding("app", "readers", "reader", userSubject("alice"))}}
-		p := Generate(s, []rbac.Usage{use(alice, "get", "", "pods", "app")}, w, Options{}, []rbac.Subject{alice})[0]
+		p := Generate(s, []rbac.Usage{use(alice, "get", "", "pods", "app")}, w, Options{Idle: tc.idle}, []rbac.Subject{alice})[0]
 		if len(p.Leave)+len(p.Roles)+len(p.Dropped) != 0 || len(p.Keep) != 1 {
 			t.Errorf("%s: the plan changes something: %+v", name, p)
 			continue
 		}
-		if why := p.Keep[0].Why; !strings.HasPrefix(why, tc.why) || strings.Contains(why, again) != tc.again {
-			t.Errorf("%s: kept because %q, want %q, with advice to generate again %v", name, why, tc.why, tc.again)
+		why := p.Keep[0].Why
+		if _, advice, _ := strings.Cut(why, "; "); !strings.HasPrefix(why, tc.why) || advice != tc.advice {
+			t.Errorf("%s: kept because %q, want %q, with the advice %q", name, why, tc.why, tc.advice)
 		}
 	}
 }

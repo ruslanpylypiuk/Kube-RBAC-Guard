@@ -153,7 +153,7 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 		case len(st.whole) > 0 && h.binding.Name != name && why[h] == "":
 			why[h] = strings.Join(st.whole, "; ")
 			if !st.undated {
-				why[h] += "; generate again once a whole window has passed"
+				why[h] += "; " + ps.again()
 			}
 		}
 	}
@@ -191,6 +191,15 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 		p.Notes = append(p.Notes, "nothing to change")
 	}
 	return p
+}
+
+// again says how a binding the window cannot vouch for comes to be judged.
+// Only an idle threshold moves the window's start past a change.
+func (ps *pass) again() string {
+	if ps.idle > 0 {
+		return "generate again once a whole window has passed"
+	}
+	return "a plan without --idle reads the whole window, where that never ends: once the log covers 7 days since, pass --idle 168h to judge the last 7 days alone"
 }
 
 // used keeps each request of the identity that a binding it leaves allowed
