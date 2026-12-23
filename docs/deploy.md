@@ -29,7 +29,7 @@ make image IMAGE=registry.example.com/kuberbacguard:dev
 docker push registry.example.com/kuberbacguard:dev
 ```
 
-The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (about 11 MB). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
+The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (for 0.3.0 the download is 15.1 MB on amd64 and 13.5 MB on arm64). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
 
 ## Verify a release
 
