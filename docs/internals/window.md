@@ -2,7 +2,7 @@
 
 A count of zero means nothing without knowing how long, and how completely, the tool was watching. The observation window is that knowledge. It records when observation started and ended, which stretches inside it were not observed, and what kind of data was recorded.
 
-Every `Unused` verdict is a claim about the window: "this permission was held for the whole window, the log covered the window, and no request used it." This page explains how each part of that claim is recorded. [Verdicts](verdicts.md) explains how the analysis uses it.
+Every `Unused` verdict is a claim about the window: "this permission was held for the whole window, the log covered the window, and no request used it." This page explains how the parts about the log are recorded. The first part, that the permission was held, is not in the window. It comes from the times on the role and the binding ([When a grant last changed](verdicts.md#when-a-grant-last-changed)). [Verdicts](verdicts.md) explains how the analysis uses all of it.
 
 The type is `rbac.Window` in [`internal/rbac/types.go`](../../internal/rbac/types.go). The store keeps one window per cluster.
 

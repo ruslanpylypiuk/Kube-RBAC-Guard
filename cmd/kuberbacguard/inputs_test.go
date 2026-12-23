@@ -19,12 +19,18 @@ kind: List
 items:
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: Role
-  metadata: {name: app, namespace: demo}
+  metadata:
+    name: app
+    namespace: demo
+    managedFields: [{manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-01-01T00:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}]
   rules:
   - {apiGroups: [""], resources: [pods], verbs: [get, list, delete]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: app, namespace: demo}
+  metadata:
+    name: app
+    namespace: demo
+    managedFields: [{manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-01-01T00:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}]
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}
   subjects: [{kind: ServiceAccount, name: app, namespace: demo}]
 `

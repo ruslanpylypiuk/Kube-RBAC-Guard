@@ -91,7 +91,7 @@ Some bindings are not replaced. The plan lists each under `keep`, with the reaso
 
 - A binding that reaches the identity through a group. Group membership belongs to the identity provider, not to RBAC, so the tool cannot take one member out.
 - A binding that Kubernetes manages.
-- A binding the window cannot vouch for, such as one created inside the window. Generate again after a whole window has passed.
+- A binding the window cannot vouch for, such as one created or changed inside the window. Generate again after a whole window has passed. One that [has no date](verdicts.md#when-a-grant-last-changed) needs a date first.
 
 ### When there is no plan
 

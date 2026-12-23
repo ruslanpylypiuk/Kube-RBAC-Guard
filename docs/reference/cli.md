@@ -71,7 +71,7 @@ Compare recorded usage with the cluster's RBAC. [Review a report](../guides/revi
 | `--max-rbac-age duration` | `15m` | With `--rbac stored`: refuse RBAC that the collector last read from the API longer ago than this, by the database's clock |
 | `--out string` | `stdout` | Output file |
 | `--rbac string` | `live` | Where RBAC is read from: live (the API) or stored (`--db`, where collect `--publish-snapshot` keeps it, with no route to the cluster) |
-| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml`) instead of the API |
+| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields`) instead of the API |
 
 </div>
 
@@ -95,7 +95,7 @@ Least-privilege roles and bindings for an identity, and the steps to move it to 
 | `--max-rbac-age duration` | `15m` | With `--rbac stored`: refuse RBAC that the collector last read from the API longer ago than this, by the database's clock |
 | `--out string` | | Output file (default stdout; the steps then read the YAML as plan.yaml) |
 | `--rbac string` | `live` | Where RBAC is read from: live (the API) or stored (`--db`, where collect `--publish-snapshot` keeps it, with no route to the cluster) |
-| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml`) instead of the API |
+| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields`) instead of the API |
 | `--subject string` | | The identity to plan for: `ServiceAccount:<namespace>/<name>` or `User:<name>` |
 
 </div>
@@ -136,7 +136,7 @@ Serve the web UI and its API. [Web UI](../deploy.md#web-ui) covers sign-in, exce
 | `--refresh duration` | `5m` | How often the view is rebuilt from the store and the API |
 | `--session-key-file string` | | **oidc.** File holding 32 random bytes, base64-encoded (`openssl rand -base64 32`) |
 | `--session-ttl duration` | `8h` | **oidc.** How long a sign-in lasts |
-| `--snapshot-file string` | | Read RBAC from this file instead of the API; the view then has no workloads |
+| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields`) instead of the API; the view then has no workloads |
 
 </div>
 
@@ -161,7 +161,7 @@ Answer an AI assistant's questions about the report, over stdin and stdout (MCP)
 | `--max-audit-lag duration` | `15m` | Propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it |
 | `--max-rbac-age duration` | `15m` | With `--rbac stored`: refuse RBAC that the collector last read from the API longer ago than this, by the database's clock |
 | `--rbac string` | `live` | Where RBAC is read from: live (the API) or stored (`--db`, where collect `--publish-snapshot` keeps it, with no route to the cluster) |
-| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml`) instead of the API |
+| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields`) instead of the API |
 
 </div>
 

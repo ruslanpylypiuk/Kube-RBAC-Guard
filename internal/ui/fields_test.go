@@ -14,6 +14,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
 // The snapshot and the workloads are read at once.
@@ -97,7 +98,7 @@ func TestViewCoverage(t *testing.T) {
 // The view carries the requests of only the rules whose requests the page
 // names: wildcards, and with an idle threshold the rules used before it.
 func TestViewSendsTheUsesThePageReads(t *testing.T) {
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:

@@ -2,6 +2,16 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
+## Unreleased
+
+### Changed
+
+- `--snapshot-file` needs a file written with `kubectl get ... --show-managed-fields`. From a file without them nothing reads `Unused`, and the report warns first and gives the command. [Run the report another way](docs/guides/review-a-report.md#run-the-report-another-way)
+
+### Fixed
+
+- A rule added to an existing role, or a subject added to an existing binding, while the collector ran could read `Unused`. Such a grant now reads `Unobservable` until a whole window has passed. So does every grant of a role or binding whose labels changed, as after a Helm upgrade that raises the chart version, or that Kubernetes gives no time for. A report may therefore list fewer `Unused` permissions than 0.3.0 did. Some changes are still missed, and a confidence line in every report says which. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
+
 ## 0.3.0 (2026-12-23)
 
 ### Upgrade from 0.2.0

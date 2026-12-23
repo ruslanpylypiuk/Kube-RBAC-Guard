@@ -151,7 +151,10 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 		case ps.bootstrap[h.binding]:
 			why[h] = managedBinding
 		case len(st.whole) > 0 && h.binding.Name != name && why[h] == "":
-			why[h] = strings.Join(st.whole, "; ") + "; generate again once a whole window has passed"
+			why[h] = strings.Join(st.whole, "; ")
+			if !st.undated {
+				why[h] += "; generate again once a whole window has passed"
+			}
 		}
 	}
 	pl := &planner{ps: ps, needs: map[need]*kept{}}

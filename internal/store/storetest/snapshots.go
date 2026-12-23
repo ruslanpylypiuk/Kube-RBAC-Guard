@@ -16,6 +16,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -23,7 +24,9 @@ import (
 // the map read, and one Role that grants verb on secrets.
 func clusterSnapshot(cluster, verb string) store.Snapshot {
 	meta := func(ns, name string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID("uid-of-" + name), ResourceVersion: "41",
+		dated := rbactest.Entry(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC).Local(), "rules")
+		return metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{dated, rbactest.Entry(time.Time{}, "subjects")},
+			Namespace: ns, Name: name, UID: types.UID("uid-of-" + name), ResourceVersion: "41",
 			CreationTimestamp: metav1.NewTime(time.Date(2026, 12, 1, 8, 30, 15, 0, time.UTC).Local()),
 			Labels:            map[string]string{"kubernetes.io/bootstrapping": "rbac-defaults", "équipe": "ops"},
 			Annotations:       map[string]string{"rbac.authorization.kubernetes.io/autoupdate": "true", "note": "a\x00b <&> \"q\""}}

@@ -231,7 +231,7 @@ kuberbacguard report --cluster prod --db rbac.db --format json | jq '.summary'
 kuberbacguard report --cluster prod --db rbac.db --format json | jq '.risks.remove'
 
 # Offline, from an exported snapshot instead of the live API
-kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml > rbac.yaml
+kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields > rbac.yaml
 kuberbacguard report --cluster prod --db rbac.db --snapshot-file rbac.yaml
 
 # Include control-plane subjects, hidden by default
@@ -449,6 +449,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 | Kubelet endpoints (`nodes/metrics`, `nodes/log`, ...) | A SubjectAccessReview with no body | Unobservable |
 | Non-resource URLs such as `/metrics` behind kube-rbac-proxy, controller-runtime, the scheduler or controller-manager | A SubjectAccessReview from that server, without the path | Unobservable unless the subject requested the URL itself |
 | A binding or role created inside the window | Nothing from before it existed | Unobservable, with how long it existed |
+| A rule or a subject added inside the window to an older role or binding | Nothing from before it was added, and Kubernetes does not date it | Unobservable, by the time of the object's last change. [Some changes are missed](docs/internals/verdicts.md#when-a-grant-last-changed) |
 | The log unread for more than half of the window | Nothing from the gaps | Unobservable. A shorter gap is a Confidence line |
 | Controllers and other clients that watch | Only `watch`, if none restarted in the window, though they `list` first at startup | Never calls `list` unused where the same identity watches. Keeps it when narrowing |
 | Rules with `resourceNames` | Object names | Matched by name. Unobservable if names were not recorded all window |

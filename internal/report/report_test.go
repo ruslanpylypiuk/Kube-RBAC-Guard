@@ -14,6 +14,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
@@ -144,7 +145,7 @@ func TestConfidenceWebhookThrottled(t *testing.T) {
 // A binding says which of itself and its role Kubernetes maintains, and a
 // binding that has neither carries no managed field at all.
 func TestManagedBindings(t *testing.T) {
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:
@@ -234,7 +235,7 @@ items:
 `
 	markdown := func(namespace, group string) string {
 		t.Helper()
-		snap, err := kube.ParseSnapshot([]byte(fmt.Sprintf(roles, namespace, group)))
+		snap, err := rbactest.ParseSnapshot([]byte(fmt.Sprintf(roles, namespace, group)))
 		if err != nil {
 			t.Fatal(err)
 		}

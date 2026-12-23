@@ -318,6 +318,11 @@ type Cursor struct {
 	Pending  []string `json:"pending,omitempty"`
 }
 
+// SnapshotCommand writes a Snapshot to standard output as a file that
+// kube.ReadSnapshotFile reads. Without the last flag kubectl leaves out
+// managedFields, and nothing in the file can read Unused.
+const SnapshotCommand = "kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields"
+
 // Snapshot is the RBAC state read from the API at one point in time.
 type Snapshot struct {
 	Roles               []rbacv1.Role
