@@ -285,7 +285,8 @@ func guideSQL(t *testing.T, heading string) []string {
 // The deployment guide's SQL gives each login what its command needs, on a
 // server that grants PUBLIC nothing: collectors flush and store their RBAC,
 // whether or not they own the tables, report reads, and the UI also writes
-// exceptions. Postgres refuses them every other write.
+// exceptions. Postgres refuses them every other write, and the store refuses
+// each of them a newer database and one whose meta it cannot read.
 func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	admin := adminDB(t)
 	id, password := strings.ToLower(rand.Text()), rand.Text()
@@ -395,13 +396,34 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	_, err = open(openPostgres, collector).db.Exec(`DELETE FROM exceptions`)
 	refused("DELETE FROM exceptions as "+collector, err)
 
-	// A login that cannot read meta would miss a newer binary's fence.
-	run(db, fmt.Sprintf(`UPDATE meta SET value = %d`, storeVersion+1))
-	for _, login := range []string{report, ui} {
-		if _, err := openPostgresReadOnly(as(url.User(login)), o); err == nil || !strings.Contains(err.Error(), "needs a newer kuberbacguard") {
-			t.Errorf("a newer database as %s: %v, want a refusal", login, err)
+	refusedToOpen := func(when, want string, logins ...string) {
+		t.Helper()
+		for _, h := range []struct {
+			login string
+			open  func(string, options) (*pgStore, error)
+		}{{report, openPostgresReadOnly}, {ui, openPostgresReadOnly}, {ui, openPostgresExceptionWriter}, {collector, openPostgres}} {
+			if !slices.Contains(logins, h.login) {
+				continue
+			}
+			s, err := h.open(as(url.User(h.login)), o)
+			if err == nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("open %s as %s: %v, want a refusal with %q", when, h.login, err, want)
+			}
 		}
 	}
+	run(db, fmt.Sprintf(`UPDATE meta SET value = %d`, storeVersion+1))
+	refusedToOpen("a newer database", "needs a newer kuberbacguard", report, ui, collector)
+	// The login's own schema comes first in the default search_path.
+	run(db, `CREATE SCHEMA AUTHORIZATION krg_report`)
+	refusedToOpen("a newer database, with a schema of its own,", "needs a newer kuberbacguard", report)
+
+	run(db, fmt.Sprintf(`UPDATE meta SET value = %d`, storeVersion), `REVOKE ALL ON meta FROM krg_report, krg_ui, krg_collector`)
+	refusedToOpen("without a grant on meta", "GRANT SELECT ON meta", report, ui, collector)
+	run(db, `GRANT INSERT ON meta TO krg_collector`)
+	refusedToOpen("with INSERT alone on meta", "GRANT SELECT ON meta", collector)
 }
 
 // The deployment guide's SQL for a retired cluster leaves nothing of it in any

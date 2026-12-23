@@ -172,8 +172,8 @@ type querier interface {
 }
 
 // check returns the tables and columns the database has, as "table" and
-// "table.column", and refuses a database whose min_version is above
-// storeVersion.
+// "table.column". It refuses a database whose min_version is above
+// storeVersion, and one whose meta the login cannot read.
 func (s *pgStore) check(ctx context.Context, q querier) (map[string]bool, error) {
 	rows, err := q.QueryContext(ctx, `SELECT table_name, column_name FROM information_schema.columns
 		WHERE table_schema = current_schema()`)
@@ -192,11 +192,21 @@ func (s *pgStore) check(ctx context.Context, q querier) (map[string]bool, error)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if !have["meta"] {
+	// information_schema leaves out a table the login has no privilege on.
+	// to_regclass finds it, on the search_path the store's statements use.
+	var found bool
+	if err := q.QueryRowContext(ctx, `SELECT to_regclass('meta') IS NOT NULL`).Scan(&found); err != nil {
+		return nil, err
+	}
+	if !found {
 		return have, nil
 	}
 	var v int64
 	err = q.QueryRowContext(ctx, `SELECT value FROM meta WHERE name = 'min_version'`).Scan(&v)
+	if pq.As(err, "42501") != nil {
+		return nil, fmt.Errorf("%s: this login has no SELECT on the table meta, so this kuberbacguard cannot tell whether it is too old for the database: "+
+			"as the table's owner, run GRANT SELECT ON meta TO <login>: %w", s.name, err)
+	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}

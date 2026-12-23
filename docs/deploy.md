@@ -392,7 +392,7 @@ GRANT INSERT, DELETE ON exceptions TO krg_ui;
 | `krg_report` | `report`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
 | `krg_ui` | `serve`, and so the [central page](#central-page) | Read, and add and remove exceptions. It cannot change a count or a window |
 
-Keep `meta` in the list. It holds the oldest version that may open the database, and a login without `SELECT` on it skips that check.
+Every login needs `SELECT` on `meta`, which holds the oldest version that may open the database. Without it a command cannot tell whether it is too old to read the tables. It refuses the database, and the error names the missing grant.
 
 When several clusters write one database, each collector can have a login that does not own the tables:
 
