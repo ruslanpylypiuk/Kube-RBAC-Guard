@@ -14,6 +14,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -73,6 +74,7 @@ func madeUp(rnd *rand.Rand) Inputs {
 		}
 		in.Snapshot.ClusterRoleBindings = append(in.Snapshot.ClusterRoleBindings, b)
 	}
+	in.Snapshot = rbactest.Dated(in.Snapshot)
 	for _, s := range append(subjects[:5:5], account("demo", "bare")) {
 		for i := range rnd.Intn(3) {
 			in.Workloads = append(in.Workloads, kube.Workload{Namespace: s.Namespace, Kind: "Deployment", Name: fmt.Sprint(s.Name, i), ServiceAccount: s.Name, Pods: []string{"p"}})

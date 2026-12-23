@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -54,7 +55,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"kind":"%sList","metadata":{"continue":"next"},"items":[]}`, kind)
 		return
 	}
-	item := fmt.Sprintf(`{"metadata":{"name":"%s-1","namespace":"ns"}}`, strings.ToLower(kind))
+	item := fmt.Sprintf(`{"metadata":{"name":"%s-1","namespace":"ns","managedFields":[{"manager":"m","operation":"Update","time":"2026-12-01T00:00:00Z"}]}}`, strings.ToLower(kind))
 	if kind == "Pod" {
 		item = `{"metadata":{"name":"web-1","namespace":"ns","ownerReferences":[{"kind":"ReplicaSet","name":"web-5d","controller":true,"apiVersion":"apps/v1","uid":"u"}]},"spec":{"serviceAccountName":"web"}}`
 	}
@@ -81,7 +82,8 @@ func client(t *testing.T, want int) (kubernetes.Interface, *fakeAPI) {
 	return cs, f
 }
 
-// The four RBAC kinds are listed at once, each through all its pages.
+// The four RBAC kinds are listed at once, each through all its pages, with
+// their managedFields.
 func TestLoadSnapshotListsKindsConcurrently(t *testing.T) {
 	cs, f := client(t, 4)
 	s, err := LoadSnapshot(context.Background(), cs)
@@ -94,6 +96,12 @@ func TestLoadSnapshotListsKindsConcurrently(t *testing.T) {
 	if len(s.Roles) != 1 || len(s.ClusterRoles) != 1 || len(s.RoleBindings) != 1 || len(s.ClusterRoleBindings) != 1 {
 		t.Errorf("snapshot: %d roles, %d cluster roles, %d bindings, %d cluster bindings; requests %v",
 			len(s.Roles), len(s.ClusterRoles), len(s.RoleBindings), len(s.ClusterRoleBindings), f.paths)
+		return
+	}
+	for _, m := range []metav1.ObjectMeta{s.Roles[0].ObjectMeta, s.ClusterRoles[0].ObjectMeta, s.RoleBindings[0].ObjectMeta, s.ClusterRoleBindings[0].ObjectMeta} {
+		if len(m.ManagedFields) != 1 || m.ManagedFields[0].Time.IsZero() {
+			t.Errorf("%s lost the time of its last write: %+v", m.Name, m.ManagedFields)
+		}
 	}
 }
 

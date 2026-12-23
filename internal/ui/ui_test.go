@@ -25,6 +25,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -412,7 +413,7 @@ items:
 
 func loader(t *testing.T, db string) *Loader {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(snapshotYAML))
+	snap, err := rbactest.ParseSnapshot([]byte(snapshotYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +706,7 @@ func TestHealth(t *testing.T) {
 // the page can put them in front.
 func TestViewListsDataLoss(t *testing.T) {
 	in := inputsWith(2)
-	if v := in.View(0); len(v.DataLoss) != 0 || len(v.Report.Confidence) != 3 {
+	if v := in.View(0); len(v.DataLoss) != 0 || len(v.Report.Confidence) != 4 {
 		t.Fatalf("a full window: data loss %q", v.DataLoss)
 	}
 	// A gap older than the idle threshold no longer touches what is analysed.
@@ -722,7 +723,7 @@ func TestViewListsDataLoss(t *testing.T) {
 		!strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
 		t.Fatalf("data loss %q", v.DataLoss)
 	}
-	if !slices.Equal(v.Report.Confidence[3:], v.DataLoss) {
+	if !slices.Equal(v.Report.Confidence[4:], v.DataLoss) {
 		t.Errorf("the confidence lines do not end with the data loss: %q", v.Report.Confidence)
 	}
 }
@@ -731,7 +732,7 @@ func TestViewListsDataLoss(t *testing.T) {
 // bindings a subject alone can leave, and for a rule an aggregated
 // ClusterRole copies, the child role to edit.
 func TestViewCarriesRemovalsAndEditTargets(t *testing.T) {
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:

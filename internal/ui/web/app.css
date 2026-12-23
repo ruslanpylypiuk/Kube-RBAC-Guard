@@ -219,6 +219,8 @@ body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, bod
   scrollbar-width: thin; scrollbar-color: var(--track) transparent;
 }
 .popover ol { list-style: none; margin: 0; padding: 0; }
+.popover-note { margin: 0; padding: 0 9px 6px; color: var(--muted); font-size: 12px; text-wrap: pretty; }
+.popover-note a { color: var(--accent); }
 .popover button {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border: 0; border-radius: 8px;
   background: none; text-align: left; cursor: pointer;

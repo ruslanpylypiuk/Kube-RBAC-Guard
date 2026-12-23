@@ -92,6 +92,9 @@ type Result struct {
 	// Dangling are the bindings to roles that do not exist. They grant
 	// nothing yet, so no finding shows them.
 	Dangling []rbac.DanglingBinding
+	// Untracked is set when no object of the snapshot has managedFields, as
+	// in a file kubectl wrote without them. Nothing reads Unused then.
+	Untracked bool
 	// Held is Options.Hold: why nothing is proposed.
 	Held []string
 }
@@ -136,7 +139,10 @@ type grantState struct {
 	tuples []tuple
 	// whole are the reasons the log cannot vouch for any tuple of the grant.
 	whole []string
-	uses  []tupleUse
+	// undated is set when one of whole is that Kubernetes does not date the
+	// grant, which waiting does not cure.
+	undated bool
+	uses    []tupleUse
 	// implied holds the requests the rule allows and seen requests imply,
 	// but the window never showed, and how each is implied.
 	implied map[concrete]impliedKind
@@ -354,22 +360,6 @@ func textReason(g rbac.Grant) []string {
 	return nil
 }
 
-// lifetimeReason explains why a grant whose binding or role was created
-// inside the window proves little by its absence from the log: it existed
-// for only part of the time the window vouches for.
-func lifetimeReason(g rbac.Grant, created map[rbac.ObjectRef]time.Time, w rbac.Window) []string {
-	ref := g.Binding
-	if created[g.Role].After(created[ref]) {
-		ref = g.Role
-	}
-	at := created[ref]
-	if w.Start.IsZero() || !at.After(w.Start) {
-		return nil
-	}
-	return []string{ref.String() + " was created at " + at.UTC().Format(time.RFC3339) + ", so it existed for only " +
-		Short(max(w.End.Sub(at), 0)) + " of the " + Short(w.End.Sub(w.Start)) + " window"}
-}
-
 // pass is one analysis up to the verdicts, before any grant is marked
 // Redundant. Analyze and Generate both fold it.
 type pass struct {
@@ -380,6 +370,8 @@ type pass struct {
 	groupsOf   map[string][]string
 	aggregated map[string]bool
 	bootstrap  map[rbac.ObjectRef]bool
+	// untracked is Result.Untracked.
+	untracked bool
 	// unread is why the whole window cannot vouch for anything, if it cannot.
 	unread []string
 	// hold is Options.Hold.
@@ -390,9 +382,11 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	grants := rbac.ExpandGrants(s)
 	aggregated := map[string]bool{}
 	bootstrap := map[rbac.ObjectRef]bool{}
-	created := map[rbac.ObjectRef]time.Time{}
-	object := func(ref rbac.ObjectRef, m *metav1.ObjectMeta) {
-		created[ref] = m.CreationTimestamp.Time
+	lifetimes := map[rbac.ObjectRef]lifetime{}
+	tracked := false
+	object := func(ref rbac.ObjectRef, m *metav1.ObjectMeta, part string) {
+		lifetimes[ref] = lifetimeOf(m, part)
+		tracked = tracked || lifetimes[ref].tracked
 		if m.Annotations[autoupdateAnnotation] == "true" || m.Labels[bootstrapLabel] == "rbac-defaults" {
 			bootstrap[ref] = true
 		}
@@ -401,16 +395,16 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		if cr.AggregationRule != nil {
 			aggregated[cr.Name] = true
 		}
-		object(rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: cr.Name}, &cr.ObjectMeta)
+		object(rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: cr.Name}, &cr.ObjectMeta, "rules")
 	}
 	for _, r := range s.Roles {
-		object(rbac.ObjectRef{Kind: rbac.KindRole, Namespace: r.Namespace, Name: r.Name}, &r.ObjectMeta)
+		object(rbac.ObjectRef{Kind: rbac.KindRole, Namespace: r.Namespace, Name: r.Name}, &r.ObjectMeta, "rules")
 	}
 	for _, b := range s.ClusterRoleBindings {
-		object(rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: b.Name}, &b.ObjectMeta)
+		object(rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: b.Name}, &b.ObjectMeta, "subjects")
 	}
 	for _, b := range s.RoleBindings {
-		object(rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, &b.ObjectMeta)
+		object(rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, &b.ObjectMeta, "subjects")
 	}
 
 	exceptions := map[exceptionKey][]*rbac.Exception{}
@@ -440,8 +434,9 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
-		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, lifetimeReason(g, created, w), nameReason(g.Rule, w), textReason(g)),
-			hold: strings.Join(opts.Hold, "; ")}
+		young, undated := lifetimeReason(g, lifetimes, w)
+		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, young, nameReason(g.Rule, w), textReason(g)),
+			undated: undated, hold: strings.Join(opts.Hold, "; ")}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
 		if g.Subject.Kind == rbac.KindGroup {
@@ -505,7 +500,8 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
-	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap, unread: unread, hold: opts.Hold}
+	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
+		untracked: len(lifetimes) > 0 && !tracked, unread: unread, hold: opts.Hold}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
@@ -519,7 +515,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	locations := locate(states, ps.aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap, coveredBy, !held)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Held: opts.Hold}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Held: opts.Hold}
 	unreadNote := unreadNotes(w, usage)
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])

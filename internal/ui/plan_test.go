@@ -18,6 +18,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
 var excessSA = rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
@@ -26,7 +27,7 @@ var excessSA = rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Na
 // demo/excess made the requests given.
 func planInputs(t *testing.T, end time.Time, usage ...rbac.Usage) Inputs {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(snapshotYAML))
+	snap, err := rbactest.ParseSnapshot([]byte(snapshotYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,7 @@ func TestPlanIsARead(t *testing.T) {
 // comments, and a refusal says why.
 func TestPanelOffersThePlan(t *testing.T) {
 	in := planInputs(t, t0.Add(72*time.Hour), use(excessSA, "get", "pods", "demo"))
-	snap, err := kube.ParseSnapshot([]byte(snapshotYAML + `- apiVersion: rbac.authorization.k8s.io/v1
+	snap, err := rbactest.ParseSnapshot([]byte(snapshotYAML + `- apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
   metadata: {name: devs, namespace: demo}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: excess}

@@ -34,6 +34,7 @@ A false `Unused` tells you to delete a permission that is in use. The audit log 
 | Kubelet endpoints, such as `nodes/metrics` and `nodes/log` | A SubjectAccessReview with no body | Reads `Unobservable` |
 | Non-resource URLs, such as `/metrics` behind kube-rbac-proxy | A SubjectAccessReview from that server, without the path | Reads `Unobservable`, unless the subject requested the URL itself |
 | A binding or role created inside the window | Nothing from before it existed | Reads `Unobservable`, with how long it existed |
+| A rule or a subject added inside the window to an older role or binding | Nothing from before it was added, and Kubernetes does not date it | Reads `Unobservable`, by the time of the object's last change. [Some changes are missed](internals/verdicts.md#when-a-grant-last-changed) |
 | A log that went unread for more than half of the window | Nothing from the gaps | Reads `Unobservable`. The report lists a shorter gap |
 | Controllers and other clients that watch | Only `watch`, if none restarted in the window, though they `list` first at startup | Never calls `list` unused where the same identity watches |
 

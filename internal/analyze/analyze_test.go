@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
 var start = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -27,16 +28,16 @@ func use(s rbac.Subject, verb, group, resource, ns string, groups ...string) rba
 }
 
 func clusterRole(name string, rules ...rbacv1.PolicyRule) rbacv1.ClusterRole {
-	return rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: rules}
+	return rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name, ManagedFields: rbactest.Old("rules")}, Rules: rules}
 }
 
 func roleBinding(ns, name, role string, subjects ...rbacv1.Subject) rbacv1.RoleBinding {
-	return rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Subjects: subjects,
+	return rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, ManagedFields: rbactest.Old("subjects")}, Subjects: subjects,
 		RoleRef: rbacv1.RoleRef{Kind: rbac.KindClusterRole, Name: role}}
 }
 
 func crb(name, role string, subjects ...rbacv1.Subject) rbacv1.ClusterRoleBinding {
-	return rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}, Subjects: subjects,
+	return rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, ManagedFields: rbactest.Old("subjects")}, Subjects: subjects,
 		RoleRef: rbacv1.RoleRef{Kind: rbac.KindClusterRole, Name: role}}
 }
 

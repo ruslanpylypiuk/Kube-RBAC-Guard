@@ -18,6 +18,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/collect"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -300,7 +301,7 @@ func genCluster(rng *rand.Rand) cluster {
 		s.ClusterRoleBindings = append(s.ClusterRoleBindings, crb(fmt.Sprint("crb", i), fmt.Sprint("cr", rng.Intn(3)), genSubjects(rng)...))
 	}
 
-	c := cluster{snap: s}
+	c := cluster{snap: rbactest.Dated(s)}
 	grants := rbac.ExpandGrants(s)
 	for range 100 {
 		r := genRequest(rng)

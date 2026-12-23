@@ -59,6 +59,6 @@ The steps are in the file, with the commands. Run them in order. They create the
 
 ## What stays as it is
 
-The plan lists some bindings under **Keeps**, each with the reason. It leaves alone the bindings that reach the identity through a group, those that Kubernetes manages, and those the window cannot vouch for, such as one created inside it.
+The plan lists some bindings under **Keeps**, each with the reason. It leaves alone the bindings that reach the identity through a group, those that Kubernetes manages, and those the window cannot vouch for, such as one created or changed inside it.
 
 If there is no plan at all, the command says why. [When there is no plan](../internals/report-generate-ui.md#when-there-is-no-plan) lists the reasons.

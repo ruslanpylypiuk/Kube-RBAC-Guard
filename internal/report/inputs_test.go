@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
 // builtinSnapshot holds Kubernetes' own roles and bindings, marked by the
@@ -75,7 +75,7 @@ items:
 
 func inputsReport(t *testing.T, snapshot string, usage []rbac.Usage, opts analyze.Options) (Report, map[string]any, string) {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(snapshot))
+	snap, err := rbactest.ParseSnapshot([]byte(snapshot))
 	if err != nil {
 		t.Fatal(err)
 	}

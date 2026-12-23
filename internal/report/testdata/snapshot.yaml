@@ -1,30 +1,31 @@
-# Fixture RBAC snapshot for the golden report test.
+# Fixture RBAC snapshot for the golden report test. Every object was last
+# written before the window, by the managedFields its two anchors hold.
 apiVersion: v1
 kind: List
 items:
 # demo/excess: the e2e shape. Partly used pods rule, unused secrets, used exec.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: Role
-  metadata: {name: excess, namespace: demo}
+  metadata: {name: excess, namespace: demo, managedFields: &rules [{manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-01-01T00:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}]}
   rules:
   - {apiGroups: [""], resources: [pods], verbs: [get, list, watch, create, delete]}
   - {apiGroups: [""], resources: [secrets], verbs: [get]}
   - {apiGroups: [""], resources: [pods/exec], verbs: [get, create]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: excess, namespace: demo}
+  metadata: {name: excess, namespace: demo, managedFields: &subjects [{manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-01-01T00:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}]}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: excess}
   subjects:
   - {kind: ServiceAccount, name: excess, namespace: demo}
 # One role, two subjects: bob uses it, carol does not.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: Role
-  metadata: {name: reader, namespace: shared}
+  metadata: {name: reader, namespace: shared, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [configmaps], verbs: [get, list]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: readers, namespace: shared}
+  metadata: {name: readers, namespace: shared, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: User, name: bob}
@@ -32,7 +33,7 @@ items:
 # Aggregated parent bound to a group; children unbound.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: agg-view}
+  metadata: {name: agg-view, managedFields: *rules}
   aggregationRule:
     clusterRoleSelectors:
     - matchLabels: {example.com/aggregate-to-view: "true"}
@@ -42,102 +43,102 @@ items:
   - {apiGroups: [""], resources: [endpoints], verbs: [get]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: view-apps, labels: {example.com/aggregate-to-view: "true"}}
+  metadata: {name: view-apps, labels: {example.com/aggregate-to-view: "true"}, managedFields: *rules}
   rules:
   - {apiGroups: [apps], resources: [deployments], verbs: [get, list]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: view-core, labels: {example.com/aggregate-to-view: "true"}}
+  metadata: {name: view-core, labels: {example.com/aggregate-to-view: "true"}, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [services], verbs: [get]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: devs-view}
+  metadata: {name: devs-view, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: agg-view}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: devs}
 # resourceNames: configmaps names were recorded all window, secrets only from mid-window.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: app-config}
+  metadata: {name: app-config, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [configmaps], resourceNames: [app-config], verbs: [get]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: app-tls}
+  metadata: {name: app-tls, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [secrets], resourceNames: [tls], verbs: [get]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: app-config, namespace: web}
+  metadata: {name: app-config, namespace: web, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: app-config}
   subjects:
   - {kind: ServiceAccount, name: app}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: app-tls, namespace: web}
+  metadata: {name: app-tls, namespace: web, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: app-tls}
   subjects:
   - {kind: ServiceAccount, name: app, namespace: web}
 # Unobservable verbs, and a wildcard verb that reaches them.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: rbac-manager}
+  metadata: {name: rbac-manager, managedFields: *rules}
   rules:
   - {apiGroups: [rbac.authorization.k8s.io], resources: [roles], verbs: [get, list]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], verbs: [bind, escalate]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings, clusterroles], verbs: ["*"]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: erin-rbac}
+  metadata: {name: erin-rbac, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: rbac-manager}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: User, name: erin}
 # Kubelet subresources are unobservable; a nonResourceURL wildcard narrows to what was seen.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: monitoring}
+  metadata: {name: monitoring, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [nodes/metrics], verbs: [get]}
   - {nonResourceURLs: ["/metrics", "/healthz*"], verbs: [get]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: monitors}
+  metadata: {name: monitors, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: monitoring}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: monitors}
 # Redundant: dave's namespace grant is covered by his cluster-wide one.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: cm-get}
+  metadata: {name: cm-get, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [configmaps], verbs: [get]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: cm-read-all}
+  metadata: {name: cm-read-all, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [configmaps], verbs: [get, list]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: dave-cm, namespace: web}
+  metadata: {name: dave-cm, namespace: web, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cm-get}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: User, name: dave}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: dave-cm-all}
+  metadata: {name: dave-cm-all, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cm-read-all}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: User, name: dave}
 # Wildcard resources in one group narrow to the resources seen.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: deployer}
+  metadata: {name: deployer, managedFields: *rules}
   rules:
   - {apiGroups: [apps], resources: ["*"], verbs: [get, update]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: ci-deployer}
+  metadata: {name: ci-deployer, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: deployer}
   subjects:
   - {kind: ServiceAccount, name: deployer, namespace: ci}
@@ -145,6 +146,7 @@ items:
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
   metadata:
+    managedFields: *rules
     name: self-review
     annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}
   rules:
@@ -152,6 +154,7 @@ items:
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
   metadata:
+    managedFields: *subjects
     name: self-review
     annotations: {rbac.authorization.kubernetes.io/autoupdate: "true"}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: self-review}
@@ -160,31 +163,31 @@ items:
 # Excluded by default: kube-system ServiceAccounts and system:masters.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: cluster-admin}
+  metadata: {name: cluster-admin, managedFields: *rules}
   rules:
   - {apiGroups: ["*"], resources: ["*"], verbs: ["*"]}
   - {nonResourceURLs: ["*"], verbs: ["*"]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: cluster-admin}
+  metadata: {name: cluster-admin, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: system:masters}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRole
-  metadata: {name: dns}
+  metadata: {name: dns, managedFields: *rules}
   rules:
   - {apiGroups: [""], resources: [endpoints], verbs: [list, watch]}
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: ClusterRoleBinding
-  metadata: {name: dns}
+  metadata: {name: dns, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dns}
   subjects:
   - {kind: ServiceAccount, name: coredns, namespace: kube-system}
 # A binding to a role that does not exist grants nothing.
 - apiVersion: rbac.authorization.k8s.io/v1
   kind: RoleBinding
-  metadata: {name: dangling, namespace: demo}
+  metadata: {name: dangling, namespace: demo, managedFields: *subjects}
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: missing}
   subjects:
   - {apiGroup: rbac.authorization.k8s.io, kind: User, name: ghost}

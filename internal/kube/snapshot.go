@@ -1,5 +1,5 @@
 // Package kube reads the RBAC snapshot, read-only, from the API server or
-// from a file written by `kubectl get -o yaml`.
+// from a file written by rbac.SnapshotCommand.
 package kube
 
 import (
@@ -134,7 +134,7 @@ func ParseSnapshot(data []byte) (rbac.Snapshot, error) {
 			what = " (it holds " + strings.Join(held, ", ") + ")"
 		}
 		return s, fmt.Errorf("no Role, ClusterRole, RoleBinding or ClusterRoleBinding%s; "+
-			"write the snapshot with kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml", what)
+			"write the snapshot with "+rbac.SnapshotCommand, what)
 	}
 	return s, nil
 }

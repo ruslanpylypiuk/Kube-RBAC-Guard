@@ -13,6 +13,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 )
 
@@ -23,7 +24,7 @@ import (
 // binding of the operator's own to such a role still counts as unused: it can
 // be removed.
 func TestModelCountsManagedPermissionsApart(t *testing.T) {
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:
@@ -154,7 +155,7 @@ const out = v => console.log(JSON.stringify(v));
 // page offers no rule edit for it, and knows so from the server's flag, not
 // from the wording of the note.
 func TestModelKeepsSharedRules(t *testing.T) {
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:
@@ -203,7 +204,7 @@ items:
 //	ci/runner         a workload in ci with no bindings
 func candidatesView(t *testing.T) View {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:
@@ -381,7 +382,7 @@ out(Object.fromEntries(['app', 'cluster-admin', 'secrets', 'shared', 'demo', 'no
 //	system:authenticated  may list secrets: everyone, so never hidden
 func risksView(t *testing.T) View {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(`
+	snap, err := rbactest.ParseSnapshot([]byte(`
 apiVersion: v1
 kind: List
 items:

@@ -71,7 +71,7 @@ func inputFlags(fs *flag.FlagSet) inputs {
 		cluster:          fs.String("cluster", "default", "cluster name used by collect"),
 		kubeconfig:       fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules)"),
 		kubeContext:      fs.String("context", "", "kubeconfig context"),
-		snapshotFile:     fs.String("snapshot-file", "", "read RBAC from this file (kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml) instead of the API"),
+		snapshotFile:     fs.String("snapshot-file", "", "read RBAC from this file ("+rbac.SnapshotCommand+") instead of the API"),
 		ignoreExceptions: fs.Bool("ignore-exceptions", false, "treat permissions that exceptions keep as Unused, as if no exception existed"),
 		maxAuditLag: fs.Duration("max-audit-lag", 15*time.Minute,
 			"propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it"),
