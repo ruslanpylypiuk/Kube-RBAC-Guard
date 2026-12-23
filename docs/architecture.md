@@ -79,7 +79,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 
 | Package | Owns | Pure |
 |---|---|---|
-| `internal/rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Gap`, `Cursor`, `Grant`, `Finding`, `Verdict`), the rule matcher vendored from the API server (`match.go`), grant expansion (`grants.go`), and aggregated ClusterRole tracing (`aggregate.go`) | yes |
+| `internal/rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Gap`, `Cursor`, `Grant`, `Finding`, `Verdict`), the rule matcher vendored from the API server (`match.go`), grant expansion (`grants.go`), aggregated ClusterRole tracing (`aggregate.go`), and the dates of rules and subjects (`history.go`) | yes |
 | `internal/audit` | Turning one audit event into access keys: stage pairing, the allow decision, impersonation, implied checks, and text escaping (`normalize.go`). Decoding a log line that was cut short (`decode.go`) | yes |
 | `internal/source` | Reading a log file, receiving webhook batches, or searching CloudWatch Logs, and producing `(event, cursor)` pairs | no |
 | `internal/collect` | The in-memory counts between flushes, the observation window delta, the flush schedule, and the commit a webhook waits for | no |

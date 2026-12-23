@@ -385,7 +385,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	lifetimes := map[rbac.ObjectRef]lifetime{}
 	tracked := false
 	object := func(ref rbac.ObjectRef, m *metav1.ObjectMeta, part string) {
-		lifetimes[ref] = lifetimeOf(m, part)
+		lifetimes[ref] = lifetime{part: part, created: m.CreationTimestamp.Time, tracked: len(m.ManagedFields) > 0}
 		tracked = tracked || lifetimes[ref].tracked
 		if m.Annotations[autoupdateAnnotation] == "true" || m.Labels[bootstrapLabel] == "rbac-defaults" {
 			bootstrap[ref] = true
@@ -406,6 +406,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	for _, b := range s.RoleBindings {
 		object(rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, &b.ObjectMeta, "subjects")
 	}
+	addDates(lifetimes, s)
 
 	exceptions := map[exceptionKey][]*rbac.Exception{}
 	for i := range opts.Exceptions {

@@ -122,7 +122,7 @@ Three reasons apply to every permission of a grant at once.
 
 ### When a grant last changed
 
-A rule added to a role that is a year old is as new as a role created today. Kubernetes dates neither a rule nor a subject. It dates the object, in `creationTimestamp`, and the last write of each of the object's managers, in `managedFields`. `lifetimeOf` in [`internal/analyze/lifetime.go`](../../internal/analyze/lifetime.go) reads both, for the role and for the binding.
+A rule added to a role that is a year old is as new as a role created today. Kubernetes dates neither a rule nor a subject. It dates the object, in `creationTimestamp`, and the last write of each of the object's managers, in `managedFields`. `rbac.OwnTimeOf` in [`internal/rbac/history.go`](../../internal/rbac/history.go) reads both, for the role and for the binding, and `rbac.Fold` dates the rules or the subjects by it.
 
 | What the object holds | The grant reads |
 |---|---|
