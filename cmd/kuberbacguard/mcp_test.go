@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/mcpserver"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
@@ -710,6 +712,65 @@ func TestMCPIdleReadsAsTheUI(t *testing.T) {
 	}
 	if want := time.Date(2026, 12, 2, 23, 0, 0, 0, time.UTC); !last.Equal(want) {
 		t.Errorf("get pods was last used at %s, want %s", last, want)
+	}
+}
+
+// At the threshold of a cluster's card in the web UI's overview, the answers add
+// up to the card: the same unused permissions, identities that hold one, and
+// dangerous grants. A held cluster has no removals in either.
+func TestMCPCountsAsTheOverview(t *testing.T) {
+	for name, lag := range map[string]time.Duration{"current": 0, "held": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			db := filepath.Join(t.TempDir(), "kbg.db")
+			seedStored(t, db, time.Now().Add(-lag), time.Now())
+			fleet := (&ui.Fleet{Config: ui.Config{Auth: auth.None{}, Refresh: time.Hour, MaxRBACAge: 15 * time.Minute, MaxAuditLag: 15 * time.Minute,
+				Now: time.Now, Logf: t.Logf}, DB: db, InMemory: 1}).Handler()
+			var card *ui.Summary
+			for deadline := time.Now().Add(30 * time.Second); card == nil; time.Sleep(5 * time.Millisecond) {
+				rec := httptest.NewRecorder()
+				fleet.ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost/api/v1/clusters", nil))
+				list := decode[struct{ Clusters []ui.Cluster }](t, rec.Body.String())
+				if len(list.Clusters) != 1 || time.Now().After(deadline) {
+					t.Fatalf("no summary: %s", rec.Body)
+				}
+				card = list.Clusters[0].Summary
+			}
+			if card.Idle != "7d" {
+				t.Fatalf("the card counts at %q, want a week", card.Idle)
+			}
+			a := askMCP(t, "--db", db, "--all-clusters", "--idle", "168h")
+
+			got := ui.Summary{Idle: card.Idle, Covered: card.Covered}
+			s := ask[summaries](a, "summary", nil).Clusters[0]
+			for _, list := range []string{"remove", "narrow", "review"} {
+				for level, n := range s.Dangerous[list] {
+					if got.Dangerous += n; level == rbac.Critical {
+						got.Critical += n
+					}
+				}
+			}
+			var r ui.Removals
+			for _, who := range ask[mcpPage](a, "find_subject", nil).Subjects {
+				// the card leaves out what Kubernetes names for itself
+				if strings.HasPrefix(who.Subject, "Group:system:") || strings.HasPrefix(who.Subject, "User:system:") {
+					continue
+				}
+				unused := who.Permissions[rbac.Unused]
+				if r.Unused += unused; unused > 0 {
+					r.Candidates++
+				}
+				for _, n := range who.Permissions {
+					r.Total += n
+				}
+			}
+			if s.Removal != nil {
+				got.Removals = &r
+			}
+			same(t, "the card", card, got)
+			if card.Dangerous == 0 || card.Critical == 0 || (lag == 0) != (card.Removals != nil) || lag == 0 && r.Unused == 0 {
+				t.Errorf("nothing to compare: %+v", card)
+			}
+		})
 	}
 }
 

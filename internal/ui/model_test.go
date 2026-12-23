@@ -259,7 +259,7 @@ items:
 	app := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app"}
 	usage := []rbac.Usage{use(app, "get", "pods", "demo"), use(app, "create", "events", "demo")}
 	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 3, EventsCounted: 3}
-	return View{Report: report.Build(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0, Coverage: coverage(w),
+	return View{Report: marked(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true})), GeneratedAt: t0, Coverage: coverage(w),
 		Workloads: []kube.Workload{
 			{Namespace: "demo", Kind: "Deployment", Name: "app", ServiceAccount: "app", Pods: []string{"app-1"}},
 			{Namespace: "ci", Kind: "Deployment", Name: "runner", ServiceAccount: "runner", Pods: []string{"runner-1"}},
@@ -274,8 +274,12 @@ func TestModelHidesAllSystemIdentities(t *testing.T) {
 		Hidden      []string
 	}
 	// and the groups Kubernetes names for itself, but not a group of the operator's
-	runModel(t, candidatesView(t), `for (const name of ['system:authenticated', 'admins']) view.report.subjects.push({ subject: { kind: 'Group', name }, bindings: [] });
-const m = M.buildModel(view, '');
+	view := candidatesView(t)
+	for _, name := range []string{"system:authenticated", "admins"} {
+		view.Report.Subjects = append(view.Report.Subjects, report.SubjectReport{Subject: rbac.Subject{Kind: rbac.KindGroup, Name: name}})
+	}
+	markSystem(view.Report.Subjects)
+	runModel(t, view, `const m = M.buildModel(view, '');
 out({ systemCount: m.systemCount, hidden: m.nodes.filter(n => n.system).map(n => n.id) });`, &got)
 	if want := "kube-system/ctrl,kube-system/helm,group/system:authenticated"; got.SystemCount != 3 || strings.Join(got.Hidden, ",") != want {
 		t.Errorf("hidden %d %v, want %s", got.SystemCount, got.Hidden, want)
@@ -414,7 +418,14 @@ items:
 	}
 	ci := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "ci"}
 	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1}
-	return View{Report: report.Build(analyze.Analyze(snap, []rbac.Usage{use(ci, "get", "pods", "demo")}, w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0}
+	return View{Report: marked(analyze.Analyze(snap, []rbac.Usage{use(ci, "get", "pods", "demo")}, w, analyze.Options{IncludeSystem: true})), GeneratedAt: t0}
+}
+
+// marked is the report of res with the subjects marked that a view marks.
+func marked(res analyze.Result) report.Report {
+	r := report.Build(res, t0)
+	markSystem(r.Subjects)
+	return r
 }
 
 // The Dangerous list follows "Hide system identities", counts the rows that

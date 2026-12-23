@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -406,13 +407,15 @@ func TestHeldFromTheLimitAfterTheLastGoodRead(t *testing.T) {
 	}
 }
 
-// (e) A view that is not held has the merge base's bytes: its entity tag,
-// the hash of its JSON, is the one the merge base gave for the same inputs.
+// (e) A view that is not held has the bytes it had before views could be:
+// the hash of its JSON, without the field added since, is still the one that
+// was its entity tag then.
 func TestViewThatIsNotHeldIsUnchanged(t *testing.T) {
-	const mergeBase = `"1bc0532967617cc20e9c0b1d"`
+	const before = `"1bc0532967617cc20e9c0b1d"`
 	r := newRBACServer(t)
-	if _, tag := r.view(t); tag != mergeBase {
-		t.Errorf("entity tag %s, want the merge base's %s", tag, mergeBase)
+	body := get(r.h, "/api/v1/view").Body.Bytes()
+	if tag := etag(bytes.Replace(body, []byte(`"defaultIdle":"",`), nil, 1)); tag != before {
+		t.Errorf("hash %s, want %s: %s", tag, before, body)
 	}
 }
 

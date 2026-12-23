@@ -528,7 +528,7 @@ One page can show every cluster whose collector writes to one Postgres database.
 
 The release renders one Deployment, `central-kuberbacguard-ui`, and nothing that collects: no collector, no ClusterRole, no ServiceAccount and no volume claim. Its pod runs as the namespace's `default` ServiceAccount, or the one `serviceAccount.name` gives, with no API token mounted. The `ui` values work as for [one cluster](#web-ui), and need no `ui.enabled`: a sign-in mode adds the Service, and `networkPolicy.enabled` the NetworkPolicy. `mode`, `cluster` and `publishSnapshot` belong to the collectors' releases and are refused here, so `helm upgrade --set central.enabled=true` on such a release fails and does not remove its collector.
 
-The cluster's name in the header is the switcher. A cluster is listed once its collector has written to the database. One whose collector does not publish has no view, and the page says so.
+The page opens on a [card per cluster](internals/report-generate-ui.md#the-overview), the ones that need attention first. A card opens the cluster's map, where the cluster's name in the header is the switcher. A cluster is listed once its collector has written to the database. One whose collector does not publish has no view, and its card says so.
 
 **A cluster that is not current proposes nothing.** When its RBAC was last read more than 15 minutes ago, because the collector or the cluster is gone, or when its audit log ends that long before the RBAC was read, the cluster is held: the map stays, every permission that would read `Unused` reads `Unobservable`, the page says why and how old the RBAC is, and `GET /api/v1/plan` answers `409`. Keep `snapshotRefresh` well below 15 minutes, or the page holds that cluster between reads.
 
@@ -536,7 +536,7 @@ Everyone who signs in sees every cluster of the database, and can except in ever
 
 ### Remove a retired cluster
 
-A cluster that is gone stays on the page, held, until its rows are deleted. Uninstall its collector first: one that still runs would start a new window for the cluster at its next flush. Then run this as the tables' owner, with the cluster's name in all five lines:
+A cluster that is gone stays on the page, held, and after an hour as one that stopped reporting, until its rows are deleted. Uninstall its collector first: one that still runs would start a new window for the cluster at its next flush. Then run this as the tables' owner, with the cluster's name in all five lines:
 
 ```sql
 BEGIN;

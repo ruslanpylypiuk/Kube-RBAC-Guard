@@ -96,7 +96,7 @@ Click a workload to see how it gets each permission, which ones it used, and wha
 
 ![A ServiceAccount is selected: the map shows its RoleBinding and Role with used verbs in green and unused ones in amber, and the panel lists its dangerous permissions with the action for each.](images/ui-finding.png)
 
-If several clusters share one database, `serve --all-clusters` serves them all, and the cluster's name in the header becomes a switcher. Each cluster's collector must run with `--publish-snapshot`. The entry for each cluster says how old its data is, and why nothing is proposed when the data is too old.
+If several clusters share one database, `serve --all-clusters` serves them all. Each cluster's collector must run with `--publish-snapshot`. The page opens on a card per cluster, with the ones that need attention first: clusters that have stopped reporting, then clusters whose data is too old to propose anything, then clusters with something to review. A card opens the cluster's map, and Escape returns. On the map, the cluster's name in the header is a switcher, which says how old each cluster's data is.
 
 ![The cluster switcher is open: each cluster in the database with the age of its RBAC and audit log, and a mark on the ones where nothing is proposed.](images/ui-clusters.png)
 

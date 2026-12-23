@@ -68,7 +68,12 @@ func (ft *fleetTest) collect(t *testing.T, name string, end time.Time) {
 // publish stores the fixture's RBAC of the cluster, read just now.
 func (ft *fleetTest) publish(t *testing.T, name string) {
 	t.Helper()
-	snap, err := kube.ParseSnapshot([]byte(snapshotYAML))
+	ft.publishRBAC(t, name, snapshotYAML)
+}
+
+func (ft *fleetTest) publishRBAC(t *testing.T, name, yaml string) {
+	t.Helper()
+	snap, err := kube.ParseSnapshot([]byte(yaml))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +119,7 @@ func (ft *fleetTest) view(t *testing.T, name string) (View, string) {
 }
 
 func (ft *fleetTest) wait() {
+	ft.f.bg.Wait()
 	ft.f.mu.Lock()
 	open := slices.Clone(ft.f.open)
 	ft.f.mu.Unlock()
@@ -122,12 +128,21 @@ func (ft *fleetTest) wait() {
 	}
 }
 
+// list asks for the clusters once, and waits for any count it started.
 func (ft *fleetTest) list(t *testing.T) map[string]Cluster {
 	t.Helper()
+	out, _ := ft.listing(t)
+	return out
+}
+
+func (ft *fleetTest) listing(t *testing.T) (map[string]Cluster, bool) {
+	t.Helper()
 	w := get(ft.h, "/api/v1/clusters")
+	ft.wait()
 	var l struct {
 		Clusters []Cluster
 		All      bool
+		Counting bool
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &l); err != nil || w.Code != http.StatusOK || !l.All || l.Clusters == nil {
 		t.Fatalf("clusters: %d %s (%v)", w.Code, w.Body, err)
@@ -136,7 +151,7 @@ func (ft *fleetTest) list(t *testing.T) map[string]Cluster {
 	for _, c := range l.Clusters {
 		out[c.Name] = c
 	}
-	return out
+	return out, l.Counting
 }
 
 func (ft *fleetTest) except(t *testing.T, name, body string) rbac.Exception {
@@ -497,5 +512,56 @@ func TestClustersAtOnce(t *testing.T) {
 	}
 	if n := len(ft.f.open); n != 3 {
 		t.Errorf("%d clusters in memory", n)
+	}
+}
+
+// A cluster has stopped reporting when neither half of its data has moved for
+// an hour, or for MaxRBACAge when that is longer. It is then held as well.
+func TestStoppedReporting(t *testing.T) {
+	const m, h = time.Minute, time.Hour
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name            string
+		rbac, log, most time.Duration
+		stopped         time.Duration // how long ago, 0 for not
+	}{
+		{"both old", 3 * h, 5 * h, 15 * m, 3 * h},
+		{"both old, the log moved last", 5 * h, 3 * h, 15 * m, 3 * h},
+		{"only the RBAC is old", 3 * h, m, 15 * m, 0},
+		{"only the log is old", m, 3 * h, 15 * m, 0},
+		{"at the hour", h, h, 15 * m, h},
+		{"held for less than an hour", 59 * m, 59 * m, 15 * m, 0},
+		{"a short limit does not make a stopped collector", 5 * m, 5 * m, m, 0},
+		{"a long limit: not held, so not stopped", 5 * h, 5 * h, 24 * h, 0},
+		{"past a long limit", 25 * h, 26 * h, 24 * h, 25 * h},
+		{"RBAC dated after the database's time", -m, 5 * h, 15 * m, 0},
+		{"a log that ends after the database's time", 3 * h, -m, 15 * m, 0},
+	} {
+		cfg := Config{MaxRBACAge: c.most, MaxAuditLag: 1000 * h}
+		i := store.ClusterInfo{RBACCheckedAt: now.Add(-c.rbac), RBACAge: c.rbac, End: now.Add(-c.log)}
+		var want time.Time
+		if c.stopped > 0 {
+			want = now.Add(-c.stopped)
+		}
+		if got := cfg.stoppedAt(i); !got.Equal(want) {
+			t.Errorf("%s: %s, want %s", c.name, got, want)
+		}
+		if c.stopped > 0 && !cfg.staleSince(now.Add(-c.rbac), now) {
+			t.Errorf("%s: stopped and not held", c.name)
+		}
+	}
+	if got := (&Config{MaxRBACAge: h}).stoppedAt(store.ClusterInfo{End: now.Add(-99 * h)}); !got.IsZero() {
+		t.Errorf("without stored RBAC: %s", got)
+	}
+
+	ft := newFleet(t, "a", "b")
+	ft.pass(t, 2*h)
+	ft.exec(t, `UPDATE windows SET end_at = end_at - ? WHERE cluster = 'a'`, (3 * h).Nanoseconds())
+	list := ft.list(t)
+	if a := list["a"]; a.Held == nil || !a.StoppedAt.Equal(a.RBACCheckedAt) || *a.RBACAge < 7200 {
+		t.Errorf("a: %+v", a)
+	}
+	if b := list["b"]; b.Held == nil || !b.StoppedAt.IsZero() {
+		t.Errorf("b, whose log still arrives: %+v", b)
 	}
 }

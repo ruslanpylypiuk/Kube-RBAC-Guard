@@ -327,7 +327,7 @@ The page proposes nothing from RBAC it could not read lately. When RBAC was last
 
 ### Several clusters, one page
 
-`serve --all-clusters` shows every cluster in one database, with a switcher in the page's header. It asks no Kubernetes API: each cluster's collector stores its RBAC beside its counts (`collect --publish-snapshot`). In the chart, `publishSnapshot=true` turns that on for a collector that writes Postgres, and `central.enabled=true` installs the page as a release of its own:
+`serve --all-clusters` shows every cluster in one database. The page opens on a card per cluster, the ones that need attention first, and each opens that cluster's map. It asks no Kubernetes API: each cluster's collector stores its RBAC beside its counts (`collect --publish-snapshot`). In the chart, `publishSnapshot=true` turns that on for a collector that writes Postgres, and `central.enabled=true` installs the page as a release of its own:
 
 ```bash
 helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.2.0 \
@@ -479,7 +479,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [ ] **Phase 3.** EKS log source from CloudWatch Logs (done). Still to do: a run in an EKS cluster with its own IAM role. AKS and GKE later
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [x] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button
-- [ ] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), and the chart for it (6.16), all done. Still to do: a fleet overview as that page's landing screen ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view), 6.15)
+- [x] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), a fleet overview as its landing screen (6.15), and the chart for it (6.16), all done ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view))
 
 &nbsp;
 

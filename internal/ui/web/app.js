@@ -2,7 +2,7 @@
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, loadClusters, changeException, loadPlan } from './data.js';
 import {
-  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, coveredOf, rankCandidates, candidateText, search as searchNodes,
+  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
   lengthText, heldHead,
 } from './model.js';
@@ -12,15 +12,13 @@ import { drawChain } from './chain.js';
 import { drawPanel, handleCopy, copyWith, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY, planSubject, planHtml } from './panel.js';
 
 const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed', LOSS_KEY = 'krg-loss-open';
-/* The idle threshold with none in the link, once the audit log covers it. Weekly jobs, such as backups and reports, are
-   the longest common regular cadence: 3 days flags them as unused, and a month delays every finding by a month. Until the
-   log covers a week the whole window is shown instead, since a week would call nothing unused. 'all' in the link is the
-   whole window. */
+/* The idle threshold asked for first with none in the link. Each view then names the one to open on: this, or '' for the
+   whole window while the audit log covers less. 'all' in the link is the whole window. */
 // boot.js asks for the view with it before this module runs
 const DEFAULT_IDLE = '7d', DEFAULT_IDLE_MS = 7 * 24 * 3600e3;
 // shorter than this, the audit window misses permissions used daily or weekly
 const SHORT_WINDOW_MS = 7 * 24 * 3600e3;
-const POLL_MS = 60000, POLL_WAITING_MS = 10000;
+const POLL_MS = 60000, POLL_WAITING_MS = 10000, POLL_COUNTING_MS = 400;
 // the server marks the page when it serves every cluster of a database, not one
 const ALL = 'allClusters' in document.documentElement.dataset;
 const svg = $('#svg'), mapEl = $('#map'), chainEl = $('#chain'), panel = $('#panel');
@@ -29,7 +27,7 @@ const search = $('#q'), results = $('#results'), idleSel = $('#idle');
 /* UI state, mirrored in the URL hash so every screen can be linked and screenshotted. */
 // cam: the camera the user moved to, { k: zoom relative to fit, cx, cy: the map point at the window's centre }
 // idleAuto: no threshold in the link, so the page picks one from how long the log covers
-// cluster: the one shown on a page of every cluster, else ''
+// cluster: the one shown on a page of every cluster, '' for its overview and on a page of one
 const st = { cluster: '', theme: 'dark', hideSystem: true, hover: null, pin: null, ns: null, query: '', idle: '', idleAuto: true, cam: null };
 let raw = null;   // the view as the server sent it
 let rawIdle = ''; // the idle preset it was fetched with
@@ -37,7 +35,7 @@ let rawTag = '';  // its entity tag, sent with each poll
 let M = null;     // model built from it, null while there is nothing to draw
 let L = null;     // current layout, null while a status message replaces the map
 let readOnly = false; // the server refuses exceptions, so the page offers none
-let covered = NaN;    // how long the audit log covered, in ms, once a view has said
+let autoIdle = DEFAULT_IDLE; // the threshold with none in the link, as the last view named it
 let pollTimer = 0, statusAction = null;
 
 const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -48,7 +46,6 @@ const lightScheme = matchMedia('(prefers-color-scheme: light)');
 const systemTheme = () => lightScheme.matches ? 'light' : 'dark';
 // picked here before, or named by the link: until then the theme follows the system's and the link leaves it out
 const themePicked = () => !!storedTheme() || new URLSearchParams(location.hash.slice(1)).has('theme');
-const autoIdle = () => covered < DEFAULT_IDLE_MS ? '' : DEFAULT_IDLE;
 function readHash() {
   const o = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
   st.theme = [o.theme, storedTheme()].find(t => t === 'dark' || t === 'light') || systemTheme();
@@ -61,7 +58,7 @@ function readHash() {
   // checked against the server's presets once a view has them; before, a wrong one is answered 400 and dropped
   const known = !!o.idle && o.idle !== 'all' && (!M || M.idlePresets.some(p => p.name === o.idle));
   st.idleAuto = o.idle !== 'all' && !known;
-  st.idle = o.idle === 'all' ? '' : known ? o.idle : autoIdle();
+  st.idle = o.idle === 'all' ? '' : known ? o.idle : autoIdle;
   const k = +o.zoom, at = (o.at || '').split(',').map(Number);
   st.cam = k > 0 && at.length === 2 && at.every(Number.isFinite) ? { k, cx: at[0], cy: at[1] } : null;
   document.documentElement.dataset.theme = st.theme;
@@ -93,8 +90,8 @@ function showStatus(kind, title, text, action) {
   $('#foot').hidden = true;
   $('#notice').hidden = $('#loss').hidden = $('#stale').hidden = true;
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
-  document.body.classList.remove('pinned');
-  $('#crumb').hidden = true;
+  document.body.classList.remove('pinned', 'fleet');
+  drawCrumb();
   document.body.classList.toggle('blank', kind !== 'filtered');
   $('#status').className = kind;
   $('#status').hidden = false;
@@ -112,6 +109,13 @@ const slow = setTimeout(() => {
 function loaded() {
   clearTimeout(slow);
   $('#stage').removeAttribute('aria-busy');
+}
+
+/* The way up: from an opened namespace to all of them, and from a cluster to the overview. */
+function drawCrumb() {
+  const up = L && L.single ? 'All namespaces' : st.cluster ? 'All clusters' : '';
+  $('#crumb').hidden = !up;
+  $('#up').lastChild.textContent = up;
 }
 
 /* ---------- from view to screen ---------- */
@@ -178,7 +182,7 @@ function redraw() {
   drawMap(mapEl, L);
   roveAfterDraw();
   zoomReadout();
-  $('#crumb').hidden = !L.single;
+  drawCrumb();
   focusKey = null; focusEl = null;
   applySearch();
   applyFocus();
@@ -201,7 +205,7 @@ function showSystem() {
    header keeps its room. */
 function drawIdle() {
   const ms = M.coveredMs;
-  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) { st.idle = autoIdle(); st.idleAuto = true; }
+  if (st.idle && !M.idlePresets.some(p => p.name === st.idle)) { st.idle = autoIdle; st.idleAuto = true; }
   idleSel.innerHTML = '<option value="all">never in the log</option>' + M.idlePresets.map(p => `<option value="${esc(p.name)}" data-short="idle ${esc(p.label)}"`
     + ` data-long="${esc(`idle ${p.label}` + (ms > 0 && p.ms >= ms ? ` (longer than the ${M.observed} the log covers)` : ''))}">idle ${esc(p.label)}</option>`).join('');
   idleSel.value = st.idle || 'all';
@@ -931,7 +935,7 @@ async function removeException(button) {
 }
 
 /* ---------- controls ---------- */
-$('#up').addEventListener('click', () => openNamespace(null));
+$('#up').addEventListener('click', () => { if (L && L.single) openNamespace(null); else openCluster(''); });
 $('#sys').addEventListener('change', e => { if (M) { setHideSystem(e.target.checked); redraw(); } else st.hideSystem = e.target.checked; });
 idleSel.addEventListener('change', () => {
   idleHints(false);
@@ -1251,8 +1255,11 @@ addEventListener('keydown', e => {
   const open = popovers.find(p => !p.box.hidden);
   if (e.key === 'Escape' && open) { open.show(false); open.btn.focus(); return; }
   if (e.key === 'Escape' && menuOpen()) { showMenu(false); menuBtn.focus(); return; }
+  if (overview()) { fleet.key(e, typing); return; }
   if (e.key === '/' && !typing) { e.preventDefault(); search.focus(); }
-  else if (e.key === 'Escape' && L) { if (st.pin) pin(null, true); else if (L.single) openNamespace(null); }
+  else if (e.key === 'Escape' && L && st.pin) pin(null, true);
+  else if (e.key === 'Escape' && L && L.single) openNamespace(null);
+  else if (e.key === 'Escape' && st.cluster && !typing) openCluster('');
   else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
     e.preventDefault();
     const next = nextItem(active, e.key);
@@ -1272,7 +1279,7 @@ addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = re
 addEventListener('hashchange', () => {
   const { cluster } = st;
   readHash();
-  if (st.cluster !== cluster) showCluster();
+  if (st.cluster !== cluster) showCluster(cluster);
   else if (raw && st.idle !== rawIdle) load().catch(() => {});
   else if (raw) render();
 });
@@ -1291,26 +1298,40 @@ function markStale(err, what = 'Not up to date.') {
 }
 $('#staleRetry').addEventListener('click', () => { clearTimeout(pollTimer); refresh(); });
 
-/* Another cluster, from its first request on: nothing of the last one stays on the page. */
-function showCluster() {
+/* The overview of every cluster, the page that names none: the server's last list, null before the first. */
+let fleet = null, fleetList = null;
+const overview = () => document.body.classList.contains('fleet');
+function showOverview(from) {
+  loaded();
+  nameCluster('All clusters');
+  document.body.classList.add('fleet');
+  fleet.show(fleetList.clusters, from);
+}
+
+/* Another cluster, or the overview, from its first request on: nothing of the last one, from, stays on the page. */
+function showCluster(from) {
   closeExcept(false);
   // one still being generated is dropped when it comes
   if (planDlg.open) closePlan();
   hideToast();
   for (const p of popovers) p.show(false);
   raw = M = null;
-  covered = NaN;
+  autoIdle = DEFAULT_IDLE;
   held = false;
-  if (st.idleAuto) st.idle = autoIdle();
+  if (st.idleAuto) st.idle = autoIdle;
   showStatus('waiting', 'Loading the cluster view…', 'Reading the audit data and the cluster\'s RBAC.');
   nameCluster(st.cluster);
+  if (!st.cluster && fleetList) showOverview(from);
   refresh();
 }
 function openCluster(name) {
-  if (name === st.cluster) return;
+  const from = st.cluster;
+  if (name === from) return;
   Object.assign(st, { cluster: name, hover: null, pin: null, ns: null, query: '', cam: null });
+  // a card counts the default view, and opens it
+  if (!name) Object.assign(st, { hideSystem: true, idleAuto: true });
   writeHash();
-  showCluster();
+  showCluster(from);
 }
 
 let loads = 0;
@@ -1321,11 +1342,15 @@ const icons = loadIcons().catch(() => { /* without the sprite the map still work
 async function load(force = false, settled = false) {
   const seq = ++loads;
   if (ALL && !st.cluster) {
-    const { clusters } = await loadClusters();
+    const [{ mountFleet }, list] = await Promise.all([import('./fleet.js'), loadClusters()]).catch(err => { if (seq === loads) throw err; return [{}]; });
     if (seq !== loads) return;
-    if (!clusters.length) { showStatus('waiting', 'Waiting for the collector', 'No collector has stored a cluster in this database yet; this page checks again every few seconds.'); return; }
-    st.cluster = clusters[0].name;
-    writeHash();
+    $('#signout').hidden = list.auth !== 'oidc';
+    $('#stale').hidden = true;
+    if (!list.clusters.length) { showStatus('waiting', 'Waiting for the collector', 'No collector has stored a cluster in this database yet; this page checks again every few seconds.'); return; }
+    if (!fleet) fleet = mountFleet();
+    fleetList = list;
+    showOverview();
+    return;
   }
   if (ALL && !raw) nameCluster(st.cluster);
   const { idle, cluster } = st;
@@ -1344,10 +1369,10 @@ async function load(force = false, settled = false) {
   $('#stale').hidden = true;
   // a held view ages while its bytes stay the same
   if (!next.view) { if (stale && M && L) redraw(); else if (M && M.held) drawLoss(); return; }
-  if (!isEmpty(next.view) && !next.view.unusable) covered = coveredOf(next.view);
+  if (!isEmpty(next.view) && !next.view.unusable) autoIdle = next.view.defaultIdle;
   // no threshold in the link and nothing drawn yet: a log shorter than a week opens on the whole window
-  if (!M && !settled && st.idleAuto && idle !== autoIdle()) {
-    st.idle = autoIdle();
+  if (!M && !settled && st.idleAuto && idle !== autoIdle) {
+    st.idle = autoIdle;
     return load(force, true);
   }
   await icons;
@@ -1377,7 +1402,7 @@ const focused = () => { const id = st.pin || st.hover, p = id && L && L.pos.get(
 async function refresh() {
   try {
     // an open dialog is not swept away by a newer view
-    if (!raw || (!document.hidden && !dlg.open && !planDlg.open)) await load();
+    if (!(raw || overview()) || (!document.hidden && !dlg.open && !planDlg.open)) await load();
   } catch (err) {
     // a threshold from an old link that the server does not offer: the default, then the whole window
     if (err.status === 400 && st.idle && !raw) {
@@ -1391,14 +1416,15 @@ async function refresh() {
       showStatus('failed', 'Signed out', 'Your session has ended. Sign in again to see the cluster.', { label: 'Sign in', run: () => location.reload() });
       return;
     }
-    if (!raw) showStatus('failed', 'Could not load the cluster view', `${sentence(whyFailed(err))} The page tries again every few seconds.`, { label: 'Try again', run: () => { clearTimeout(pollTimer); refresh(); } });
+    if (overview()) fleetList.counting = false;
+    if (!raw && !overview()) showStatus('failed', 'Could not load the cluster view', `${sentence(whyFailed(err))} The page tries again every few seconds.`, { label: 'Try again', run: () => { clearTimeout(pollTimer); refresh(); } });
     else markStale(err);
   }
   schedule();
 }
 function schedule() {
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(refresh, M ? POLL_MS : POLL_WAITING_MS);
+  pollTimer = setTimeout(refresh, overview() ? (fleetList.counting ? POLL_COUNTING_MS : POLL_MS) : M ? POLL_MS : POLL_WAITING_MS);
 }
 readHash();
 if (ALL) import('./clusters.js').then(m => m.mountSwitcher(popover, () => st.cluster, openCluster));

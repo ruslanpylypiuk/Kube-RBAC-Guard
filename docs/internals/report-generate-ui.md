@@ -16,7 +16,7 @@ All three read the same inputs and call the same analysis, so they cannot disagr
 4. Read the exceptions and drop the ones that lapsed.
 5. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
 
-RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 3 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`.
+RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 3 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`, which the overview's summaries also read through.
 
 ### Where RBAC comes from
 
@@ -155,7 +155,29 @@ The UI never shows removal candidates computed from grants it could not confirm 
 
 `GET /api/v1/clusters` lists the clusters with the age of their RBAC and how far their log ends before it, from one query (`Reader.ClusterInfos`). `held` is set by the same rule as in the view, so the list and the view agree.
 
-The server marks `index.html` with `data-all-clusters`. Only then does the page load `clusters.js`, which turns the cluster's name in the header into the switcher. The cluster shown is in the page's hash as `cluster=`.
+The server marks `index.html` with `data-all-clusters`. Only then does the page load `clusters.js`, which turns the cluster's name in the header into the switcher, and `fleet.js`, the overview. The cluster shown is in the page's hash as `cluster=`. A hash that names none is the overview.
+
+### The overview
+
+With `--all-clusters` the page opens on one card per cluster: the clusters that need attention first, each with the share of its permissions that is unused, its removal candidates, and its dangerous grants. `GET /api/v1/clusters` carries the numbers as `summary` ([`internal/ui/summary.go`](../../internal/ui/summary.go)).
+
+- **A summary counts the cluster's default view,** so a card agrees with the header of the map it opens. The server decides what that view is: `defaultIdle` in the view is the threshold it opens on, and `system` on a subject is what the page hides until asked. The page counts the lists it draws, for either position of its switch. `TestSummaryEqualsThePagesCounts` runs the page's own model on 62 views and compares.
+- **A held cluster has no removal counts.** `summary.removals` is absent, and the card shows the cluster's age and why nothing is proposed. The dangerous grants are still counted. From the first list that calls a cluster held, a summary counted before that is no longer sent. Neither is one counted before the latest exception was written, or from RBAC that has passed `--max-rbac-age`.
+- **Summaries are counted in the background,** one cluster at a time, when a list is asked for and one is missing or older than `--refresh`. `counting` is set until all are up to date, and the page asks again soon. No list waits for a count, and nothing is counted while no page asks.
+- **A count takes no place in memory** from the clusters someone has open. A cluster with a place is counted from what its views show. Any other is read for the count alone.
+
+A card has one of these states, in the order the cards come.
+
+| State | When |
+|---|---|
+| Stopped reporting | `stoppedAt` is set. Neither the end of the audit log nor the last RBAC read is younger than `--max-rbac-age`, and neither is younger than an hour |
+| Nothing proposed | `held` is set, and RBAC is stored |
+| No RBAC stored | The collector runs without `--publish-snapshot` |
+| No view | `noView` is set: no request was counted yet, or the stored data could not be read |
+| To review | It has removal candidates or dangerous grants |
+| Nothing to remove | It has neither |
+
+`stoppedAt` is the later of the two times: the last sign of life. Its age is by the database's clock (`Config.stoppedAt`). When only one of the two stands still, half of the collector is broken, not all of it: the cluster is held, and its card says which half is old. The hour keeps a short `--max-rbac-age` from calling a restart a stopped collector. A stopped cluster is always held as well, because its RBAC is at least as old as its last sign of life.
 
 ### Idle presets
 
@@ -165,7 +187,7 @@ The page offers 3, 7, and 30 days. A preset narrows the window to that much cove
 
 | Route | Does |
 |---|---|
-| `GET /api/v1/clusters` | The clusters served, with both ages and why one is held |
+| `GET /api/v1/clusters` | The clusters served, with both ages, why one is held, and with `--all-clusters` each one's `summary` |
 | `GET /api/v1/view?idle=` | The view for a preset |
 | `GET /api/v1/plan?subject=&idle=` | A generated plan as a YAML download ([`plan.go`](../../internal/ui/plan.go)). `409` when held or when nothing was counted, `422` when the plan is skipped |
 | `GET /api/v1/exceptions` | Active exceptions |

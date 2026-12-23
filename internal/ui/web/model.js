@@ -1,9 +1,9 @@
 /* The view from GET /api/v1/view, joined into map nodes: one per workload, one per identity that no workload runs as. */
 
 export const CLUSTER = '*';
-// Workloads and identities here count as system, like the report's control-plane subjects and the users and groups
-// named with the prefix Kubernetes keeps for itself, such as system:authenticated.
-const SYSTEM_NS = 'kube-system', SYSTEM_PREFIX = 'system:';
+// The server marks the identities that count as system. A workload whose account is granted nothing is in no report, so
+// it goes by its namespace.
+const SYSTEM_NS = 'kube-system';
 
 export const subjectKey = s => s.kind === 'ServiceAccount' ? `sa:${s.namespace}/${s.name}` : `${s.kind.toLowerCase()}:${s.name}`;
 export const bindingKey = b => `${b.kind}/${b.namespace || ''}/${b.name}`;
@@ -347,10 +347,10 @@ export function buildModel(view, idle) {
   // counts in totals and lists, and carries the account's dangerous rows. siblings: how many others run as it.
   const workloads = [...(view.workloads || [])].sort((a, b) => a.name.localeCompare(b.name));
   for (const w of workloads) {
-    const skey = `sa:${w.namespace}/${w.serviceAccount}`;
+    const skey = `sa:${w.namespace}/${w.serviceAccount}`, subject = subjectBy.get(skey) || null;
     add({
       type: 'workload', kind: w.kind, name: w.name, ns: w.namespace, sa: w.serviceAccount, pods: w.pods || [],
-      subject: subjectBy.get(skey) || null, skey, system: w.namespace === SYSTEM_NS, lead: !running.has(skey), siblings: 0,
+      subject, skey, system: subject ? !!subject.system : w.namespace === SYSTEM_NS, lead: !running.has(skey), siblings: 0,
     }, `${w.namespace}/${w.name}`, `${w.namespace}/${w.kind.toLowerCase()}:${w.name}`);
     running.set(skey, (running.get(skey) || 0) + 1);
   }
@@ -364,7 +364,7 @@ export function buildModel(view, idle) {
     const isSA = kind === 'ServiceAccount';
     add({
       type: 'identity', kind, name, ns: isSA ? namespace : CLUSTER, pods: [], podless: isSA && workloadsRead,
-      subject: s, skey, system: !!s.system || (isSA ? namespace === SYSTEM_NS : name.startsWith(SYSTEM_PREFIX)), lead: true, siblings: 0,
+      subject: s, skey, system: !!s.system, lead: true, siblings: 0,
     }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
   }
 

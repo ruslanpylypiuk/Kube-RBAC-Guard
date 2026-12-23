@@ -102,6 +102,12 @@ The tools run the code of `report` and `generate` and hand on the result. They h
 - A subject that is not in the report is not called harmless. The answer says how many control-plane identities are hidden, and that a group may still grant it something.
 - The instructions the server gives the assistant state the rule for each verdict.
 
+The cards of the web UI's [overview](internals/report-generate-ui.md#the-overview) count the same findings in another way, so their numbers can differ from `summary`:
+
+- A card opens at a threshold of 7 days once the log covers a week. `mcp` and `report` read the whole window. Pass `--idle 168h` to read as the card does.
+- A card counts unused permissions. `removalCandidates` counts whole grants. `find_subject` has both.
+- A card leaves out every user and group whose name begins with `system:`, except for the dangerous grants that everyone holds. `mcp` hides the control-plane identities that `report` hides.
+
 An assistant can still misread a correct answer. Before you remove a permission, check it in `report` or the web UI.
 
 ### How fresh an answer is

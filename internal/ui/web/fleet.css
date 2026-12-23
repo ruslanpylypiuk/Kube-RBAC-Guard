@@ -1,0 +1,82 @@
+/* The overview of every cluster (fleet.js), loaded only by a page that has one. */
+body.fleet #stage { display: none; }
+body.fleet #clusterBtn { max-width: none; }
+body:not(.fleet) #fleet { display: none; }
+#fleet {
+  position: fixed; inset: calc(60px + var(--notices-h, 0px)) 0 0; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  background: var(--bg) radial-gradient(circle, var(--dot) .6px, transparent .9px) 0 0 / 14px 14px;
+}
+#fleet .top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 8px; width: 100%; max-width: 1392px; margin: 0 auto; padding: 20px 24px 14px; }
+#fleet h1 { margin: 0 12px 0 0; font-size: 19px; font-weight: 650; letter-spacing: -.015em; white-space: nowrap; }
+#fleet .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#fleet .chips button {
+  display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border: 1px solid var(--line); border-radius: 15px;
+  background: var(--surface); color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+#fleet .chips button:hover { border-color: var(--faint); }
+#fleet .chips button[aria-pressed="true"] { border-color: var(--accent); color: var(--ink); box-shadow: inset 0 0 0 1px var(--accent); }
+#fleet .chips b { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+#fleet .chips i { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--track); }
+#fleet .chips .act i { border-color: var(--unused); }
+#fleet .chips .clean i { border-color: var(--used); }
+#fleet .chips .stopped i { border-style: dashed; border-color: var(--danger-ink); }
+#fleet .chips :is(.norbac, .noview) i { border-style: dotted; }
+#fleet input {
+  width: 210px; height: 30px; margin-left: auto; padding: 0 11px; border: 1px solid var(--control-line); border-radius: 9px;
+  background: var(--well); caret-color: var(--accent);
+}
+#fleet input::placeholder { color: var(--muted); }
+#fleet input:focus { outline: none; border-color: var(--accent); }
+
+#fleet ul {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(312px, 100%), 1fr)); align-content: start; gap: 14px; margin: 0;
+  padding: 4px max(24px, (100% - 1344px) / 2) 24px; list-style: none; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--track) transparent;
+}
+#fleet .none { grid-column: 1 / -1; padding: 24px; color: var(--muted); text-align: center; }
+#fleet a {
+  display: flex; align-items: center; gap: 16px; height: 100%; min-height: 138px; padding: 16px 18px 16px 16px; border: 1px solid var(--line); border-radius: 16px;
+  background: var(--surface); color: inherit; text-decoration: none; transition: border-color .15s, background-color .15s;
+}
+#fleet a:hover { border-color: var(--faint); background: var(--raised); }
+#fleet a:focus-visible { border-radius: 16px; }
+#fleet a:is(.stopped, .held, .norbac, .noview) { border-style: dashed; background: none; }
+#fleet .body { display: grid; gap: 3px; min-width: 0; }
+#fleet .body > b { overflow: hidden; margin-bottom: 3px; font-size: 14.5px; font-weight: 650; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
+#fleet .body strong { font-weight: 500; }
+#fleet .body small { color: var(--muted); font-size: 12px; text-wrap: pretty; overflow-wrap: anywhere; }
+#fleet .body code { font: inherit; white-space: nowrap; }
+#fleet .body small:last-child { margin-top: 3px; }
+#fleet .stopped strong { color: var(--danger-ink); }
+
+/* a number after its mark; none of them is quiet */
+#fleet .n { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+#fleet .n b { font-weight: 650; font-variant-numeric: tabular-nums; }
+#fleet .n em { color: var(--danger-ink); font-style: normal; font-size: 12px; }
+#fleet .n .mark-box { width: 12px; height: 12px; }
+#fleet .zero, #fleet .zero b { color: var(--muted); font-weight: 400; }
+#fleet .zero .mark-box { opacity: .4; filter: grayscale(1); }
+
+/* the ring: dim for a cluster that proposes nothing, dashed once it has stopped reporting */
+.ring { flex: none; width: 92px; height: 92px; }
+.ring circle { fill: none; }
+.ring .track { stroke: var(--track); }
+.ring .arc { stroke: var(--unused); }
+.ring text { fill: var(--ink); font: 650 20.5px var(--ui); letter-spacing: -.02em; text-anchor: middle; font-variant-numeric: tabular-nums; }
+:is(.clean, .held, .norbac, .noview) .ring text { fill: var(--muted); }
+:is(.held, .norbac, .noview) .ring .track { opacity: .5; }
+:is(.norbac, .noview) .ring .track { stroke-dasharray: 1 5; }
+.stopped .ring .track { stroke: var(--danger-ink); stroke-dasharray: 3 5; opacity: .75; }
+.stopped .ring text { fill: var(--danger-ink); }
+.counting .ring .arc { animation: turn 2.4s linear infinite; }
+
+#fleet footer { min-height: 40px; padding: 6px 24px; background: var(--surface); border-top: 1px solid var(--line); }
+#fleet footer .mark-box { width: 11px; height: 11px; }
+#fleet footer .dim { opacity: .5; }
+
+@media (max-width: 760px) {
+  #fleet .top { padding: 14px 16px 10px; }
+  #fleet input { width: 100%; margin-left: 0; }
+  #fleet .chips { flex-wrap: nowrap; width: calc(100% + 32px); margin-inline: -16px; padding: 1px 16px; overflow-x: auto; scrollbar-width: none; }
+  #fleet ul { padding-inline: 16px; }
+  #fleet footer { display: none; }
+}

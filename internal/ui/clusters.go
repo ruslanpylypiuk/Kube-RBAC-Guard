@@ -28,32 +28,68 @@ type Cluster struct {
 	RBACCheckedAt time.Time `json:"rbacCheckedAt,omitzero"`
 	RBACAge       *int64    `json:"rbacAge,omitempty"`
 	AuditLag      *int64    `json:"auditLag,omitempty"`
+	// StoppedAt is the last sign of life of a cluster that has stopped
+	// reporting. It is set only on a held cluster.
+	StoppedAt time.Time `json:"stoppedAt,omitzero"`
 	// Held is set when the cluster's views propose nothing, or it has none.
 	Held *Held `json:"held,omitempty"`
+	// Summary counts the cluster's default view. A UI of every cluster fills
+	// it in the background; without stored RBAC a cluster never has one.
+	Summary *Summary `json:"summary,omitempty"`
+	// NoView says why a cluster with stored RBAC has nothing to count.
+	NoView string `json:"noView,omitempty"`
 }
 
 type clusterList struct {
 	Clusters []Cluster `json:"clusters"`
 	// All is set when the UI serves every cluster of its database.
 	All bool `json:"all"`
+	// Counting is set while a summary is missing or out of date: ask again soon.
+	Counting bool `json:"counting,omitempty"`
 }
 
-func listing(i store.ClusterInfo, held *Held) Cluster {
-	c := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: i.Sources, Held: held}
-	if c.Sources == nil {
-		c.Sources = []string{}
+// stoppedAfter is the least time without a sign of life after which a cluster
+// has stopped reporting, however short MaxRBACAge is: a collector that
+// restarts, or a quiet log, is no stopped one.
+const stoppedAfter = time.Hour
+
+// stoppedAt is when a cluster that has stopped reporting last did, else zero.
+// A sign of life is either half of what a collector stores: the end of the
+// audit log it read, or the time it last read RBAC from the API. A cluster
+// has stopped once the later of the two is MaxRBACAge old and at least
+// stoppedAfter, by the database's clock. One half that moves means a broken
+// half, not a stopped collector, and that cluster is held only. So is one
+// whose RBAC has no known age.
+func (c *Config) stoppedAt(i store.ClusterInfo) time.Time {
+	if i.RBACCheckedAt.IsZero() || i.RBACAge < 0 || c.MaxRBACAge <= 0 {
+		return time.Time{}
+	}
+	last := i.RBACCheckedAt
+	if i.End.After(last) {
+		last = i.End
+	}
+	if i.RBACAge-last.Sub(i.RBACCheckedAt) < max(c.MaxRBACAge, stoppedAfter) {
+		return time.Time{}
+	}
+	return last.UTC()
+}
+
+func (c *Config) listing(i store.ClusterInfo, held *Held) Cluster {
+	out := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: i.Sources, Held: held, StoppedAt: c.stoppedAt(i)}
+	if out.Sources == nil {
+		out.Sources = []string{}
 	}
 	if i.RBACCheckedAt.IsZero() {
-		return c
+		return out
 	}
-	c.RBACCheckedAt = i.RBACCheckedAt.UTC()
+	out.RBACCheckedAt = i.RBACCheckedAt.UTC()
 	if i.RBACAge >= 0 {
-		c.RBACAge = new(int64(i.RBACAge / time.Second))
+		out.RBACAge = new(int64(i.RBACAge / time.Second))
 	}
 	if !i.End.IsZero() {
-		c.AuditLag = new(int64(i.AuditLag / time.Second))
+		out.AuditLag = new(int64(i.AuditLag / time.Second))
 	}
-	return c
+	return out
 }
 
 // serveCluster answers GET /api/v1/clusters with the one cluster.
@@ -74,7 +110,7 @@ func (s *Server) serveCluster(w http.ResponseWriter, r *http.Request) {
 		}
 		held = s.held(cur, now)
 	}
-	writeJSON(w, http.StatusOK, clusterList{Clusters: []Cluster{listing(i, held)}})
+	writeJSON(w, http.StatusOK, clusterList{Clusters: []Cluster{s.listing(i, held)}})
 }
 
 // Fleet serves every cluster of one database, each by the RBAC its collector
@@ -96,6 +132,11 @@ type Fleet struct {
 	// exceptions outlive their cluster's place in memory, so a write that
 	// ends after its cluster was dropped still reaches the one read since.
 	exceptions map[string]*Exceptions
+	// counts are the clusters' summaries, which outlive their place in memory
+	// too. counting is set while they are brought up to date; bg tracks it.
+	counts   map[string]counted
+	counting bool
+	bg       sync.WaitGroup
 }
 
 type openCluster struct {
@@ -152,6 +193,16 @@ func (f *Fleet) reopen(name string, add bool) http.Handler {
 	if !add {
 		return nil
 	}
+	s := f.server(name)
+	if len(f.open) >= f.InMemory {
+		f.open = slices.Delete(f.open, 0, 1)
+	}
+	f.open = append(f.open, openCluster{Server: s, api: s.api()})
+	return f.open[len(f.open)-1].api
+}
+
+// server makes what answers for a cluster, with nothing read yet. f.mu is held.
+func (f *Fleet) server(name string) *Server {
 	x := f.exceptions[name]
 	if x == nil {
 		x = &Exceptions{DB: f.DB, Cluster: name, PasswordFile: f.PasswordFile}
@@ -163,11 +214,7 @@ func (f *Fleet) reopen(name string, add bool) http.Handler {
 	s := &Server{Config: f.Config, Cluster: name, Exceptions: x,
 		Fetch: func(ctx context.Context) (Inputs, error) { return f.fetch(ctx, name) }}
 	s.Logf = func(format string, args ...any) { f.Logf("cluster %q: "+format, append([]any{name}, args...)...) }
-	if len(f.open) >= f.InMemory {
-		f.open = slices.Delete(f.open, 0, 1)
-	}
-	f.open = append(f.open, openCluster{Server: s, api: s.api()})
-	return f.open[len(f.open)-1].api
+	return s
 }
 
 func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
@@ -185,8 +232,9 @@ func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
 			cur.date(now)
 			held = f.held(cur, now)
 		}
-		out.Clusters[n] = listing(i, held)
+		out.Clusters[n] = f.listing(i, held)
 	}
+	out.Counting = f.addSummaries(out.Clusters, now)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -210,10 +258,15 @@ func (f *Fleet) infos(ctx context.Context) ([]store.ClusterInfo, error) {
 	return nil, dbError(f.DB, err)
 }
 
-// fetch reads a cluster's inputs, its RBAC as its collector stored it.
+// openReader opens the database fetch reads. A variable, so a test can write
+// to the store between the reads.
+var openReader = store.OpenReadOnly
+
+// fetch reads a cluster's inputs, its RBAC as its collector stored it. The
+// cluster's views and its summary both come from it.
 func (f *Fleet) fetch(ctx context.Context, cluster string) (Inputs, error) {
 	in := Inputs{Cluster: cluster, Workloads: []kube.Workload{}, At: f.Now().UTC()}
-	st, err := store.OpenReadOnly(f.DB, store.PasswordFile(f.PasswordFile))
+	st, err := openReader(f.DB, store.PasswordFile(f.PasswordFile))
 	if err != nil {
 		return Inputs{}, dbError(f.DB, err)
 	}

@@ -61,6 +61,9 @@ type View struct {
 	GeneratedAt time.Time `json:"generatedAt"`
 	// IdlePresets are the thresholds ?idle= accepts, shortest first.
 	IdlePresets []Length `json:"idlePresets"`
+	// DefaultIdle is the threshold the page opens on when its link names none,
+	// one of IdlePresets, or empty for the whole window.
+	DefaultIdle string `json:"defaultIdle"`
 	// ExceptionDurations are the durations an exception may be set for,
 	// shortest first; 0 seconds never lapses.
 	ExceptionDurations []Length `json:"exceptionDurations"`
@@ -89,6 +92,9 @@ type Held struct {
 	// WindowEnd is the end of the audit log the view reads.
 	WindowEnd time.Time `json:"windowEnd"`
 	Reasons   []string  `json:"reasons"`
+	// StaleRBAC is set when RBAC is too old, or of no known age, and not only
+	// the audit log behind it.
+	StaleRBAC bool `json:"staleRBAC,omitempty"`
 }
 
 // Coverage splits the window's span, in seconds: the time the audit log
@@ -308,7 +314,7 @@ func (in Inputs) View(idle time.Duration) View { return in.view(idle, nil) }
 // view derives the view, which proposes nothing when held is set.
 func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 	v = View{Workloads: in.Workloads, WorkloadsRead: in.WorkloadsRead, Coverage: coverage(in.Window), GeneratedAt: in.At,
-		IdlePresets: idleList, ExceptionDurations: durationList}
+		IdlePresets: idleList, DefaultIdle: defaultIdle(in.Window), ExceptionDurations: durationList}
 	defer func() {
 		if in.Warning == "" {
 			return
@@ -333,12 +339,25 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 	usage, older, window := analyze.Recent(in.Usage, in.Window, idle)
 	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold})
 	v.Report = report.Build(res, in.At)
+	markSystem(v.Report.Subjects)
 	v.DataLoss = report.DataLoss(window)
 	if len(older) > 0 {
 		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true}), all)
 	}
 	v.Used = ruleUses(res, shown(res, v.Earlier))
 	return v
+}
+
+// markSystem widens the report's system subjects to what the page hides until
+// asked: every user and group named with the prefix Kubernetes keeps for
+// itself, such as system:authenticated. The page and the overview's summaries
+// both go by this mark alone.
+func markSystem(subjects []report.SubjectReport) {
+	for i, s := range subjects {
+		if s.Subject.Kind != rbac.KindServiceAccount && strings.HasPrefix(s.Subject.Name, "system:") {
+			subjects[i].System = true
+		}
+	}
 }
 
 const (
@@ -350,13 +369,25 @@ const (
 )
 
 // idleList holds the thresholds GET /api/v1/view?idle= accepts. The list is
-// fixed, so the cache holds at most one view per preset. A week is the page's
-// default: weekly jobs are the longest common regular cadence, so 3 days
-// flags them and a month delays every finding by a month.
+// fixed, so the cache holds at most one view per preset.
 var (
 	idleList    = []Length{{"3d", 3 * 24 * 3600}, {"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}}
 	idlePresets = lengths(idleList)
 )
+
+// week is the page's default threshold. Weekly jobs are the longest common
+// regular cadence, so 3 days flags them and a month delays every finding by
+// a month.
+const week = "7d"
+
+// defaultIdle is a week once the log covers one. Until then it is the whole
+// window: a week would call nothing unused.
+func defaultIdle(w rbac.Window) string {
+	if covered, _, _ := w.Coverage(); covered < idlePresets[week] {
+		return ""
+	}
+	return week
+}
 
 // Config is what every cluster is served with.
 type Config struct {
@@ -640,10 +671,14 @@ func jsonError(w http.ResponseWriter, code int, msg string) {
 // readFailure answers 503 with why the inputs could not be read, in words,
 // and the raw error as detail.
 func readFailure(w http.ResponseWriter, err error) {
-	what, why := describe(err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Could not read " + what + ": " + why + ".", "detail": err.Error()})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": failure(err), "detail": err.Error()})
+}
+
+func failure(err error) string {
+	what, why := describe(err)
+	return "Could not read " + what + ": " + why + "."
 }
 
 // readError is a failed read of one of the inputs.
@@ -806,10 +841,25 @@ func (s *Server) inputs(ctx context.Context) (*inputs, error) {
 	return s.wait(ctx, fmt.Sprintf("exceptions@%d", gen), func() (any, error) { return s.rereadExceptions(gen) })
 }
 
+// current returns inputs whose read is not due, for work that can wait for it.
+func (s *Server) current(ctx context.Context) (*inputs, error) {
+	s.mu.Lock()
+	due := s.cur == nil || !s.Now().Before(s.cur.expires)
+	s.mu.Unlock()
+	if due {
+		if _, err := s.wait(ctx, "read", s.read); err != nil {
+			return nil, err
+		}
+	}
+	return s.inputs(ctx)
+}
+
 // stale says RBAC was last read from the API MaxRBACAge or longer before now,
 // or at a time nobody knows.
-func (c *Config) stale(cur *inputs, now time.Time) bool {
-	return c.MaxRBACAge > 0 && !now.Before(cur.since.Add(c.MaxRBACAge))
+func (c *Config) stale(cur *inputs, now time.Time) bool { return c.staleSince(cur.since, now) }
+
+func (c *Config) staleSince(since, now time.Time) bool {
+	return c.MaxRBACAge > 0 && !now.Before(since.Add(c.MaxRBACAge))
 }
 
 // held says why a view of cur proposes nothing at now, or is nil. Stale
@@ -818,7 +868,8 @@ func (c *Config) stale(cur *inputs, now time.Time) bool {
 // MaxAuditLag before RBAC was last read.
 func (c *Config) held(cur *inputs, now time.Time) *Held {
 	var reasons []string
-	if c.stale(cur, now) {
+	stale := c.stale(cur, now)
+	if stale {
 		why := "RBAC was last read at " + report.Stamp(cur.readAt) + ", and "
 		switch {
 		case cur.since.IsZero():
@@ -836,7 +887,7 @@ func (c *Config) held(cur *inputs, now time.Time) *Held {
 	if len(reasons) == 0 {
 		return nil
 	}
-	return &Held{RBACReadAt: cur.readAt.UTC(), WindowEnd: cur.in.Window.End, Reasons: reasons}
+	return &Held{RBACReadAt: cur.readAt.UTC(), WindowEnd: cur.in.Window.End, Reasons: reasons, StaleRBAC: stale}
 }
 
 func (s *Server) wait(ctx context.Context, key string, fn func() (any, error)) (*inputs, error) {

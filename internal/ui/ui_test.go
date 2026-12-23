@@ -176,7 +176,7 @@ func TestViewGzip(t *testing.T) {
 	if err := json.Unmarshal(get(h, "/api/v1/view").Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 7 || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
+	if len(raw) != 8 || string(raw["defaultIdle"]) != `""` || raw["report"] == nil || string(raw["workloads"]) != "[]" || raw["generatedAt"] == nil ||
 		string(raw["workloadsRead"]) != "false" || string(raw["coverage"]) != `{"covered":3600,"unread":0,"quiet":0}` ||
 		string(raw["idlePresets"]) != `[{"name":"3d","seconds":259200},{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000}]` ||
 		string(raw["exceptionDurations"]) != `[{"name":"7d","seconds":604800},{"name":"30d","seconds":2592000},{"name":"never","seconds":0}]` {
@@ -829,5 +829,23 @@ func TestLoaderNamesOtherClusters(t *testing.T) {
 	l.Cluster = "dev"
 	if v, err := load(l, 0); err != nil || v.OtherClusters != nil || len(v.Report.Subjects) == 0 {
 		t.Errorf("served cluster with events: other clusters %q, subjects %d, %v", v.OtherClusters, len(v.Report.Subjects), err)
+	}
+}
+
+// The page opens on a week once the log covers one, stretches without a log
+// aside, and on the whole window before.
+func TestDefaultIdle(t *testing.T) {
+	day := 24 * time.Hour
+	w := rbac.Window{Start: t0.Add(-7 * day), End: t0}
+	short, lost := w, w
+	short.Start = short.Start.Add(time.Second)
+	lost.Gaps = []rbac.Gap{{From: t0.Add(-2 * day), To: t0.Add(-day), Msg: "lost"}}
+	for _, c := range []struct {
+		w    rbac.Window
+		want string
+	}{{w, "7d"}, {short, ""}, {lost, ""}, {rbac.Window{}, ""}} {
+		if got := defaultIdle(c.w); got != c.want {
+			t.Errorf("%s to %s: %q, want %q", c.w.Start, c.w.End, got, c.want)
+		}
 	}
 }
