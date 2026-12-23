@@ -117,12 +117,11 @@ A list answers with a page. `limit` is 50 items unless the assistant asks for up
 
 ## Flags
 
-`mcp` takes every input flag of `report`, checked by the same code, and these.
+`mcp` takes every input flag of `report`, `--idle` among them, checked by the same code, and these.
 
 | Flag | Default | Does |
 |---|---|---|
 | `--all-clusters` | off | Serves every cluster in the database by the RBAC its collector stored. Not with `--cluster`, `--kubeconfig`, `--context`, or `--snapshot-file` |
-| `--idle` | the whole window | Counts a permission as used only if it was used within this much covered time before the window's end, such as `168h`. The web UI's presets work the same way |
 | `--include-system` | off | Shows the control-plane identities that `report` hides |
 | `--allow-writes` | off | Adds `add_exception` and `remove_exception` |
 

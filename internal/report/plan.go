@@ -8,10 +8,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -19,6 +21,8 @@ import (
 // identity, the plan and the steps that carry it out.
 type Plans struct {
 	Window rbac.Window `json:"window"`
+	// IdleSeconds is the idle threshold, as in Report.
+	IdleSeconds int64 `json:"idleSeconds,omitempty"`
 	// File is where the steps' kubectl apply reads the YAML output from.
 	File  string      `json:"file"`
 	Plans []PlanSteps `json:"plans"`
@@ -39,10 +43,11 @@ type Step struct {
 
 const byHand = "Nothing to copy: a name here has control characters, such as a line break; do this by hand."
 
-// BuildPlans adds to each plan the steps that carry it out, with file as
-// where kubectl apply reads the YAML output from.
-func BuildPlans(w rbac.Window, plans []rbac.Plan, file string) Plans {
-	out := Plans{Window: w, File: file, Plans: []PlanSteps{}}
+// BuildPlans adds to each plan, made from w at the idle threshold idle, the
+// steps that carry it out, with file as where kubectl apply reads the YAML
+// output from.
+func BuildPlans(w rbac.Window, idle time.Duration, plans []rbac.Plan, file string) Plans {
+	out := Plans{Window: w, IdleSeconds: int64(idle / time.Second), File: file, Plans: []PlanSteps{}}
 	for _, p := range plans {
 		out.Plans = append(out.Plans, PlanSteps{Plan: p, Steps: steps(p, file)})
 	}
@@ -177,8 +182,12 @@ func WritePlansYAML(w io.Writer, ps Plans) error {
 			made++
 		}
 	}
-	b.comment(fmt.Sprintf("kuberbacguard generate: %d plan(s) for cluster %s, from requests between %s and %s.",
-		made, ps.Window.Cluster, stamp(ps.Window.Start), stamp(ps.Window.End)))
+	idle := ""
+	if ps.IdleSeconds > 0 {
+		idle = ", at an idle threshold of " + analyze.Short(time.Duration(ps.IdleSeconds)*time.Second)
+	}
+	b.comment(fmt.Sprintf("kuberbacguard generate: %d plan(s) for cluster %s, from requests between %s and %s%s.",
+		made, ps.Window.Cluster, stamp(ps.Window.Start), stamp(ps.Window.End), idle))
 	b.comment("Each plan moves one identity to roles of its own that grant what it used, and what the log cannot show it")
 	b.comment("does not need, and nothing it does not hold now. Follow its steps in order: they read this output as " + ps.File + ".")
 	if len(ps.Plans) == 0 {

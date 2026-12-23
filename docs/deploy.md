@@ -29,7 +29,7 @@ make image IMAGE=registry.example.com/kuberbacguard:dev
 docker push registry.example.com/kuberbacguard:dev
 ```
 
-The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (about 11 MB). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
+The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (for 0.3.0 the download is 15.1 MB on amd64 and 13.5 MB on arm64). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
 
 ## Verify a release
 
@@ -601,7 +601,7 @@ Any signed-in user can add and remove exceptions, and each one records who made 
 
 "Generate roles" in the panel of a User or ServiceAccount shows the plan `kuberbacguard generate --subject` writes for it: roles of its own that grant what it used, and what the log cannot show it does not need, as YAML to apply, with the diff and the steps as comments. Copy it, or download it as `<plan name>.yaml`, the file its steps read. Nothing changes in the cluster until you apply it. It is a read, so `ui.readOnly` keeps it.
 
-The plan follows the page's idle threshold: a permission last used before it is dropped, as the page calls it unused. A threshold longer than the time the log covers gives no plan, as nothing reads unused then. Without `idle` it reads the whole window, as `generate` does.
+The plan follows the page's idle threshold: a permission last used before it is dropped, as the page calls it unused. A threshold longer than the time the log covers gives no plan, as nothing reads unused then. Without `idle` it reads the whole window, as `generate` does without `--idle`.
 
 ```
 GET /api/v1/plan?subject=ServiceAccount:<namespace>/<name>&idle=7d    or subject=User:<name>; idle 3d, 7d, 30d or none

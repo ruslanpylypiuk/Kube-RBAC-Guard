@@ -59,6 +59,23 @@ Record an exception, and the permission reads `Excepted` and not `Unused`, in th
 
 A dangerous permission stays visible after you except it. The report lists every active exception with who made it. `--ignore-exceptions` shows the verdicts as they would be without any. [Exceptions](../deploy.md#exceptions) describes the rules and the API.
 
+## Judge the last days alone
+
+By default `report` reads the whole stored window. `--idle` counts a permission as used only if it was used in the last stretch of the log that you name, as "Unused if idle for" does in the web UI.
+
+```bash
+kuberbacguard report --cluster prod --db rbac.db --idle 168h --out report.md
+```
+
+The flag takes hours, so 7 days is `168h`. At the same threshold the report and the web UI give the same verdicts. The report names the threshold at its top, and in JSON as `.idleSeconds`.
+
+Use it when the window has grown long, for two reasons.
+
+- **A role or binding that changed is judged again.** A grant reads `Unobservable` while its role or binding was created or changed inside the window, and a chart upgrade that changes a label is such a change. The start of the whole window never moves, so without `--idle` that never ends. With `--idle 168h` it ends once the change is 7 days old. When this keeps a permission from `Unused`, a confidence line says how many and names the flag.
+- **An old use stops counting.** A permission last used 10 days ago reads `Used` without the flag and `Unused` with `--idle 168h`. So choose a threshold longer than your slowest cycle.
+
+Only time that the log covers counts. If the log covers less than the threshold, nothing reads `Unused`.
+
 ## Run the report another way
 
 ```bash
@@ -86,7 +103,8 @@ The tool proposes nothing that its inputs cannot support. The report says which 
 |---|---|
 | The audit log ends more than `--max-audit-lag` (15 minutes) before RBAC was read | Run `collect` to catch up. In EKS mode, raise the limit along with `--settle` |
 | More than half of the log went unread | Keep `collect` running until the gaps are less than half of the window |
-| The binding or the role was created or last changed inside the window | Use the web UI. `report` reads the whole stored window, but the web UI looks back only 3, 7, or 30 days, so it can judge a grant whose last change is older than that. A new label counts as a change |
+| The binding or the role was created or last changed inside the window | Pass `--idle` with a time shorter than the age of the change, such as `--idle 168h` for a change 10 days ago. A new label counts as a change. [Judge the last days alone](#judge-the-last-days-alone) |
+| The log covers less than the `--idle` threshold | Keep `collect` running, or pass a shorter threshold |
 | The role or the binding has no `managedFields`, or no time for its rules or subjects | For a file, export it again with `--show-managed-fields`. For a live cluster, [give the object a date](../internals/verdicts.md#when-a-grant-last-changed) |
 
 [Verdicts](../internals/verdicts.md#rules-about-the-whole-window) explains each rule.
