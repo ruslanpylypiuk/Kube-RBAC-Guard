@@ -4,13 +4,17 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ## Unreleased
 
+### Added
+
+- `report --idle` and `generate --idle` judge a permission by the last stretch of the log alone, such as `--idle 168h` for 7 days, with the verdicts of the web UI at the same threshold. A role or binding that changed longer ago than that is judged again. The report and the generated YAML name the threshold, and their JSON has it as `idleSeconds`. Without the flag both commands read the whole window, as before. A report then says how many permissions read `Unobservable` for a change inside the window alone, and names the flag. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
+
 ### Changed
 
 - `--snapshot-file` needs a file written with `kubectl get ... --show-managed-fields`. From a file without them nothing reads `Unused`, and the report warns first and gives the command. [Run the report another way](docs/guides/review-a-report.md#run-the-report-another-way)
 
 ### Fixed
 
-- A rule added to an existing role, or a subject added to an existing binding, while the collector ran could read `Unused`. Such a grant now reads `Unobservable` until a whole window has passed. So does every grant of a role or binding whose labels changed, as after a Helm upgrade that raises the chart version, or that Kubernetes gives no time for. A report may therefore list fewer `Unused` permissions than 0.3.0 did. Some changes are still missed, and a confidence line in every report says which. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
+- A rule added to an existing role, or a subject added to an existing binding, while the collector ran could read `Unused`. Such a grant now reads `Unobservable` until the change is older than the window, which in `report` and `generate` takes `--idle`. So does every grant of a role or binding whose labels changed, as after a Helm upgrade that raises the chart version, or that Kubernetes gives no time for. A report may therefore list fewer `Unused` permissions than 0.3.0 did. Some changes are still missed, and a confidence line in every report says which. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
 
 ## 0.3.0 (2026-12-23)
 

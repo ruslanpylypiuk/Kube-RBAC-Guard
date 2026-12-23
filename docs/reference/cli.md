@@ -64,6 +64,7 @@ Compare recorded usage with the cluster's RBAC. [Review a report](../guides/revi
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
 | `--db-password-file string` | | File holding the password of a `postgres://` `--db` (default: `PGPASSWORD`) |
 | `--format string` | `markdown` | Output format: json or markdown |
+| `--idle duration` | | Count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window) |
 | `--ignore-exceptions` | | Treat permissions that exceptions keep as Unused, as if no exception existed |
 | `--include-system` | | Report control-plane subjects that are hidden by default |
 | `--kubeconfig string` | | Kubeconfig for the RBAC snapshot (default: standard loading rules) |
@@ -89,6 +90,7 @@ Least-privilege roles and bindings for an identity, and the steps to move it to 
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
 | `--db-password-file string` | | File holding the password of a `postgres://` `--db` (default: `PGPASSWORD`) |
 | `--format string` | `yaml` | Output format: yaml (kubectl applies it; the diff and the steps are comments) or json |
+| `--idle duration` | | Count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window) |
 | `--ignore-exceptions` | | Treat permissions that exceptions keep as Unused, as if no exception existed |
 | `--kubeconfig string` | | Kubeconfig for the RBAC snapshot (default: standard loading rules) |
 | `--max-audit-lag duration` | `15m` | Propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it |
