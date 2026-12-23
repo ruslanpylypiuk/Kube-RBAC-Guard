@@ -371,8 +371,8 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 			t.Errorf("%s: clusters %+v, %v; want one with stored RBAC", r.name, infos, err)
 		}
 	}
-	if ok, err := writer.Delete(ctx, "kind", "b"); err != nil || !ok {
-		t.Errorf("delete as %s: %v, %v", ui, ok, err)
+	if missing, err := writer.Delete(ctx, "kind", "b"); err != nil || len(missing) != 0 {
+		t.Errorf("delete as %s: missing %q, %v", ui, missing, err)
 	}
 
 	refused := func(what string, err error) {

@@ -58,8 +58,8 @@ func TestExceptionsBeforeTheCollectorMigrates(t *testing.T) {
 	if err := w.Put(ctx, exception("a", rbac.BindingScope(), time.Time{})); !errors.Is(err, ErrNoExceptionsTable) {
 		t.Fatalf("put on an old database: %v", err)
 	}
-	if ok, err := w.Delete(ctx, "kind", "a"); ok || err != nil {
-		t.Fatalf("delete on an old database: %v %v", ok, err)
+	if missing, err := w.Delete(ctx, "kind", "a", "b"); len(missing) != 2 || err != nil {
+		t.Fatalf("delete on an old database: missing %q, %v; want both", missing, err)
 	}
 	var tables int
 	if err := ro.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table'`).Scan(&tables); err != nil || tables != 4 {

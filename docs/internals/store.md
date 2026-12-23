@@ -18,7 +18,7 @@ The code is in [`internal/store`](../../internal/store).
 |---|---|---|---|
 | `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor, store the RBAC snapshot | `store.Open`, which creates the database, the schema, and any missing columns |
 | `Reader` | `report`, `generate`, `serve` | Read the window alone or usage with its window, list clusters, read exceptions, read the RBAC snapshot with its age | `store.OpenReadOnly`, which never creates or changes anything |
-| `ExceptionWriter` | `serve`, when someone adds or removes an exception | `Put` and `Delete` an exception | `store.OpenExceptionWriter`, which never creates anything |
+| `ExceptionWriter` | `serve`, when someone adds or removes an exception | `Put` and `Delete` exceptions, each call in one transaction | `store.OpenExceptionWriter`, which never creates anything |
 
 The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, a cursor, or a snapshot.
 

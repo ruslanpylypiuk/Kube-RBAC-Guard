@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,6 +112,41 @@ out(res);`, &got)
 		{"api/v1/view?idle=7d&cluster=prod%2Feu%26x", "fleet.css"}, {"api/v1/view?cluster=a", "fleet.css"}} {
 		if i >= len(got) || got[i] != [3]string{want[0], want[0], want[1]} {
 			t.Errorf("case %d: preloaded, asked and loaded beside it %q, want %q", i, got, want)
+		}
+	}
+}
+
+// Undo of several exceptions, one of which is gone already: the server then
+// removes none and names it, so the page asks again for the rest. Any other
+// refusal is an error.
+func TestUndoRemovesWhatIsLeft(t *testing.T) {
+	var got []struct {
+		Asked []string
+		Err   string
+	}
+	runModel(t, nil, `const D = await import(`+moduleURL(t, "data.js")+`);
+const res = [];
+for (const [ids, there, status] of [[['A', 'B', 'C'], ['A', 'C']], [['A'], []], [['A', 'B'], ['A', 'B'], 500]]) {
+  const asked = [];
+  let error = '';
+  globalThis.fetch = async (url, { method }) => {
+    asked.push(method + ' ' + url);
+    const missing = new URL(url, 'http://x').searchParams.getAll('id').filter(id => !there.includes(id));
+    if (status) return new Response('{"error":"no"}', { status });
+    return missing.length ? new Response(JSON.stringify({ error: 'gone', missing }), { status: 404 }) : new Response(null, { status: 204 });
+  };
+  await D.removeExceptions(ids, 'a').catch(err => { error = err.message; });
+  res.push({ asked, err: error });
+}
+out(res);`, &got)
+	const url = "DELETE api/v1/exceptions?"
+	for i, want := range []struct {
+		asked []string
+		err   string
+	}{{[]string{url + "id=A&id=B&id=C&cluster=a", url + "id=A&id=C&cluster=a"}, ""}, {[]string{url + "id=A&cluster=a"}, ""},
+		{[]string{url + "id=A&id=B&cluster=a"}, "No."}} {
+		if i >= len(got) || !slices.Equal(got[i].Asked, want.asked) || got[i].Err != want.err {
+			t.Errorf("case %d: %+v, want %+v", i, got, want)
 		}
 	}
 }

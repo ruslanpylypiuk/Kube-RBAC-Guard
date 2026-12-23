@@ -1,6 +1,6 @@
 /* KubeRBACGuard focus map: calm by default, the access chain on hover, the full detail on click. */
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
-import { loadView, loadClusters, changeException, loadPlan } from './data.js';
+import { loadView, loadClusters, changeException, removeExceptions, loadPlan } from './data.js';
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
@@ -850,7 +850,7 @@ dlg.addEventListener('submit', async e => {
   closeExcept(false);
   const ids = created.map(x => x.id);
   showToast(`Excepted ${all ? `all of ${node.name}` : target.short} ${untilText(created[0])}`,
-    { run: () => removeAll(ids, cluster), done: 'Exception removed', origin });
+    { run: () => removeExceptions(ids, cluster), done: 'Exception removed', origin });
   await afterChange(`[data-remove="${CSS.escape(created[0].id)}"]`, 'h2').catch(() => {});
 });
 
@@ -907,8 +907,6 @@ toasts.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropag
 
 /* Several exceptions in one request: the server checks all of them before it keeps any. */
 const saveExceptions = (bodies, cluster) => changeException('POST', { body: bodies.length === 1 ? bodies[0] : bodies, cluster }).then(r => [].concat(r));
-// already removed elsewhere is as good as undone
-const removeAll = (ids, cluster) => changeException('DELETE', { ...(ids.length === 1 ? { id: ids[0] } : { ids }), cluster }).catch(err => { if (err.status !== 404) throw err; });
 /* Removes exception e; the toast's Undo puts it back as it was: its scope, reason and end date. */
 async function removeOne(e, origin) {
   const { cluster } = st;

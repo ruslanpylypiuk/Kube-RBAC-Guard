@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -347,6 +348,71 @@ func TestExceptionListIsKeptWholeOrNotAtAll(t *testing.T) {
 	}
 	if got := listed(t, h); len(got) != 2 || added != 2 {
 		t.Fatalf("%d exceptions listed and %d logged as added, want 2 and 2", len(got), added)
+	}
+}
+
+// Several exceptions are removed whole or not at all: when the database
+// refuses one, and when one is not there, both stay, no view is dropped and
+// nothing is logged as removed.
+func TestExceptionsAreRemovedTogetherOrNotAtAll(t *testing.T) {
+	db := collected(t)
+	raw, err := sql.Open("sqlite", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER refuse BEFORE DELETE ON exceptions WHEN OLD.binding_name = 'dns'
+		BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := exceptionServer(t, auth.None{}, db)
+	removed := 0
+	s.Logf = func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), " removed by ") {
+			removed++
+		}
+	}
+	h := s.Handler()
+	w := send(h, "POST", "/api/v1/exceptions", "["+deletePods+","+dnsBinding+"]")
+	var made []rbac.Exception
+	if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil || len(made) != 2 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	both := "/api/v1/exceptions?id=" + made[0].ID + "&id=" + made[1].ID
+	untouched := func(what string) {
+		t.Helper()
+		if got := listed(t, h); len(got) != 2 || removed != 0 || s.Exceptions.written() != 1 {
+			t.Fatalf("%s left %d exceptions, logged %d as removed and dropped the views %d times; want 2, 0 and 0",
+				what, len(got), removed, s.Exceptions.written()-1)
+		}
+	}
+
+	if w := send(h, "DELETE", both, ""); w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "refused by the test") {
+		t.Errorf("a removal the database refuses: %d %s, want 500 and why", w.Code, w.Body)
+	}
+	untouched("a refused removal")
+	if _, err := raw.Exec(`DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"NOSUCH", "bad-id"} {
+		w := send(h, "DELETE", both+"&id="+id, "")
+		var refusal struct {
+			Error   string
+			Missing []string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &refusal); w.Code != http.StatusNotFound || err != nil ||
+			!strings.Contains(refusal.Error, "none was removed") || !slices.Equal(refusal.Missing, []string{id}) {
+			t.Errorf("a removal with %s: %d %s, want 404 with it as missing", id, w.Code, w.Body)
+		}
+		untouched("a removal with " + id)
+	}
+
+	if w := send(h, "DELETE", both+"&id="+made[0].ID, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("both, one named twice: %d %s", w.Code, w.Body)
+	}
+	if got := listed(t, h); len(got) != 0 || removed != 2 || s.Exceptions.written() != 2 {
+		t.Fatalf("%d exceptions left, %d logged as removed, %d writes; want 0, 2 and 2", len(got), removed, s.Exceptions.written())
 	}
 }
 
