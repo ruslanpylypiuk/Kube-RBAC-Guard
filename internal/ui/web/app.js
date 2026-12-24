@@ -261,14 +261,13 @@ $('#noticeClose').addEventListener('click', () => {
 });
 $('#noticeAction').addEventListener('click', () => { if (noticeIdle) switchIdle(noticeIdle.idle); });
 
-/* For which part of the window the dates of the grants are weak. Dismissed per cluster, until a new stretch nobody read. */
+/* Dismissed per cluster, until a new stretch nobody read. */
 function drawDating() {
   const line = datingText(M.report);
   $('#dating').hidden = !line || stored(DATING_KEY + M.report.cluster) === line.key;
-  if (line) $('#datingText').innerHTML = `<b>${esc(line.what)},</b> ${esc(line.so)}`;
+  if (line) $('#datingText').textContent = line.text;
 }
 $('#datingClose').addEventListener('click', () => {
-  if (!M) return;
   store(DATING_KEY + M.report.cluster, datingText(M.report).key);
   $('#dating').hidden = true;
   redraw();
@@ -376,7 +375,7 @@ function drawFocusChain(quiet) {
   if (!p) { chainEl.innerHTML = ''; return; }
   chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
     { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly, hold: holdHover,
-      tellNew: since => `Too new to judge. ${newText(since, M, timeText(since.at))}` });
+      tellNew: since => `Too new to judge. ${newText(since, M, timeText)}` });
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
 }

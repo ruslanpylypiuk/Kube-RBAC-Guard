@@ -10,6 +10,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 )
 
 const day = 24 * time.Hour
@@ -106,7 +107,7 @@ func TestModelNewPermission(t *testing.T) {
 	in := grown(t, end, added)
 	const tell = `const p = view.report.subjects.find(s => s.subject.name === 'excess').bindings[0].rules[0].permissions;
 const news = p.filter(M.newOf).map(x => x.verb), at = '` + "%s" + `';
-const text = (idle, since = M.newOf(p[3])) => M.newText(since, M.buildModel(view, idle), M.agoText(at, Date.parse(at) + 134 * 6e4), Date.parse(at))
+const text = (idle, since = M.newOf(p[3]), now = Date.parse(at)) => M.newText(since, M.buildModel(view, idle), at => M.agoText(at, Date.parse(at) + 134 * 6e4), now)
   .replace(M.dateText(new Date(Date.parse(at) + 7 * 864e5).toISOString()), 'in 7 days').replace(M.dateText(new Date(Date.parse(at) + 30 * 864e5).toISOString()), 'in 30 days');
 `
 	var got struct {
@@ -125,9 +126,9 @@ out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess')
 		t.Errorf("new are %q, %d counted; want patch alone", got.News, got.Fresh)
 	}
 	if want := []string{
-		"First read 2h 14m ago. It can be judged from in 7 days at the earliest.",
-		"First read 2h 14m ago. It can be judged from in 30 days at the earliest.",
-		"First read 2h 14m ago. With the 1 week threshold it can be judged from in 7 days at the earliest.",
+		"First read 2h 14m ago. Can be judged from in 7 days at the earliest.",
+		"First read 2h 14m ago. Can be judged from in 30 days at the earliest.",
+		"First read 2h 14m ago. Can be judged from in 7 days at the earliest, with the 1 week threshold.",
 	}; !slices.Equal(got.Text, want) {
 		t.Errorf("text %q, want %q", got.Text, want)
 	}
@@ -136,9 +137,9 @@ out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess')
 		t.Errorf("chain verbs %q, want %q", got.Rows, want)
 	}
 	for by, want := range map[string]string{
-		"unread": "It may have changed while no collector ran, and was read again 2h 14m ago. It can be judged from in 7 days at the earliest.",
-		"own":    "Its role or binding was created or changed 2h 14m ago. It can be judged from in 7 days at the earliest.",
-		"reader": "Added or changed after the collector's last read, so it has no date yet.",
+		"unread": "Changed, or may have, while no collector ran, and read again 2h 14m ago. Can be judged from in 7 days at the earliest.",
+		"own":    "Its role or binding was created or changed 2h 14m ago. Can be judged from in 7 days at the earliest.",
+		"reader": "Added or changed after the collector's last read, so not dated yet.",
 		"none":   "",
 	} {
 		if got.By[by] != want {
@@ -146,13 +147,14 @@ out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess')
 		}
 	}
 
-	// The whole window never passes a date inside it. The default threshold
-	// may have: the page says which shows the verdict.
+	// A day that is over reads as today: the whole window, which never judges
+	// it, says from when the default threshold does.
 	added = end.Add(-20 * day)
 	js = fmt.Sprintf(tell, added.UTC().Format(time.RFC3339))
 	var text string
-	runModel(t, grown(t, end, added).View(0), js+`out(text(''));`, &text)
-	if want := "First read 2h 14m ago. The 1 week threshold already judges it."; text != want {
+	runModel(t, grown(t, end, added).View(0), js+`const now = Date.parse(at) + 20 * 864e5;
+out(text('', M.newOf(p[3]), now).replace(M.dateText(now), 'today'));`, &text)
+	if want := "First read 2h 14m ago. Can be judged from today at the earliest, with the 1 week threshold."; text != want {
 		t.Errorf("text %q, want %q", text, want)
 	}
 }
@@ -176,12 +178,12 @@ out([p('patch pods was first read in Role a at b'), p('the audit log covers 2h, 
 func TestModelGroupsRowsByDate(t *testing.T) {
 	var got []string
 	runModel(t, struct{}{}, `const p = (resource, at, more = '') => ({ verb: 'list', apiGroup: '', resource, verdict: 'Unobservable', reason: 'new' + more, ...(at && { heldSince: at === 'reader' ? { by: at } : { by: 'read', at } }) });
-const early = '2026-12-14T09:00:00Z', late = '2026-12-14T09:00:00.5Z';
+const early = '2026-12-14T09:00:00Z', late = '2026-12-14T09:00:05Z';
 const binding = { binding: { kind: 'RoleBinding', name: 'b' }, role: { kind: 'Role', name: 'r' },
   rules: [{ permissions: [p('a', early), p('b', early), p('c', late), p('d', late), p('e', early), p('f', early)] },
     { permissions: [p('c', early), p('d', 'reader'), p('e', ''), p('f', early, '; another'), { ...p('b', ''), verdict: 'Used', count: 1 }] }] };
 out(M.groupRows(binding).map(r => [...r.names, r.verbs[0].verdict, r.verbs[0].fresh ? r.verbs[0].fresh.at || r.verbs[0].fresh.by : '-'].join(' ')));`, &got)
-	if want := []string{"a Unobservable 2026-12-14T09:00:00Z", "b Used -", "c Unobservable 2026-12-14T09:00:00.5Z", "d Unobservable reader", "e f Unobservable -"}; !slices.Equal(got, want) {
+	if want := []string{"a Unobservable 2026-12-14T09:00:00Z", "b Used -", "c Unobservable 2026-12-14T09:00:05Z", "d Unobservable reader", "e f Unobservable -"}; !slices.Equal(got, want) {
 		t.Errorf("rows %q, want %q", got, want)
 	}
 }
@@ -192,7 +194,7 @@ func TestPanelTellsWhatIsNew(t *testing.T) {
 	end := time.Now()
 	view := grown(t, end, end.Add(-2*time.Hour)).View(7 * day)
 	p := panelCopies(t, view)["demo/excess"]
-	for _, want := range []string{"Too new to judge: patch pods. First read 2h 0m ago.", "at the earliest.", "1 unobservable, too new to judge",
+	for _, want := range []string{"Too new to judge: patch pods. First read 2h 0m ago.", "at the earliest, with the 1 week threshold.", "1 unobservable, 1 too new to judge",
 		"Narrow it to what was observed and what is too new to judge:", "patch pods: Too new to judge."} {
 		if !strings.Contains(p.Text, want) {
 			t.Errorf("the panel lacks %q: %s", want, p.Text)
@@ -211,36 +213,34 @@ out([...panel.innerHTML.matchAll(/data-except="permission" data-b="(\d+)" data-r
 	}
 }
 
-// The strip shows only while the report says that its dates are weak and some
-// unused permission goes by them, and is dismissed until a new stretch that
-// nobody read.
+// The strip shows only while the report says that its history lacks a part of
+// the window and some unused permission goes by it. Its key, by which it is
+// dismissed, names the latest stretch that nobody read.
 func TestModelDatingText(t *testing.T) {
-	from, hole := t0.Add(24*time.Hour), t0.Add(48*time.Hour)
-	old := t0.Add(-time.Hour)
-	date := func(at time.Time) map[string]any { return map[string]any{"at": at, "by": "read"} }
-	dating := func(from, unbroken any, weak int) map[string]any {
-		return map[string]any{"from": from, "unbroken": unbroken, "weak": weak}
-	}
+	from, hole, old := t0.Add(day), t0.Add(2*day), t0.Add(-time.Hour)
+	read := func(at time.Time) rbac.Date { return rbac.Date{At: at, By: rbac.ByRead} }
+	reader := rbac.Date{By: rbac.ByReader}
+	w := rbac.Window{Start: t0, End: t0.Add(7 * day)}
 	var got []string
-	runModel(t, []any{
-		nil,
-		dating(date(from), date(from), 0),
-		dating(date(from), date(from), 3),
-		dating(date(old), date(hole), 3),
-		dating(date(from), date(hole), 3),
-		dating(date(old), map[string]any{"by": "reader"}, 3),
-		dating(date(from), map[string]any{"by": "reader"}, 3),
-	}, `out(view.map(dating => {
-  const t = M.datingText({ window: { start: '2026-12-14T09:00:00Z' }, dating });
-  return t ? [t.key, t.what + ', ' + t.so].join(' | ').replace(M.timeText('2026-12-15T09:00:00Z'), 'FROM').replace(M.timeText('2026-12-16T09:00:00Z'), 'HOLE') : '';
+	runModel(t, []report.Report{
+		{Window: w},
+		{Window: w, Dating: &report.Dating{From: read(from), Unbroken: read(from)}},
+		{Window: w, Dating: &report.Dating{From: read(from), Unbroken: read(from), Weak: 3}},
+		{Window: w, Dating: &report.Dating{From: read(old), Unbroken: read(hole), Weak: 3}},
+		{Window: w, Dating: &report.Dating{From: read(from), Unbroken: read(hole), Weak: 3}},
+		{Window: w, Dating: &report.Dating{From: read(old), Unbroken: reader, Weak: 3}},
+		{Window: w, Dating: &report.Dating{From: read(from), Unbroken: reader, Weak: 3}},
+	}, `out(view.map(report => {
+  const t = M.datingText(report);
+  return t ? [t.key, t.text].join(' | ').replace(M.timeText('2026-12-15T09:00:00Z'), 'FROM').replace(M.timeText('2026-12-16T09:00:00Z'), 'HOLE') : '';
 }));`, &got)
-	const cluster = "The RBAC history of this cluster "
+	const history = "The RBAC history of this cluster "
 	if want := []string{"", "",
-		"2026-12-15T09:00:00Z | " + cluster + "starts FROM, so a permission added earlier in the window may show as unused too soon.",
-		"2026-12-16T09:00:00Z | " + cluster + "has a gap that ended HOLE, so a permission removed and added back in it may show as unused too soon.",
-		"2026-12-16T09:00:00Z | " + cluster + "starts FROM and has a gap that ended HOLE, so a permission added before or in the gap may show as unused too soon.",
-		"reader | " + cluster + "ends at the collector's last read, so a permission removed and added back since may show as unused too soon.",
-		"reader | " + cluster + "starts FROM and ends at the collector's last read, so a permission added before or since may show as unused too soon.",
+		"2026-12-15T09:00:00Z | " + history + "starts FROM",
+		"2026-12-16T09:00:00Z | " + history + "has a gap that ended HOLE",
+		"2026-12-16T09:00:00Z | " + history + "starts FROM and has a gap that ended HOLE",
+		"reader | " + history + "ends at the collector's last read",
+		"reader | " + history + "starts FROM and ends at the collector's last read",
 	}; !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

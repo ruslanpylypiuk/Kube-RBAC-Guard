@@ -221,7 +221,7 @@ function keepHover(chainEl) {
    A pinned chain shares the screen with the panel, so unless slide is off the map slides to keep node and chain in view.
    quiet draws it without the entrance animation; prefer keeps it on the left when it was there and still fits.
    exceptions maps an exception's id to it, for the tooltips of excepted verbs, and catalogue a danger's id to what it
-   gives, for those of dangerous ones; tellNew says of one too new to judge since when it is held. offerExcept makes a pinned chain's never-used verbs lead to the panel, where they
+   gives, for those of dangerous ones; tellNew writes that of a new one. offerExcept makes a pinned chain's never-used verbs lead to the panel, where they
    can be excepted. Returns the side it took. */
 export function drawChain({ mapEl, chainEl }, node, L, pinned,
   { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), catalogue = {}, tellNew = () => '', offerExcept = false, hold = () => {} } = {}) {
