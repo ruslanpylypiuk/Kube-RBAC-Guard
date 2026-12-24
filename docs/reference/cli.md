@@ -36,7 +36,7 @@ Read the audit log and record which permissions each subject used. [Turn on the 
 | `--max-concurrent-batches int` | `4` | **webhook mode.** Batches read at once; more wait up to 5s, then get 429 |
 | `--metrics-listen string` | `127.0.0.1:9090` | Address for `/metrics` and `/healthz`; empty disables them |
 | `--mode string` | `file` | Event source: file (tail `--audit-log`), webhook (receive the API server audit webhook on `--listen`) or eks (read an EKS cluster's audit log from CloudWatch Logs) |
-| `--no-snapshot` | | Do not read RBAC; object names are not recorded and resourceNames grants report Unobservable |
+| `--no-snapshot` | | Do not read RBAC; object names are not recorded, resourceNames grants report Unobservable, and no history of the RBAC is kept |
 | `--poll-interval duration` | | **file mode.** How often the log is checked for new lines (default 1s); eks mode: how often CloudWatch Logs is searched (default 30s) |
 | `--publish-snapshot` | | At every `--snapshot-refresh` also list pods, ReplicaSets and Jobs, and store the RBAC and the workloads in `--db`, for report and generate `--rbac stored` |
 | `--quiet-gap duration` | `10m` | A silence of the whole log at least this long is recorded as a gap; in file and webhook mode it is time nothing was written, which the log does not cover; 0 turns it off |
@@ -44,7 +44,7 @@ Read the audit log and record which permissions each subject used. [Turn on the 
 | `--reset-cursor` | | **eks mode.** Replace the saved `--settle`, `--late` and `--margin`; both passes restart at the older position, so up to `--late` of records may be counted twice |
 | `--settle duration` | `5m` | **eks mode.** How far behind the log's clock the head pass reads; saved in the cursor |
 | `--since duration` | `168h` | **eks mode.** History read at the first start |
-| `--snapshot-refresh duration` | `5m` | How often the RBAC snapshot is reread |
+| `--snapshot-refresh duration` | `5m` | How often the RBAC is reread, for its object names and its history; at 1h or more, an object that changed between two reads is dated as a whole by the later one |
 | `--start string` | `beginning` | **file mode.** Where to start without a saved cursor: beginning or end |
 | `--tls-cert-file string` | | **webhook mode.** TLS certificate (PEM) |
 | `--tls-key-file string` | | **webhook mode.** TLS private key (PEM) |

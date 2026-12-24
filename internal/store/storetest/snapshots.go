@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -52,11 +53,25 @@ func clusterSnapshot(cluster, verb string) store.Snapshot {
 	}
 }
 
-func put(t *testing.T, s store.Writer, snap store.Snapshot, readAt time.Time) {
+// published is a read of a collector with the default refresh that publishes
+// its snapshot.
+func published(snap store.Snapshot, clusterUID string, readAt time.Time) store.RBACRead {
+	return store.RBACRead{Snapshot: snap, ClusterUID: clusterUID, Began: readAt, Gap: rbac.GapFor(5 * time.Minute), Publish: true}
+}
+
+// observe gives s a read, and fails the test if either part of it does.
+func observe(t *testing.T, s store.Writer, r store.RBACRead) store.ReadResult {
 	t.Helper()
-	if err := s.PutSnapshot(context.Background(), snap, uid, readAt); err != nil {
+	o := s.Observe(context.Background(), r)
+	if err := errors.Join(o.History, o.Snapshot); err != nil {
 		t.Fatal(err)
 	}
+	return o.Result
+}
+
+func put(t *testing.T, s store.Writer, snap store.Snapshot, readAt time.Time) {
+	t.Helper()
+	observe(t, s, published(snap, uid, readAt))
 }
 
 // snapshotOf reads the cluster's snapshot through a read-only handle.
@@ -173,8 +188,8 @@ func ConcurrentSnapshotsKeepTheLatest(t *testing.T, newDB NewDB) {
 		s := open(t, target)
 		wg.Go(func() {
 			for _, i := range order[w*each:][:each] {
-				if err := s.PutSnapshot(context.Background(), clusterSnapshot("kind", fmt.Sprintf("v%d", i)), uid, base.Add(time.Duration(i)*time.Second)); err != nil {
-					errs[w] = err
+				o := s.Observe(context.Background(), published(clusterSnapshot("kind", fmt.Sprintf("v%d", i)), uid, base.Add(time.Duration(i)*time.Second)))
+				if errs[w] = errors.Join(o.History, o.Snapshot); errs[w] != nil {
 					return
 				}
 			}
@@ -251,9 +266,9 @@ func SnapshotOfAnotherClusterIsRefused(t *testing.T, newDB NewDB) {
 	}
 	put(t, s, clusterSnapshot("kind", "get"), time.Now())
 	before, _ := snapshotOf(t, flushed, "kind")
-	refused("a snapshot of uid-b beside the usage of uid-a", s.PutSnapshot(ctx, clusterSnapshot("kind", "list"), "uid-b", time.Now()),
+	refused("a snapshot of uid-b beside the usage of uid-a", s.Observe(ctx, published(clusterSnapshot("kind", "list"), "uid-b", time.Now())).Snapshot,
 		`cluster "kind"`, flushed, uid, "uid-b", "--cluster")
-	refused("a snapshot with no identity", s.PutSnapshot(ctx, clusterSnapshot("kind", "list"), "", time.Now()), "--cluster-uid")
+	refused("a snapshot with no identity", s.Observe(ctx, published(clusterSnapshot("kind", "list"), "", time.Now())).Snapshot, "--cluster-uid")
 	after, _ := snapshotOf(t, flushed, "kind")
 	if after.Age = before.Age; !reflect.DeepEqual(after, before) {
 		t.Errorf("a refused snapshot changed the stored one\n got %+v\nwant %+v", after, before)
@@ -261,8 +276,8 @@ func SnapshotOfAnotherClusterIsRefused(t *testing.T, newDB NewDB) {
 
 	// The snapshot comes first: the window is its cluster's, and holds the
 	// first flush as one that was never claimed would.
-	published, plain := newDB(t), newDB(t)
-	s = open(t, published)
+	claimed, plain := newDB(t), newDB(t)
+	s = open(t, claimed)
 	put(t, s, clusterSnapshot("kind", "get"), time.Now())
 	refused("a flush of uid-b beside the snapshot of uid-a", flushAs(t, s, "uid-b", "1"), uid, "uid-b")
 	p := open(t, plain)
@@ -271,7 +286,7 @@ func SnapshotOfAnotherClusterIsRefused(t *testing.T, newDB NewDB) {
 			t.Fatal(err)
 		}
 	}
-	if got, want := stateOf(t, published, s), stateOf(t, plain, p); !reflect.DeepEqual(got, want) {
+	if got, want := stateOf(t, claimed, s), stateOf(t, plain, p); !reflect.DeepEqual(got, want) {
 		t.Errorf("a first flush after a snapshot\n got %+v\nwithout one\n %+v", got, want)
 	}
 }
@@ -281,7 +296,7 @@ func SnapshotOfAnotherClusterIsRefused(t *testing.T, newDB NewDB) {
 // current, until the cluster's collector stores one. A database that holds
 // only a snapshot of the cluster is refused as a target.
 func CopyLeavesTheSnapshotBehind(t *testing.T, from, to NewDB) {
-	src, dst, published := from(t), to(t), to(t)
+	src, dst, taken := from(t), to(t), to(t)
 	s := open(t, src)
 	if err := flushAs(t, s, uid, "1"); err != nil {
 		t.Fatal(err)
@@ -304,8 +319,8 @@ func CopyLeavesTheSnapshotBehind(t *testing.T, from, to NewDB) {
 		t.Errorf("the collector's own snapshot in the copy: %v %+v", found, got)
 	}
 
-	put(t, open(t, published), clusterSnapshot("kind", "get"), time.Now())
-	if err := copyCluster(src, published, "kind"); err == nil || !strings.Contains(err.Error(), "already holds cluster") {
+	put(t, open(t, taken), clusterSnapshot("kind", "get"), time.Now())
+	if err := copyCluster(src, taken, "kind"); err == nil || !strings.Contains(err.Error(), "already holds cluster") {
 		t.Errorf("copy into a database that holds a snapshot of the cluster: %v, want a refusal", err)
 	}
 }

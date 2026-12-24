@@ -36,13 +36,15 @@ type Adopter interface {
 }
 
 // Observer is told what the collector does, for metrics. It is called with
-// the collector's lock held and must not block.
+// the collector's lock held, RBACRead without, and must not block.
 type Observer interface {
 	// Event gets counted, denied, skipped, unauthenticated or malformed for
 	// every event read.
 	Event(result string)
 	Flushed(took time.Duration, err error)
 	PendingKeys(n int)
+	// RBACRead gets a store.ReadResult for every read of the cluster's RBAC.
+	RBACRead(result string)
 }
 
 type nopObserver struct{}
@@ -50,6 +52,7 @@ type nopObserver struct{}
 func (nopObserver) Event(string)                 {}
 func (nopObserver) Flushed(time.Duration, error) {}
 func (nopObserver) PendingKeys(int)              {}
+func (nopObserver) RBACRead(string)              {}
 
 type Config struct {
 	Cluster  string
@@ -58,7 +61,9 @@ type Config struct {
 	FlushInterval time.Duration
 	PendingCap    int
 	// Snapshot, when set, is read at start and every SnapshotRefresh to learn
-	// which resources need object names. Without it no new names are recorded.
+	// which resources need object names, and to keep the history of the
+	// cluster's RBAC. Without it no new names are recorded and no history is
+	// kept.
 	Snapshot        func(ctx context.Context) (rbac.Snapshot, error)
 	SnapshotRefresh time.Duration
 	// Workloads, when set, makes the collector publish: it lists them after
@@ -107,6 +112,9 @@ type Collector struct {
 	patterns   []rbac.NamedResource
 	lastEvent  time.Time
 	clusterUID string
+	// noHistory is the last error of the history that was logged. Only
+	// refreshSnapshot uses it, without the lock.
+	noHistory string
 	// busy counts the flushes in a row that found the store busy.
 	busy int
 	// failed is the first store error. After it nothing is committed again,
@@ -231,6 +239,9 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	if idle := time.Since(stored.End); c.cfg.IdleGap > 0 && !stored.End.IsZero() && idle > c.cfg.IdleGap {
 		c.RecordGap(rbac.Gap{From: stored.End, To: time.Now().UTC(), Msg: fmt.Sprintf(
 			"no events were received for %s before this start; deliveries the sender gave up on in that time are missing", idle.Round(time.Second))})
+	}
+	if c.cfg.Snapshot != nil && rbac.GapFor(c.cfg.SnapshotRefresh) <= c.cfg.SnapshotRefresh {
+		c.cfg.Logf("the RBAC is read every %s: with an hour or more between two reads, an object that changed is dated as a whole by the later one", c.cfg.SnapshotRefresh)
 	}
 	c.refreshSnapshot(ctx)
 
@@ -462,39 +473,63 @@ func (c *Collector) keepName(apiGroup, resource, subresource string) bool {
 	return rbac.KeepName(c.patterns, apiGroup, resource, subresource)
 }
 
-// refreshSnapshot reads the current RBAC snapshot, learns from it, and
-// publishes it when the collector is set to.
+// refreshSnapshot reads the current RBAC snapshot, learns from it and hands
+// it to the store.
 func (c *Collector) refreshSnapshot(ctx context.Context) {
 	if c.cfg.Snapshot == nil {
 		return
 	}
-	readAt := time.Now()
+	began := time.Now()
 	snap, err := c.cfg.Snapshot(ctx)
 	if err != nil {
 		c.cfg.Logf("RBAC snapshot unavailable, object names are recorded only for known patterns: %v", err)
+		if ctx.Err() == nil {
+			c.cfg.Observer.RBACRead(string(store.ReadFailed))
+		}
 		return
 	}
 	c.learn(snap)
-	if c.cfg.Workloads != nil {
-		c.publish(ctx, snap, readAt)
+	c.observe(ctx, snap, began)
+}
+
+// observe folds snap, read from began on, into the cluster's history, and
+// stores it with the cluster's workloads when the collector publishes. It
+// does not hold the collector's lock, so events are taken in meanwhile.
+func (c *Collector) observe(ctx context.Context, snap rbac.Snapshot, began time.Time) {
+	r := store.RBACRead{Snapshot: store.Snapshot{Cluster: c.cfg.Cluster, RBAC: snap}, Began: began,
+		Gap: rbac.GapFor(c.cfg.SnapshotRefresh), Publish: c.cfg.Workloads != nil}
+	if r.Publish {
+		workloads, err := c.cfg.Workloads(ctx)
+		if err != nil {
+			c.cfg.Logf("workloads unavailable, storing the RBAC snapshot without them: %v", err)
+		} else {
+			r.Workloads, r.WorkloadsRead = workloads, true
+		}
+	}
+	c.mu.Lock()
+	r.ClusterUID = c.clusterUID
+	c.mu.Unlock()
+	done := c.store.Observe(ctx, r)
+	if ctx.Err() != nil {
+		return
+	}
+	c.cfg.Observer.RBACRead(string(done.Result))
+	c.logHistory(done.History)
+	if done.Snapshot != nil {
+		c.cfg.Logf("RBAC snapshot not stored, readers of the stored one will refuse it once it is too old: %v", done.Snapshot)
 	}
 }
 
-// publish stores snap, read from readAt on, with the cluster's workloads. It
-// does not hold the collector's lock, so events are taken in meanwhile.
-func (c *Collector) publish(ctx context.Context, snap rbac.Snapshot, readAt time.Time) {
-	s := store.Snapshot{Cluster: c.cfg.Cluster, RBAC: snap}
-	workloads, err := c.cfg.Workloads(ctx)
-	if err != nil {
-		c.cfg.Logf("workloads unavailable, storing the RBAC snapshot without them: %v", err)
-	} else {
-		s.Workloads, s.WorkloadsRead = workloads, true
-	}
-	c.mu.Lock()
-	uid := c.clusterUID
-	c.mu.Unlock()
-	if err := c.store.PutSnapshot(ctx, s, uid, readAt); err != nil && ctx.Err() == nil {
-		c.cfg.Logf("RBAC snapshot not stored, readers of the stored one will refuse it once it is too old: %v", err)
+// logHistory logs why the history is not kept once, not at every read: it can
+// take the operator days to give a login its grant.
+func (c *Collector) logHistory(err error) {
+	switch {
+	case err == nil && c.noHistory != "":
+		c.noHistory = ""
+		c.cfg.Logf("the history of cluster %q is kept from this read on", c.cfg.Cluster)
+	case err != nil && err.Error() != c.noHistory:
+		c.noHistory = err.Error()
+		c.cfg.Logf("the history of cluster %q is not kept: %v", c.cfg.Cluster, err)
 	}
 }
 
