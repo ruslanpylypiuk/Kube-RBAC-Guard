@@ -13,10 +13,11 @@ All three read the same inputs and call the same analysis, so they cannot disagr
 1. Open the store read-only and read the window. Stop if it has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).
 2. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), parse them from `--snapshot-file`, or read what the collector stored (`--rbac stored`).
 3. Read the usage rows and the window in one read ([Reads](store.md#reads)).
-4. Read the exceptions and drop the ones that lapsed.
-5. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
+4. Read the RBAC history and add the RBAC of step 2 to it, once for all that is made from this read ([RBAC history](store.md#rbac-history)). RBAC from a file goes by the times in the file alone.
+5. Read the exceptions and drop the ones that lapsed.
+6. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
 
-RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 3 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`, which the overview's summaries also read through.
+RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 4 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`, which the overview's summaries also read through.
 
 ### Where RBAC comes from
 
@@ -37,6 +38,7 @@ Both ages come from the database, not from the command's own clock. A report fro
 |---|---|---|
 | `Warnings` | Hold reasons first, then `Uncredited`, then `unboundWarning` | Things that make the whole report doubtful. They come before any finding |
 | `Confidence` | `confidence` and `DataLoss` | What the window covers and what the collector missed |
+| `Dating` | `analyze.Dating` | Set while part of the window is older than the collector's reads: how many `Unused` rest on the objects' own times ([When a grant last changed](verdicts.md#when-a-grant-last-changed)) |
 | `Summary` | A count per verdict | The totals |
 | `Risks` | `risks` in [`internal/analyze/risks.go`](../../internal/analyze/risks.go) | Dangerous permissions, most dangerous first |
 | `RemovableBindings` | `removals` | Bindings, or subjects of bindings, whose every grant is `Unused` |
@@ -132,7 +134,7 @@ A view is the report plus the workloads behind each ServiceAccount, for one idle
 - Views are cached as gzipped JSON, one per preset (`Server.view`).
 - Concurrent requests for the same thing share one computation (`singleflight`).
 - A refresh runs in the background while the previous views are still served. Once a read has succeeded, no request waits for another.
-- A read that finds nothing changed keeps the views and their entity tags, so a browser gets `304` (`inputs.sum`).
+- A read that finds nothing changed keeps the views and their entity tags, so a browser gets `304` (`inputs.sum`). The time of the collector's last read moves with every read, and is not part of that comparison.
 
 ### Stale data is held, not hidden
 

@@ -434,7 +434,13 @@ After 0.3.0 a collector keeps the history of the cluster's RBAC, since when each
 
 3. Upgrade the other releases, the central page among them.
 
-In another order nothing stops. A collector without the table or its grant collects and stores its snapshot as before, keeps no history, counts every read as `failed` in [`kuberbacguard_rbac_reads_total`](#metrics), and logs once what is missing:
+In another order no count is lost, but the readers stop once the table is there. `report`, `generate`, `mcp` and the web UI fail without their grant, because a report without the history would propose what is too new to judge:
+
+```
+permission denied for table history: GRANT SELECT ON history TO krg_ui (docs/deploy.md)
+```
+
+A collector without the table or its grant collects and stores its snapshot as before, keeps no history, counts every read as `failed` in [`kuberbacguard_rbac_reads_total`](#metrics), and logs once what is missing:
 
 ```
 the history of cluster "prod" is not kept: permission denied for table history: GRANT SELECT, INSERT, UPDATE ON history TO krg_collector (docs/deploy.md)

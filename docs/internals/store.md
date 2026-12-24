@@ -193,7 +193,7 @@ A snapshot is not part of a flush. If storing one fails, the collector logs it a
 
 Kubernetes does not say since when a role holds a rule, or a binding a subject. The collector finds out by reading the RBAC again and again. `rbac.Fold` in [`internal/rbac/history.go`](../../internal/rbac/history.go) takes the history and one more read, and gives the next history: what the read finds new is dated by it, and the rest keeps its dates. It is a pure function. This section is about where the history lives and how several collectors share it. The code is `observer` in [`history.go`](../../internal/store/history.go).
 
-Every collector that reads RBAC calls `Observe` at its start and at every `--snapshot-refresh`, with or without `--publish-snapshot`. No command reads the history yet, so it changes no verdict.
+Every collector that reads RBAC calls `Observe` at its start and at every `--snapshot-refresh`, with or without `--publish-snapshot`. Every reader reads the history last, after the RBAC and the usage (`UsageAfter` in [`store.go`](../../internal/store/store.go)), and folds the RBAC it read into it in memory. A history newer than that RBAC can only make a date later. A fold that lands between the two reads makes none earlier. A reader never writes the history, so what only it has seen gets no time. [When a grant last changed](verdicts.md#when-a-grant-last-changed) says what a date does to a verdict.
 
 A date that is too early makes a permission read `Unused` before anyone had the time to use it. One that is too late costs a wait. Every rule below settles a doubt by the later date.
 

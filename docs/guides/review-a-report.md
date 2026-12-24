@@ -76,7 +76,7 @@ kuberbacguard report --cluster prod --db rbac.db --format json | jq '.summary'
 > [!NOTE]
 > An exported file does not say when it was read, so the tool cannot check that the audit log reaches that far. A permission first used after the log's end reads `Unused`. Export the file while `collect` is running.
 >
-> Keep `--show-managed-fields`. It writes the times that tell whether a role or a binding changed inside the window. Without them nothing reads `Unused`.
+> Keep `--show-managed-fields`. It writes the times that tell whether a role or a binding changed inside the window. Without them nothing reads `Unused`. The history that the collector keeps does not date the RBAC of a file, so a role that only got a new label in the window reads `Unobservable`.
 
 ## When a permission you expect is not Unused
 
@@ -86,7 +86,8 @@ The tool proposes nothing that its inputs cannot support. The report says which 
 |---|---|
 | The audit log ends more than `--max-audit-lag` (15 minutes) before RBAC was read | Run `collect` to catch up. In EKS mode, raise the limit along with `--settle` |
 | More than half of the log went unread | Keep `collect` running until the gaps are less than half of the window |
-| The binding or the role was created or last changed inside the window | Use the web UI. `report` reads the whole stored window, but the web UI looks back only 3, 7, or 30 days, so it can judge a grant whose last change is older than that. A new label counts as a change |
-| The role or the binding has no `managedFields`, or no time for its rules or subjects | For a file, export it again with `--show-managed-fields`. For a live cluster, [give the object a date](../internals/verdicts.md#when-a-grant-last-changed) |
+| The permission was first read in its role, or the subject in its binding, inside the window, or the role or binding was created in it | Use the web UI. `report` reads the whole stored window, but the web UI looks back only 3, 7, or 30 days, so it can judge a permission granted before that. In JSON, `heldSince` says since when it is held |
+| The role or the binding changed while no collector read the cluster's RBAC, or since the collector's last read | Keep `collect` running. It is judged once a whole window has passed, or sooner in the web UI |
+| The role or the binding has no `managedFields`, or no time for its rules or subjects | For a file, export it again with `--show-managed-fields`. For a live cluster, run `collect`, whose first read [dates the object](../internals/verdicts.md#when-a-grant-last-changed) |
 
 [Verdicts](../internals/verdicts.md#rules-about-the-whole-window) explains each rule.

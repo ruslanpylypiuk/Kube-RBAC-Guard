@@ -112,40 +112,52 @@ A `*` verb is marked for the missing verb only (`silenceSpots`).
 
 ### Rules about the whole grant
 
-Three reasons apply to every permission of a grant at once.
+Three reasons can apply to every permission of a grant at once.
 
 | Rule | Code | Why |
 |---|---|---|
-| The binding or the role was created or last changed after the window started, or does not say when | `lifetimeReason` | The grant may have existed for only part of the window. "Unused for seven days" is false for a grant that is two hours old ([When a grant last changed](#when-a-grant-last-changed)) |
+| The binding, its subject, or the whole role is new inside the window | `dating.subject` and `dating.role` | The grant existed for only part of the window. "Unused for seven days" is false for a grant that is two hours old. One permission that is new in an old role is doubted alone, by `dating.rule` ([When a grant last changed](#when-a-grant-last-changed)) |
 | The rule has `resourceNames`, and object names were not recorded for the whole window | `nameReason` | A named grant can only match rows that carry a name ([Object names](window.md#object-names)) |
 | The grant's subject, namespace, or rule holds a NUL or bytes that are not UTF-8 | `textReason` | Usage keys are escaped to text, so no key can ever match such a grant ([Keys are text](store.md#keys-are-text)) |
 
 ### When a grant last changed
 
-A rule added to a role that is a year old is as new as a role created today. Kubernetes dates neither a rule nor a subject. It dates the object, in `creationTimestamp`, and the last write of each of the object's managers, in `managedFields`. `rbac.OwnTimeOf` in [`internal/rbac/history.go`](../../internal/rbac/history.go) reads both, for the role and for the binding, and `rbac.Fold` dates the rules or the subjects by it.
+A rule added to a role that is a year old is as new as a role created today. Kubernetes dates neither a rule nor a subject. It dates the object, in `creationTimestamp`, and the last write of each of the object's managers, in `managedFields`. So a collector keeps [the history of the cluster's RBAC](store.md#rbac-history): since when each role holds each permission, and each binding each subject.
 
-| What the object holds | The grant reads |
+Every reader adds what it sees now to that history (`History.ReadBy` in [`internal/rbac/history.go`](../../internal/rbac/history.go)) and writes nothing. `dating` in [`internal/analyze/lifetime.go`](../../internal/analyze/lifetime.go) then gives each permission of a grant the latest of four dates: when the role was created, when the binding was created, since when the role holds the permission, and since when the binding holds the subject. A permission whose date is before the window's start is judged by its usage. Any other reads `Unobservable`, with the date in its reason and in `heldSince` of the JSON.
+
+| Inside the window | Reads `Unobservable` |
 |---|---|
-| Its creation time or any time in `managedFields` is after the window's start | `Unobservable`. The reason names the time |
-| No `managedFields` | `Unobservable`. Kubernetes does not track later writes of such an object |
-| No time on any entry that owns the role's `rules` or the binding's `subjects` | `Unobservable`. A server-side apply that takes over a field without changing it leaves no time |
-| None of these | By its usage, like any other grant |
+| A permission was first read in a role | That permission. The role's others are judged by their usage |
+| A subject was first read in a binding | What the binding gives that subject. Its other subjects are judged by their usage |
+| The role or the binding was created | All it grants |
+| A label or an annotation was written, as a Helm upgrade does, or a rule or a subject was removed | Nothing |
+| The role or the binding was written while no collector read the cluster's RBAC, or it does not say when its rules or subjects were last written | All it grants |
 
-The object is dated as a whole, so the rule errs toward doubt in two ways.
+`heldSince.by` says what the date is.
 
-- One new rule makes every unused rule of that role `Unobservable`, and one new subject does the same to every subject of that binding.
-- A new label or annotation counts as a change. A Helm upgrade that raises the chart version in a label does this to every role and binding of the release.
+| `by` | The date is |
+|---|---|
+| `read` | The collector's read that found it new |
+| `unread` | The first read after a stretch that no collector read, in which the object changed or may have |
+| `own` | The object's own time: its creation, or `managedFields`. It is a whole second, and counts as the end of it |
+| `reader` | None. The collector has not read it yet, because it came after the collector's last read |
+| `none` | None. Nothing dates the object |
 
-A permission that was used reads `Used` whatever the date. A grant is judged again once a whole window has passed since the change. The web UI judges it sooner, because its idle thresholds start the window later.
+An unread stretch is a time longer than 3.5 refreshes between two reads, an hour at most. A reader finds one itself when the collector's last read is longer ago than that. Then every object that changed after that read is too new to judge, until the collector reads again.
 
-**What this misses.** A later write can put an older time back. The rule then trusts that time, and a permission added inside the window reads `Unused`. Two sequences are known to do it.
+A permission that was used reads `Used` whatever the date. A grant is judged again once the window's start is after its date. The web UI judges it sooner than `report`, because its idle thresholds start the window later. A role above 50,000 permissions that is first read inside the window, or changes in it, is dated as a whole.
+
+**Before the collector's first read, and in an unread stretch,** only the objects' own times are known. A later write can put an older time back, and a permission added there then reads `Unused`. Two sequences are known to do it.
 
 - A role first made by `kubectl apply --server-side` gets a rule from a client-side `kubectl apply`, and then the same file is applied server-side again.
 - A role that Flux applies gets a rule from `kubectl edit` or `kubectl apply`, and then Flux applies the same rule from git.
 
-Every report says so in a confidence line. If you work this way, check when a permission was added before you remove it.
+While such a part is in the window, the report's `dating` holds the time of the first read (`from`), of the read since which there was no such stretch (`unbroken`), and the number of permissions that read `Unused` (`weak`). The last confidence line says the same. If you work this way, check when a permission was added before you remove it.
 
-**When waiting does not help.** An object without a time for its rules or subjects stays `Unobservable` until it gets one. This is common right after a move from client-side to server-side apply. To date it, apply it once server-side with a change of its own, such as a new label. It is judged after one more window.
+**Without a history,** as for RBAC from a file, or before a collector of this version has read the cluster, the object is dated as a whole. One new rule then makes every unused rule of its role `Unobservable`, and so does a new label. An object with no `managedFields`, or with no time on an entry that owns its `rules` or `subjects`, stays `Unobservable`. The first read of a collector dates such an object, and one whole window later it is judged. Each unread stretch dates it again.
+
+**What no history shows.** A permission that was gone and back between two reads, 5 minutes apart by default, keeps its older date. So does a subject. A ServiceAccount or a namespace created after a binding that names it is not dated at all. Either can read `Unused` before it had a whole window to be used. Every report says so in a confidence line.
 
 ### Rules about the whole window
 
@@ -249,7 +261,8 @@ The rules above remove the doubts the tool can detect. These are the ones it can
 | Webhook batches that were rejected or throttled on every attempt | A confidence line with the count. No gap, and no verdict changes |
 | EKS records that arrived later than `--late` minus `--margin` | A warning in the collector's log when records approach the bound |
 | Fewer than half of the requests lacked an authorizer decision | Counted in the window. A warning appears only above half (`report.Uncredited`) |
-| A role or binding changed inside the window, and a later write put an older time back in its `managedFields` | [A confidence line](#when-a-grant-last-changed). No verdict changes |
+| A role or binding changed inside the window while no collector read the cluster's RBAC, and a later write put an older time back in its `managedFields` | [A confidence line](#when-a-grant-last-changed) with the number of permissions it can concern. No verdict changes |
+| A permission or a subject was gone and back between two reads of the collector, or a ServiceAccount is younger than the binding that names it | [A confidence line](#when-a-grant-last-changed). No verdict changes |
 | RBAC read from a file | No lag check is possible. A confidence line says that a permission first used after the log's end reads `Unused` |
 | A resource permission that some server checks through a SubjectAccessReview, other than the kubelet's | Not in the tables. The tables cover the kubelet's resources and all non-resource URLs |
 

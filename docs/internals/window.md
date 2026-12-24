@@ -2,7 +2,7 @@
 
 A count of zero means nothing without knowing how long, and how completely, the tool was watching. The observation window is that knowledge. It records when observation started and ended, which stretches inside it were not observed, and what kind of data was recorded.
 
-Every `Unused` verdict is a claim about the window: "this permission was held for the whole window, the log covered the window, and no request used it." This page explains how the parts about the log are recorded. The first part, that the permission was held, is not in the window. It comes from the times on the role and the binding ([When a grant last changed](verdicts.md#when-a-grant-last-changed)). [Verdicts](verdicts.md) explains how the analysis uses all of it.
+Every `Unused` verdict is a claim about the window: "this permission was held for the whole window, the log covered the window, and no request used it." This page explains how the parts about the log are recorded. The first part, that the permission was held, is not in the window. It comes from the history that the collector keeps of the cluster's RBAC ([When a grant last changed](verdicts.md#when-a-grant-last-changed)). [Verdicts](verdicts.md) explains how the analysis uses all of it.
 
 The type is `rbac.Window` in [`internal/rbac/types.go`](../../internal/rbac/types.go). The store keeps one window per cluster.
 
@@ -134,5 +134,7 @@ Two things are not shared and are accepted as they are. The two stages of one re
 `report` and `generate` analyze the whole stored window.
 
 The web UI offers idle presets of 3, 7, and 30 days, and `mcp` takes `--idle`. For either, `analyze.Recent` in [`internal/analyze/analyze.go`](../../internal/analyze/analyze.go) keeps only the usage last seen in the most recent stretch of covered time of that length, and moves the window's `Start` forward to match. It uses `Window.CoveredSince`, which walks back from the end and skips over gaps, so "the last 7 days" means seven days of covered log, not seven days on the calendar. The original start is kept in `ObservedFrom`.
+
+The start also decides which permissions are too new to judge. A permission granted 10 days ago reads `Unobservable` over a window of 30 days and is judged over the last 7 ([when a grant last changed](verdicts.md#when-a-grant-last-changed)). The dates do not depend on the start, so all the views of one read share them.
 
 A stored window that covers less than the preset cannot show that a permission was idle for that long. The short-window rule then turns every would-be `Unused` into `Unobservable` ([rules about the whole window](verdicts.md#rules-about-the-whole-window)).
