@@ -99,7 +99,7 @@ type generated struct {
 func (p *pipeline) plans(c cluster) generated {
 	p.t.Helper()
 	usage, w := p.collect(c)
-	opts := Options{IncludeSystem: true}
+	opts := Options{IncludeSystem: true, Dates: c.dates()}
 	opts.Exceptions = someExceptions(rand.New(rand.NewSource(1)), Analyze(c.snap, usage, w, opts))
 	return generated{Generate(c.snap, usage, w, opts, requesters), Analyze(c.snap, usage, w, opts)}
 }
@@ -309,9 +309,9 @@ func showKey(k rbac.AccessKey) string { return showRequest(request{key: k, logge
 
 // needed reports whether id needs request k by the analysis' own account:
 // it made a request of that kind, the log could not show one, a watch it
-// made implies the list, a get and an update it made imply the create, or an
-// exception keeps it.
-func needed(c cluster, current []rbac.Grant, excs []rbac.Exception, id rbac.Subject, k rbac.AccessKey) bool {
+// made implies the list, a get and an update it made imply the create, an
+// exception keeps it, or it is too new to judge.
+func needed(c cluster, current []rbac.Grant, res Result, id rbac.Subject, k rbac.AccessKey) bool {
 	same := func(r request) bool {
 		o := r.key
 		return o.Subject == id && o.Verb == k.Verb && o.NonResourceURL == k.NonResourceURL && o.APIGroup == k.APIGroup && o.CombinedResource() == k.CombinedResource()
@@ -331,12 +331,14 @@ func needed(c cluster, current []rbac.Grant, excs []rbac.Exception, id rbac.Subj
 		len(tupleSpots(tuple{verb: k.Verb, apiGroup: k.APIGroup, resource: k.CombinedResource()})) > 0 {
 		return true
 	}
+	dates := c.dates()
 	for _, h := range current {
 		for _, t := range expand(h.Rule) {
 			rule := t.rule(h.Rule.ResourceNames)
 			p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
 			if h.Subject == id && h.InScope(k) && rbac.RuleAllows(k.Request(), &rule) &&
-				slices.ContainsFunc(excs, func(e rbac.Exception) bool { return e.Covers(h, p) }) {
+				(slices.ContainsFunc(res.Exceptions, func(e rbac.Exception) bool { return e.Covers(h, p) }) ||
+					dates != nil && tooNew(newest(c, dates, h, p), res.Window)) {
 				return true
 			}
 		}
@@ -346,13 +348,12 @@ func needed(c cluster, current []rbac.Grant, excs []rbac.Exception, id rbac.Subj
 
 // planProblems follows each plan from c's RBAC and says how it breaks a
 // property: a recorded request it denies, a permission the analysis keeps
-// (Excepted, or Unobservable without a wildcard) that it takes away, a
+// (Excepted, too new, or Unobservable without a wildcard) that it takes away, a
 // created permission the identity does not hold now or does not need, or an
 // old binding of the identity it neither leaves nor keeps.
 func planProblems(c cluster, gen generated) []string {
 	var out []string
 	current := rbac.ExpandGrants(c.snap)
-	excs := gen.res.Exceptions
 	for _, plan := range gen.plans {
 		id := plan.Subject
 		end, err := operate(c.snap, plan)
@@ -374,7 +375,7 @@ func planProblems(c cluster, gen generated) []string {
 				continue
 			}
 			for _, perm := range f.Permissions {
-				if perm.Verdict != rbac.Excepted && (perm.Verdict != rbac.Unobservable || wildcard(perm)) {
+				if perm.Verdict != rbac.Excepted && (perm.Verdict != rbac.Unobservable || wildcard(perm) && perm.HeldSince == (rbac.Date{})) {
 					continue
 				}
 				g := f.Grant
@@ -393,7 +394,7 @@ func planProblems(c cluster, gen generated) []string {
 					out = append(out, fmt.Sprintf("%s: created %s rule %d allows %s, which it does not hold now", id, g.Role, g.RuleIndex, showKey(k)))
 					break
 				}
-				if !needed(c, current, excs, id, k) {
+				if !needed(c, current, gen.res, id, k) {
 					out = append(out, fmt.Sprintf("%s: created %s rule %d allows %s, which it never made, the log would show, and no exception keeps", id, g.Role, g.RuleIndex, showKey(k)))
 					break
 				}
@@ -442,16 +443,20 @@ func showPlans(plans []rbac.Plan) string {
 // For generated clusters, and every requester: following its plan keeps
 // every recorded request allowed, the roles it creates allow nothing the
 // requester does not hold now, and the requester keeps no old binding the
-// plan does not name.
+// plan does not name. So does a plan by a random history, which keeps besides
+// what is too new to judge as it is.
 func TestFollowingAPlanKeepsUseAndGrantsNothingNew(t *testing.T) {
 	t.Parallel()
-	const seed, cases = 20261220, 500
+	const seed, cases, pasts = 20261220, 500, 150
 	p := newPipeline(t)
 	failed, moved, first, firstSeed := 0, 0, cluster{}, int64(0)
 	stats := map[string]int{}
 	defer func() { t.Logf("moved %d, %v", moved, stats) }()
-	for i := range int64(cases) {
-		c := genPlanCluster(rand.New(rand.NewSource(seed + i)))
+	for i := range int64(cases + pasts) {
+		c := genPlanCluster(rand.New(rand.NewSource(seed + i%cases)))
+		if i >= cases {
+			c = genPast(rand.New(rand.NewSource(seed+i)), c)
+		}
 		gen := p.plans(c)
 		for _, plan := range gen.plans {
 			if len(plan.Leave) > 0 {
@@ -464,6 +469,9 @@ func TestFollowingAPlanKeepsUseAndGrantsNothingNew(t *testing.T) {
 			for _, r := range plan.Roles {
 				for _, pr := range r.Rules {
 					stats[pr.Verdict.String()]++
+					if strings.Contains(pr.Reason, "first read in") {
+						stats["too new"]++
+					}
 				}
 			}
 		}
@@ -471,12 +479,12 @@ func TestFollowingAPlanKeepsUseAndGrantsNothingNew(t *testing.T) {
 			continue
 		}
 		if failed == 0 {
-			first, firstSeed = c, seed+i
+			first, firstSeed = c, seed+i%cases
 		}
 		failed++
 	}
-	if moved < cases/2 {
-		t.Errorf("%d plans for %d clusters leave a binding; the properties are barely exercised", moved, cases)
+	if moved < cases/2 || stats["too new"] == 0 {
+		t.Errorf("%d plans for %d clusters leave a binding, %d permissions are too new; the properties are barely exercised", moved, cases, stats["too new"])
 	}
 	if failed == 0 {
 		return

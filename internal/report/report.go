@@ -26,7 +26,10 @@ type Report struct {
 	// Warnings say the inputs may not support the findings. They come first.
 	Warnings   []string `json:"warnings,omitempty"`
 	Confidence []string `json:"confidence"`
-	Summary    Summary  `json:"summary"`
+	// Dating is set while the dates of the grants rest on the objects' own
+	// times for part of the window.
+	Dating  *Dating `json:"dating,omitempty"`
+	Summary Summary `json:"summary"`
 	// Risks lists the dangerous permissions, to look at first.
 	Risks rbac.Risks `json:"risks"`
 	// RemovableBindings come first: they are the cheapest removals.
@@ -42,6 +45,17 @@ type Report struct {
 	// Exceptions are the exceptions in force; an Excepted permission names
 	// one of them by ID.
 	Exceptions []rbac.Exception `json:"exceptions,omitempty"`
+}
+
+// Dating says what the dates of the grants rest on.
+type Dating struct {
+	// From is the cluster's first read by a collector, and Unbroken the read
+	// that ended the latest stretch without one, From while there was none.
+	From     rbac.Date `json:"from"`
+	Unbroken rbac.Date `json:"unbroken"`
+	// Weak counts the permissions that read Unused, and may be newer than
+	// they read.
+	Weak int `json:"weak"`
 }
 
 // Summary counts grants (one rule through one binding for one subject) by verdict.
@@ -103,7 +117,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		Cluster:           res.Window.Cluster,
 		GeneratedAt:       generatedAt.UTC(),
 		Window:            res.Window,
-		Confidence:        confidence(res.Window),
+		Confidence:        confidence(res.Window, res.Dating),
 		RemovableBindings: res.Removals,
 		DanglingBindings:  res.Dangling,
 		ExcludedSubjects:  res.Excluded,
@@ -176,13 +190,56 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	if r.Subjects == nil {
 		r.Subjects = []SubjectReport{}
 	}
+	if d := res.Dating; d != (analyze.Dating{}) && analyze.InsideWindow(d.Unbroken, res.Window) {
+		r.Dating = &Dating{From: d.From, Unbroken: d.Unbroken, Weak: unused(findings)}
+		if r.Dating.Weak > 0 {
+			r.Confidence = append(r.Confidence, datingLine(d, r.Dating.Weak, res.Window))
+		}
+	}
 	return r
+}
+
+// unused counts the permissions that read Unused.
+func unused(findings []rbac.Finding) (n int) {
+	for _, f := range findings {
+		for _, p := range f.Permissions {
+			if p.Verdict == rbac.Unused {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// datingLine says for which part of the window the objects' own times are all
+// that dates the weak permissions, and what those can miss.
+func datingLine(d analyze.Dating, weak int, w rbac.Window) string {
+	of := "permissions that read Unused rest on the managedFields time of their roles and bindings"
+	if weak == 1 {
+		of = "permission that reads Unused rests on the managedFields time of its role and binding"
+	}
+	var parts []string
+	missed := "A permission removed and added back in it may be newer than it reads."
+	if analyze.InsideWindow(d.From, w) {
+		parts = append(parts, "the part of the window before "+Stamp(d.From.At)+", when a collector first read this cluster's RBAC")
+		missed = "A later write can set that time back, so such a permission may be newer than it reads."
+	}
+	switch {
+	case d.Unbroken == d.From:
+	case d.Unbroken.By != rbac.ByReader:
+		parts = append(parts, "a stretch that ended at "+Stamp(d.Unbroken.At)+", in which no collector read this cluster's RBAC")
+	case d.Gap > 0:
+		parts = append(parts, "the time since the collector's last read, which is longer ago than "+analyze.AtLeast(d.Gap))
+	default:
+		parts = append(parts, "the time since the collector's last read, which is dated after the database's own time")
+	}
+	return fmt.Sprintf("The %d %s for %s. %s", weak, of, strings.Join(parts, ", and for "), missed)
 }
 
 // changesDoc is the section on how a change of a grant is dated, and missed.
 const changesDoc = "https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed"
 
-func confidence(w rbac.Window) []string {
+func confidence(w rbac.Window, d analyze.Dating) []string {
 	first := fmt.Sprintf("Usage was observed from %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
 		period(w.Start, w.End), analyze.Short(w.End.Sub(w.Start)))
 	if !w.ObservedFrom.IsZero() {
@@ -199,14 +256,26 @@ func confidence(w rbac.Window) []string {
 		}
 		first += " The log covers " + analyze.Short(covered) + " of it: " + strings.Join(lacks, " and ") + "."
 	}
+	dates := "A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable. " +
+		"A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See " + changesDoc
+	if d != (analyze.Dating{}) {
+		dates = "A permission or a subject that a collector first read in its role or binding inside the window reads Unobservable. " +
+			"One that was gone and back between two reads of the collector" + apart(d.Gap) + " keeps its older date, and a ServiceAccount or a namespace created after a binding that names it is not dated at all: either can still read Unused. See " + changesDoc
+	}
 	out := []string{
 		first,
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
 		"Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.",
-		"A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable. " +
-			"A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See " + changesDoc,
+		dates,
 	}
 	return append(out, DataLoss(w)...)
+}
+
+func apart(gap time.Duration) string {
+	if gap == 0 {
+		return ""
+	}
+	return ", which are at most " + analyze.Short(gap) + " apart,"
 }
 
 // DataLoss lists what the collector missed in the window, one line per
