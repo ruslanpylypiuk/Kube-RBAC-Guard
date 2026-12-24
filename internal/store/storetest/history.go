@@ -379,6 +379,21 @@ func LabelAloneIsAFold(t *testing.T, newDB NewDB) {
 	}
 }
 
+// clockApart is a store whose database's clock is off by so much from this
+// machine's.
+type clockApart struct {
+	store.Reader
+	off time.Duration
+}
+
+func (c clockApart) History(ctx context.Context, cluster string) (rbac.History, time.Duration, bool, error) {
+	h, age, found, err := c.Reader.History(ctx, cluster)
+	if found {
+		h.CheckedAt = h.CheckedAt.Add(c.off)
+	}
+	return h, age, found, err
+}
+
 // UsageAfterDatesTheRBAC has a reader read RBAC by each of its ways beside a
 // history. It is dated by the history with that read folded in, by the
 // database's clock, and the store keeps the history it had.
@@ -464,25 +479,32 @@ func UsageAfterDatesTheRBAC(t *testing.T, newDB NewDB) {
 			if err != nil || found != (len(tc.reads) > 0) {
 				t.Fatalf("history found %v, %v", found, err)
 			}
-			got, err := store.UsageAfter(t.Context(), db, "kind", func(context.Context) (store.CurrentRBAC, error) {
-				collect(tc.meanwhile)
-				c := store.CurrentRBAC{Snapshot: tc.current.RBAC, FromFile: tc.file}
-				if tc.checked {
-					c.CheckedAt = before.CheckedAt.Add(tc.after)
+			// The reader's own clock may be a day before or after the database's.
+			var got store.Dated
+			for _, off := range []time.Duration{-24 * time.Hour, 24 * time.Hour, 0} {
+				if off != 0 && len(tc.meanwhile) > 0 {
+					continue
 				}
-				return c, nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, v := range []string{"get", "list", "watch"} {
-				want := cmp.Or(tc.want[v], rbac.ByNone)
-				if since := heldSince(*got.Dates, v); since.By != want {
-					t.Errorf("%s is held since %v, want by %s", v, since, want)
+				got, err = store.UsageAfter(t.Context(), clockApart{db, off}, "kind", func(context.Context) (store.CurrentRBAC, error) {
+					collect(tc.meanwhile)
+					c := store.CurrentRBAC{Snapshot: tc.current.RBAC, FromFile: tc.file}
+					if tc.checked {
+						c.CheckedAt = before.CheckedAt.Add(tc.after + off)
+					}
+					return c, nil
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if got.Dates.Unbroken.By != tc.unbroken {
-				t.Errorf("unbroken since %v, want by %s", got.Dates.Unbroken, tc.unbroken)
+				for _, v := range []string{"get", "list", "watch"} {
+					want := cmp.Or(tc.want[v], rbac.ByNone)
+					if since := heldSince(*got.Dates, v); since.By != want {
+						t.Errorf("clocks %v apart: %s is held since %v, want by %s", off, v, since, want)
+					}
+				}
+				if got.Dates.Unbroken.By != tc.unbroken {
+					t.Errorf("clocks %v apart: unbroken since %v, want by %s", off, got.Dates.Unbroken, tc.unbroken)
+				}
 			}
 			after, _, _, err := db.History(t.Context(), "kind")
 			if err != nil {
