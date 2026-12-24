@@ -12,6 +12,7 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 ### Added
 
 - A collector keeps the history of the cluster's RBAC: since when each role holds each rule, and each binding each subject. It stores them in the new table `history`, with or without `--publish-snapshot`. No report reads it yet. [RBAC history](docs/internals/store.md#rbac-history)
+- `kuberbacguard copy` moves that history with the cluster. Use the `copy` of the version that collects: the one in 0.3.0 leaves the history behind. [From SQLite to Postgres](docs/deploy.md#from-sqlite-to-postgres)
 - `kuberbacguard_rbac_reads_total` counts the collector's reads of the RBAC by what they did to the history. [Metrics](docs/deploy.md#metrics)
 
 ### Changed

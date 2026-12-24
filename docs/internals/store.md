@@ -212,7 +212,7 @@ The snapshot and the history are written in one transaction, so stored RBAC is t
 
 On Postgres only the login that owns `windows` creates the table (`pgStore.migrate`). Any other collector's login could create it too, and would own it: the owner of the other tables would then be refused every read of it. [The deployment guide](../deploy.md#grant-the-history-after-an-upgrade) has the order and the grants. A reader whose login has no `SELECT` on the table gets an error that names the grant, not "no history".
 
-`copy` leaves the history behind for now.
+`copy` carries the row as it is, hash included, in the one transaction that reads the source and the one that writes the target. So a collector that goes on in the target compares its first read with the last one in the source. It judges by the target's clock whether the read is watched, as after any stop. A copy never drops a history in silence: it fails when the login may not read it, or when the target cannot take it. Without the history every date would fall back to the object's own time.
 
 ## Schema changes
 

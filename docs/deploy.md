@@ -444,7 +444,11 @@ It needs no restart: its next read of the RBAC finds the grant and starts the hi
 
 ### From SQLite to Postgres
 
-`kuberbacguard copy --from <db> --to <db> --cluster <name>` moves one cluster's usage, window, source cursors and exceptions to another database, SQLite or Postgres, either way. It reads the source in one transaction that sees one moment, so no cursor is ahead of its counts, and writes the target in one transaction. A target that holds anything of the cluster is refused and left unchanged, so a second copy cannot count a request twice, and a copy that fails writes nothing. A database that 0.2.0 or an earlier release wrote may hold a key with bytes Postgres cannot hold: copy writes it escaped (`%FF`), as the collector writes such a key now, and adds together the rows whose keys are then equal. `--from-password-file` and `--to-password-file` give each `postgres://` side its password; without them it comes from `PGPASSWORD`.
+`kuberbacguard copy --from <db> --to <db> --cluster <name>` moves one cluster's usage, window, source cursors, exceptions and [RBAC history](internals/store.md#rbac-history) to another database, SQLite or Postgres, either way. It reads the source in one transaction that sees one moment, so no cursor is ahead of its counts, and writes the target in one transaction. A target that holds anything of the cluster is refused and left unchanged, so a second copy cannot count a request twice, and a copy that fails writes nothing. A database that 0.2.0 or an earlier release wrote may hold a key with bytes Postgres cannot hold: copy writes it escaped (`%FF`), as the collector writes such a key now, and adds together the rows whose keys are then equal. `--from-password-file` and `--to-password-file` give each `postgres://` side its password; without them it comes from `PGPASSWORD`.
+
+The history keeps its dates. If the collector's first read of the RBAC after the move begins within 3.5 `--snapshot-refresh` of its last one before it (17.5 minutes by default, an hour at most), the history goes on as if nothing had moved. A later read cannot know what happened meanwhile, so it dates each role and binding that was written since, or that Kubernetes gives no time for. The new database's clock decides, so keep it right. If it is still before the last read, the first one counts as later too.
+
+A source login that may not read the table `history` fails the copy, and the error names [the grant](#grant-the-history-after-an-upgrade). A source that 0.3.0 wrote has no such table and is copied without a history. Run the `copy` of the version that collects: 0.3.0's leaves the history behind and does not say so.
 
 The steps are for webhook and eks mode, whose collector is a Deployment, with release `kbg`, cluster `prod`, and the database and Secrets of steps 1 and 2 of [Postgres](#postgres). The image has no shell, so a pod of its own runs the copy on the release's volume.
 
@@ -490,7 +494,7 @@ The steps are for webhook and eks mode, whose collector is a Deployment, with re
    kubectl -n kuberbacguard logs kbg-copy
    ```
 
-   The log ends with `copied cluster "prod" from /data/kuberbacguard.db to postgres://...`, and the number of usage rows, events, cursors and exceptions. The volume is mounted writable because SQLite reads a database in WAL mode through a shared-memory file beside it; the copy changes nothing in the database. If the pod fails, its log says why and the database holds nothing of the cluster: `kubectl -n kuberbacguard scale deployment/kbg-kuberbacguard --replicas=1` collects into SQLite again.
+   The log ends with `copied cluster "prod" from /data/kuberbacguard.db to postgres://...`, the number of usage rows, events, cursors and exceptions, and `RBAC history since` its first read, or `no RBAC history`. The volume is mounted writable because SQLite reads a database in WAL mode through a shared-memory file beside it; the copy changes nothing in the database. If the pod fails, its log says why and the database holds nothing of the cluster: `kubectl -n kuberbacguard scale deployment/kbg-kuberbacguard --replicas=1` collects into SQLite again.
 
 3. Upgrade the release to the database, which deletes the volume, and remove the copy's pod:
 
@@ -503,7 +507,7 @@ The steps are for webhook and eks mode, whose collector is a Deployment, with re
 
 The collector reads the cluster's identity at its start, finds it in the copied window, and continues that window. The same command copies a cluster from Postgres back to a SQLite file, which it creates.
 
-Verified on 21 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outside a cluster, three runs. A webhook collector on SQLite received two of four batches, `copy` moved the cluster, a collector on Postgres received the other two, and the report equalled that of one SQLite collector that received all four. A second copy was refused. A cluster of 20,000 usage rows copied from SQLite to Postgres in 1.1s, with a peak of 69 to 70 MiB (`/usr/bin/time`). The chart steps above were not run on a cluster.
+Verified on 24 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outside a cluster, three runs. A webhook collector on SQLite received two of four batches, `copy` moved the cluster, a collector on Postgres received the other two, and the report equalled that of one SQLite collector that received all four. A second copy was refused. A cluster of 20,000 usage rows and a history of 15,400 objects copied from SQLite to Postgres in 1.0 to 1.1s, with a peak of 63 to 77 MiB (`/usr/bin/time`), and the collector's first read on Postgres changed nothing in the history. The chart steps above were not run on a cluster.
 
 ### Webhook HA
 
