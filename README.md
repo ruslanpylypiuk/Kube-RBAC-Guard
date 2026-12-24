@@ -481,7 +481,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [x] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button
 - [x] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), a fleet overview as its landing screen (6.15), and the chart for it (6.16), all done ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view))
-- [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done: the collector records when it first read each rule and subject, and one that is new inside the window reads `Unobservable` by itself. Still to do: `--idle` on `report` and `generate`, and the dates on the web UI's page ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
+- [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done: the collector records when it first read each rule and subject, and one that is new inside the window reads `Unobservable` by itself. The web UI says from which day it can be judged. Still to do: `--idle` on `report` and `generate` ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
 
 &nbsp;
 

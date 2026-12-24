@@ -13,6 +13,7 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 - A collector keeps the history of the cluster's RBAC: since when each role holds each rule, and each binding each subject. It stores them in the new table `history`, with or without `--publish-snapshot`. [RBAC history](docs/internals/store.md#rbac-history)
 - In JSON, a permission that is too new for the window has `heldSince`, and a report has `dating` while part of its window is older than the collector's reads of the RBAC. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
+- The web UI marks a permission that is too new to judge with the word "new", and its panel says since when it is held and from which day it can be judged. While a part of the window is older than the collector's reads of the RBAC, a strip under the header says so until you dismiss it. [Permissions too new to judge](docs/internals/report-generate-ui.md#permissions-too-new-to-judge)
 - `kuberbacguard copy` moves that history with the cluster. Use the `copy` of the version that collects: the one in 0.3.0 leaves the history behind. [From SQLite to Postgres](docs/deploy.md#from-sqlite-to-postgres)
 - `kuberbacguard_rbac_reads_total` counts the collector's reads of the RBAC by what they did to the history. [Metrics](docs/deploy.md#metrics)
 

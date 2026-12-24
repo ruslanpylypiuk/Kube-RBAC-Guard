@@ -185,6 +185,18 @@ A card has one of these states, in the order the cards come.
 
 The page offers 3, 7, and 30 days. A preset narrows the window to that much covered time before its end ([How readers narrow the window](window.md#how-readers-narrow-the-window)). The list is fixed (`idleList`), so the cache holds at most one view per preset and a client cannot make the server compute views without bound.
 
+### Permissions too new to judge
+
+A permission added inside the window reads `Unobservable`, with the date in `heldSince` ([When a grant last changed](verdicts.md#when-a-grant-last-changed)). The page shows that this doubt ends, and when. All of it is made in the browser from the report in the view.
+
+- **The word "new"** is in the chain and in the panel's grid, in the grey of every other `Unobservable` permission. It is never amber and offers no exception, because a new permission is no removal candidate.
+- **The day** is in the panel, above the rules of the role, and in the tooltips: "First read 2h ago. Can be judged from 30 Dec at the earliest." It is `heldSince` plus the idle threshold, plus the time the log did not cover since (`judgedFrom` in [`model.js`](../../internal/ui/web/model.js)). `TestJudgedFromIsWhenTheWindowPasses` compares it with the server's `Window.CoveredSince` on 500 windows. A later gap in the log can still put the day off.
+- **Over the whole window** no such day comes, because that window always starts where the log does. The page then names the day for the 7-day threshold.
+- **A permission that the collector has not read yet** is new, but has no date, so it shows no day.
+- **A permission with a second reason** is not called new, because waiting would not settle that reason (`newOf`). Neither is one that nothing dates (`by: none`).
+
+While the report has `dating` and something reads `Unused`, a strip under the header says what the cluster's RBAC history lacks: when it starts, or when its latest gap ended. It is dismissed per cluster, in the browser's `localStorage`. A new gap shows it again.
+
 ### Routes
 
 | Route | Does |

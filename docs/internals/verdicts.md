@@ -146,14 +146,14 @@ Every reader adds what it sees now to that history (`History.ReadBy` in [`intern
 
 An unread stretch is a time longer than 3.5 refreshes between two reads, an hour at most. A reader finds one itself when the collector's last read is longer ago than that. Then every object that changed after that read is too new to judge, until the collector reads again.
 
-A permission that was used reads `Used` whatever the date. A grant is judged again once the window's start is after its date. The web UI judges it sooner than `report`, because its idle thresholds start the window later. A role above 50,000 permissions that is first read inside the window, or changes in it, is dated as a whole.
+A permission that was used reads `Used` whatever the date. A grant is judged again once the window's start is after its date. The web UI judges it sooner than `report`, because its idle thresholds start the window later, and [says from which day](report-generate-ui.md#permissions-too-new-to-judge). A role above 50,000 permissions that is first read inside the window, or changes in it, is dated as a whole.
 
 **Before the collector's first read, and in an unread stretch,** only the objects' own times are known. A later write can put an older time back, and a permission added there then reads `Unused`. Two sequences are known to do it.
 
 - A role first made by `kubectl apply --server-side` gets a rule from a client-side `kubectl apply`, and then the same file is applied server-side again.
 - A role that Flux applies gets a rule from `kubectl edit` or `kubectl apply`, and then Flux applies the same rule from git.
 
-While such a part is in the window, the report's `dating` holds the time of the first read (`from`), of the read since which there was no such stretch (`unbroken`), and the number of permissions that read `Unused` (`weak`). The last confidence line says the same. If you work this way, check when a permission was added before you remove it.
+While such a part is in the window, the report's `dating` holds the time of the first read (`from`), of the read since which there was no such stretch (`unbroken`), and the number of permissions that read `Unused` (`weak`). The last confidence line says the same, and so does a strip on the web UI's page. If you work this way, check when a permission was added before you remove it.
 
 **Without a history,** as for RBAC from a file, or before a collector of this version has read the cluster, the object is dated as a whole. One new rule then makes every unused rule of its role `Unobservable`, and so does a new label. An object with no `managedFields`, or with no time on an entry that owns its `rules` or `subjects`, stays `Unobservable`. The first read of a collector dates such an object, and one whole window later it is judged. Each unread stretch dates it again.
 

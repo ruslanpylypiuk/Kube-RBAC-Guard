@@ -603,6 +603,8 @@ Verified on 22 Dec 2026 with `make e2e-central` (kind v0.31.0, Kubernetes v1.35.
 
 The page's "Unused if idle for" control, or `GET /api/v1/view?idle=3d|7d|30d`, counts a permission as used only if it was last used within that long before the end of the audit window, so a permission used last week but not since reads as unused with `3d`. The page opens on `7d`, so weekly jobs read as used. The verdicts, narrowed rules and removable bindings all follow the threshold; any other value answers 400. "Hide system identities" hides control-plane subjects, `system:` users and groups, and everything in `kube-system`, and the removal candidates follow it.
 
+A permission that was added too recently for the threshold is grey with the word "new", and the panel says from which day it can be judged. A strip under the header says when the collector's history of the cluster's RBAC starts, or when its latest gap ended, while that is inside the window: a permission added while no collector read the RBAC may show as unused too soon. Dismiss it, and it stays away in that browser until the history has a new gap.
+
 | `ui.auth.mode` | Who gets in | Reached through |
 |---|---|---|
 | `none` (default) | anyone allowed to port-forward to the pod (`pods/portforward`) | `kubectl port-forward` to the pod's loopback |
