@@ -676,27 +676,33 @@ func ExceptionsDeletedTogether(t *testing.T, newDB NewDB) {
 // until allow is called.
 func refuseDelete(t *testing.T, target, id string) (allow func()) {
 	t.Helper()
-	driver, create, drop := "sqlite", `CREATE TRIGGER refuse BEFORE DELETE ON exceptions WHEN OLD.id = '%s'
+	create, drop := `CREATE TRIGGER refuse BEFORE DELETE ON exceptions WHEN OLD.id = '%s'
 		BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`, `DROP TRIGGER refuse`
 	if store.IsPostgres(target) {
-		driver, create, drop = "postgres", `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+		create, drop = `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
 			AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
 			CREATE TRIGGER refuse BEFORE DELETE ON exceptions FOR EACH ROW WHEN (OLD.id = '%s') EXECUTE FUNCTION refuse()`,
 			`DROP TRIGGER refuse ON exceptions`
+	}
+	execSQL(t, target, fmt.Sprintf(create, id))
+	return func() { t.Helper(); execSQL(t, target, drop) }
+}
+
+// execSQL runs q in the database at target, past the store.
+func execSQL(t *testing.T, target, q string) {
+	t.Helper()
+	driver := "sqlite"
+	if store.IsPostgres(target) {
+		driver = "postgres"
 	}
 	db, err := sql.Open(driver, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	exec := func(q string) {
-		t.Helper()
-		if _, err := db.ExecContext(context.Background(), q); err != nil {
-			t.Fatal(err)
-		}
+	defer db.Close()
+	if _, err := db.ExecContext(context.Background(), q); err != nil {
+		t.Fatal(err)
 	}
-	exec(fmt.Sprintf(create, id))
-	return func() { t.Helper(); exec(drop) }
 }
 
 // BenchmarkFlush reports the median time of one flush of 400 and of 5,000

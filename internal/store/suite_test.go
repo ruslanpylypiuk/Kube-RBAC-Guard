@@ -59,6 +59,7 @@ func TestCopyRefusesATargetThatHoldsTheCluster(t *testing.T) {
 	eachPair(t, storetest.CopyRefusesATargetThatHoldsTheCluster)
 }
 func TestCopyThatFailsWritesNothing(t *testing.T) { eachPair(t, storetest.CopyThatFailsWritesNothing) }
+func TestCopiedHistoryGoesOn(t *testing.T)        { eachPair(t, storetest.CopiedHistoryGoesOn) }
 func TestExportReadsOneMoment(t *testing.T)       { each(t, storetest.ExportReadsOneMoment) }
 func TestCopyMakesKeysText(t *testing.T)          { each(t, storetest.CopyMakesKeysText) }
 func TestCopyLeavesTheSnapshotBehind(t *testing.T) {

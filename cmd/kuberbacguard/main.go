@@ -23,7 +23,7 @@ commands:
   generate  least-privilege roles and bindings for an identity, and the steps to move it to them
   serve     serve the web UI and its API
   mcp       answer an AI assistant's questions about the report, over stdin and stdout (MCP)
-  copy      copy one cluster's usage, window, cursors and exceptions to another database
+  copy      copy one cluster's usage, window, cursors, exceptions and RBAC history to another database
   version   print the version
 
 Run "kuberbacguard <command> -h" for the flags of a command.

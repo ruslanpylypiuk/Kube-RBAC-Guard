@@ -167,7 +167,7 @@ Answer an AI assistant's questions about the report, over stdin and stdout (MCP)
 
 ## copy
 
-Copy one cluster's usage, window, cursors and exceptions to another database. [From SQLite to Postgres](../deploy.md#from-sqlite-to-postgres) shows it in use.
+Copy one cluster's usage, window, cursors, exceptions and RBAC history to another database. [From SQLite to Postgres](../deploy.md#from-sqlite-to-postgres) shows it in use.
 
 <div class="kbg-flags" markdown>
 

@@ -119,6 +119,33 @@ func TestCopyReportsAsTheSource(t *testing.T) {
 	}
 }
 
+// The log of a copy says since when the history it carried goes back, or that
+// the source keeps none.
+func TestCopyLogsTheHistoryItCarried(t *testing.T) {
+	dir, from := t.TempDir(), seedFixture(t)
+	logs := func(to, want string) {
+		t.Helper()
+		if _, stderr, code := kbg(t, dir, "copy", "--from", from, "--to", to, "--cluster", "fixture"); code != 0 || !strings.HasSuffix(stderr, want+"\n") {
+			t.Errorf("exit %d, stderr %q; want it to end with %q", code, stderr, want)
+		}
+	}
+	logs("without.db", "1 exceptions, no RBAC history")
+
+	st, err := store.Open(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if o := st.Observe(context.Background(), store.RBACRead{Snapshot: store.Snapshot{Cluster: "fixture"}, ClusterUID: "uid", Began: time.Now()}); o.History != nil {
+		t.Fatal(o.History)
+	}
+	x, err := store.ExportCluster(context.Background(), from, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs("with.db", "1 exceptions, RBAC history since "+x.HistoryFrom().Format(time.RFC3339))
+}
+
 // Missing flags are a usage error, and a copy that cannot read its source,
 // or would send a password where none goes, says why, prints no password and
 // creates no target.

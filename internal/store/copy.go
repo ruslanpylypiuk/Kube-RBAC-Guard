@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
@@ -14,13 +15,20 @@ import (
 
 // Export is one cluster as a store holds it, which copy moves to another
 // store: its usage, its window with the cluster's identity, its source
-// cursors and its exceptions.
+// cursors, its exceptions and the history of its RBAC.
 type Export struct {
 	Usage      []rbac.Usage
 	Window     rbac.Window
 	Cursors    []rbac.Cursor
 	Exceptions []rbac.Exception
+	// history is the stored row as it is. It has no sum when the source keeps
+	// no history of the cluster.
+	history historyRow
 }
+
+// HistoryFrom returns when a collector first read the cluster's RBAC, the
+// zero time when the source keeps no history of it.
+func (x Export) HistoryFrom() time.Time { return x.history.from }
 
 // ExportCluster reads cluster from the database at target, opened
 // read-only, in one transaction that sees the database at one moment:
@@ -29,7 +37,10 @@ type Export struct {
 // of a usage key that comes from an event passes through audit.Text, since a
 // SQLite database written before keys were text may hold one that Postgres
 // refuses, and rows whose keys are then equal are merged with MergeUsage. A
-// database that holds no window of the cluster is an error.
+// database that holds no window of the cluster is an error, and so is a login
+// that may not read the table history: without the dates in it, rules that a
+// collector saw added would look as old as their roles. A database that has
+// no such table keeps no history.
 func ExportCluster(ctx context.Context, target, cluster string, opts ...Option) (Export, error) {
 	o, err := optionsFor(target, opts)
 	if err != nil {
@@ -85,12 +96,14 @@ func textKeys(rows []rbac.Usage) []rbac.Usage {
 }
 
 // importStatements are a store's SQL for an import: those of a flush, and
-// two more.
+// three more.
 type importStatements interface {
 	statements
-	// holds reports whether the cluster has a usage row, a cursor or an
-	// exception.
+	// holds reports whether the cluster has a usage row, a cursor, an
+	// exception or a history.
 	holds(ctx context.Context, tx *sql.Tx, cluster string) (bool, error)
+	// writeHistory is that of historyStatements.
+	writeHistory(ctx context.Context, tx *sql.Tx, was historyState, r historyRow) (written bool, err error)
 	// insertException stores e, whose cluster and target exceptionTarget
 	// returned.
 	insertException(ctx context.Context, tx *sql.Tx, e rbac.Exception, target []any) error
@@ -98,9 +111,15 @@ type importStatements interface {
 
 // ImportCluster stores x in the database at target in one transaction,
 // creating the database and its schema as the collector does. A database
-// that holds any row of x's cluster, a window, a usage row, a cursor or an
-// exception, is refused and left unchanged, so a second copy cannot add the
-// counts again. A failed import writes nothing.
+// that holds any row of x's cluster, a window, a usage row, a cursor, an
+// exception or a history, is refused and left unchanged, so a second copy
+// cannot add the counts again. One that cannot take the history x has is
+// refused too. A failed import writes nothing.
+//
+// The history keeps its times. The next read in the target is watched if, by
+// the target's clock, it began at most the gap after the last read in the
+// source. Otherwise it ends an unread stretch, also when that clock is still
+// before the last read.
 func ImportCluster(ctx context.Context, target string, x Export, opts ...Option) error {
 	o, err := optionsFor(target, opts)
 	if err != nil {
@@ -150,8 +169,9 @@ func importCluster(ctx context.Context, db *sql.DB, st importStatements, name st
 			return err
 		}
 	}
+	refusal := fmt.Errorf("%s already holds cluster %q: a copy writes only into a database that holds nothing of the cluster, so that no count is added twice", name, cluster)
 	if held {
-		return fmt.Errorf("%s already holds cluster %q: a copy writes only into a database that holds nothing of the cluster, so that no count is added twice", name, cluster)
+		return refusal
 	}
 
 	for _, u := range x.Usage {
@@ -170,6 +190,14 @@ func importCluster(ctx context.Context, db *sql.DB, st importStatements, name st
 	for _, c := range x.Cursors {
 		if err := st.writeCursor(ctx, tx, cluster, c); err != nil {
 			return err
+		}
+	}
+	if h := x.history; h.sum != nil {
+		h.cluster = cluster
+		if written, err := st.writeHistory(ctx, tx, historyState{}, h); err != nil {
+			return err
+		} else if !written {
+			return refusal
 		}
 	}
 	for _, e := range x.Exceptions {
@@ -205,6 +233,9 @@ func (s *sqliteStore) export(ctx context.Context, cluster string) (x Export, fou
 	if x.Cursors, err = s.cursors(ctx, tx, cluster); err != nil {
 		return x, true, err
 	}
+	if x.history, _, err = queryHistory(ctx, tx, sqliteNow, cluster); err != nil && !noTable(err) {
+		return x, true, err
+	}
 	x.Exceptions, err = s.exceptions(ctx, tx, cluster)
 	return x, true, err
 }
@@ -226,14 +257,32 @@ func (s *pgStore) export(ctx context.Context, cluster string) (x Export, found b
 	if x.Cursors, err = s.cursors(ctx, tx, cluster); err != nil {
 		return x, true, err
 	}
+	there, err := s.hasHistory(ctx, tx)
+	if err != nil {
+		return x, true, err
+	}
+	if there {
+		if x.history, _, err = queryHistory(ctx, tx, postgresNow, cluster); err != nil {
+			return x, true, s.refused(err, "SELECT ON history")
+		}
+	}
 	x.Exceptions, err = s.exceptions(ctx, tx, cluster)
 	return x, true, err
+}
+
+// hasHistory reports whether the database has the table history, also when
+// the login may not read it. A query of a table that is not there would end
+// the transaction.
+func (s *pgStore) hasHistory(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var there bool
+	err := tx.QueryRowContext(ctx, `SELECT to_regclass('history') IS NOT NULL`).Scan(&there)
+	return there, err
 }
 
 func (s *sqliteStore) holds(ctx context.Context, tx *sql.Tx, cluster string) (bool, error) {
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM usage WHERE cluster = ?1) OR EXISTS (SELECT 1 FROM cursors WHERE cluster = ?1)
-		OR EXISTS (SELECT 1 FROM exceptions WHERE cluster = ?1)`, cluster).Scan(&held)
+		OR EXISTS (SELECT 1 FROM exceptions WHERE cluster = ?1) OR EXISTS (SELECT 1 FROM history WHERE cluster = ?1)`, cluster).Scan(&held)
 	return held, err
 }
 
@@ -241,5 +290,13 @@ func (s *pgStore) holds(ctx context.Context, tx *sql.Tx, cluster string) (bool, 
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM usage WHERE cluster = $1) OR EXISTS (SELECT 1 FROM cursors WHERE cluster = $1)
 		OR EXISTS (SELECT 1 FROM exceptions WHERE cluster = $1)`, cluster).Scan(&held)
-	return held, err
+	if err != nil || held {
+		return held, err
+	}
+	there, err := s.hasHistory(ctx, tx)
+	if err != nil || !there {
+		return false, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM history WHERE cluster = $1)`, cluster).Scan(&held)
+	return held, s.noHistory(err)
 }
