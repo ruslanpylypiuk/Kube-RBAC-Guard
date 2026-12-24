@@ -130,6 +130,8 @@ func TestLostRaceIsFoldedAgain(t *testing.T) {
 				others := 0
 				race := &racing{historyStatements: o.st, races: c.races}
 				race.other = func() {
+					time.Sleep(clockStep)
+					defer time.Sleep(clockStep)
 					others++
 					verbs := append([]string{"get"}, []string{"a", "b", "c"}[:others]...)
 					if got := w.Observe(ctx, readOf(granting(0, verbs...), start.Add(time.Duration(others)*time.Minute))); got.Result != ReadFolded {
@@ -172,8 +174,8 @@ func TestHistoryAndSnapshotFailApart(t *testing.T) {
 			if _, err := db.Exec(`DROP TABLE ` + table); err != nil {
 				t.Fatal(err)
 			}
-			for _, verb := range []string{"get", "list"} {
-				r := readOf(granting(0, verb), time.Now())
+			for i, verb := range []string{"get", "list"} {
+				r := readOf(granting(0, verb), time.Now().Add(time.Duration(i-2)*time.Minute))
 				r.Publish = true
 				o := w.Observe(context.Background(), r)
 				failed, fine := o.History, o.Snapshot
@@ -237,7 +239,7 @@ func TestHistoryBeforeTheCollectorMigrates(t *testing.T) {
 // next fold, never a history that starts again: every date would be lost.
 func TestDamagedHistoryIsAnError(t *testing.T) {
 	eachStore(t, func(t *testing.T, target string, w Writer, db *sql.DB) {
-		if o := w.Observe(context.Background(), readOf(granting(0, "get"), time.Now())); o.History != nil {
+		if o := w.Observe(context.Background(), readOf(granting(0, "get"), time.Now().Add(-time.Minute))); o.History != nil {
 			t.Fatal(o.History)
 		}
 		if _, err := db.Exec(`UPDATE history SET body = sha256`); err != nil {

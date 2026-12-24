@@ -60,9 +60,15 @@ func published(snap store.Snapshot, clusterUID string, readAt time.Time) store.R
 }
 
 // observe gives s a read, and fails the test if either part of it does.
+// clockStep is longer than a step of SQLite's clock, which counts
+// milliseconds. Two folds within one step share a date.
+const clockStep = 2 * time.Millisecond
+
+// observe stores r. The next read it stores gets a later time.
 func observe(t *testing.T, s store.Writer, r store.RBACRead) store.ReadResult {
 	t.Helper()
 	o := s.Observe(context.Background(), r)
+	time.Sleep(clockStep)
 	if err := errors.Join(o.History, o.Snapshot); err != nil {
 		t.Fatal(err)
 	}

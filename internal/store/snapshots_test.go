@@ -36,8 +36,14 @@ func oneRole(name string) Snapshot {
 		RBAC: rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{{ObjectMeta: metav1.ObjectMeta{Name: name}}}}}
 }
 
-// publish gives w a read of a collector that publishes its snapshot.
+// clockStep is longer than a step of SQLite's clock, which counts
+// milliseconds. Two folds within one step share a date.
+const clockStep = 2 * time.Millisecond
+
+// publish gives w a read of a collector that publishes its snapshot. The next
+// one gets a later time.
 func publish(w Writer, s Snapshot, uid string, readAt time.Time) error {
+	defer time.Sleep(clockStep)
 	o := w.Observe(context.Background(), RBACRead{Snapshot: s, ClusterUID: uid, Began: readAt, Gap: rbac.GapFor(5 * time.Minute), Publish: true})
 	return errors.Join(o.History, o.Snapshot)
 }

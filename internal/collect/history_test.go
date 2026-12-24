@@ -57,6 +57,7 @@ func TestCollectorKeepsTheHistory(t *testing.T) {
 	cfg.Workloads = nil
 	run := func(cfg Config, src Source) map[string]int {
 		t.Helper()
+		time.Sleep(2 * time.Millisecond) // past the last run's reads, by SQLite's clock of milliseconds
 		seen := &reads{results: map[string]int{}}
 		cfg.Observer = seen
 		if src == nil {

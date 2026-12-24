@@ -201,17 +201,21 @@ func ReadEqualToTheCollectorsOwnLastIsFolded(t *testing.T, newDB NewDB) {
 
 // WritersFoldInOrder has two collectors of one cluster fold 40 reads at once.
 // Read i finds i+1 verbs. Whatever reads were dropped, the history is what
-// folding the others in the order they began gives: one group for each, of
-// the verbs that it found first.
+// folding the others in the order they began gives: the verbs that a read
+// found first have one date, later than those of the reads before it.
 func WritersFoldInOrder(t *testing.T, newDB NewDB) {
 	const reads = 40
 	target := newDB(t)
 	base := time.Now().Add(-reads * time.Second)
 	verb := func(i int) string { return fmt.Sprintf("v%02d", i) }
+	type folded struct {
+		read        int
+		start, done time.Time
+	}
 	var next atomic.Int64
 	var mu sync.Mutex
 	count := map[store.ReadResult]int{}
-	var kept []int
+	var kept []folded
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
 	for w := range errs {
@@ -222,14 +226,16 @@ func WritersFoldInOrder(t *testing.T, newDB NewDB) {
 				for v := range i + 1 {
 					verbs = append(verbs, verb(v))
 				}
+				start := time.Now()
 				o := s.Observe(context.Background(), unpublished(granting(ownTime, verbs...), base.Add(time.Duration(i)*time.Second)))
+				done := time.Now()
 				if errs[w] = o.History; o.History != nil {
 					return
 				}
 				mu.Lock()
 				count[o.Result]++
 				if o.Result == store.ReadFolded {
-					kept = append(kept, i)
+					kept = append(kept, folded{i, start, done})
 				}
 				mu.Unlock()
 			}
@@ -239,31 +245,30 @@ func WritersFoldInOrder(t *testing.T, newDB NewDB) {
 	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(kept)
-	if count[store.ReadFolded]+count[store.ReadDropped] != reads || kept[len(kept)-1] != reads-1 {
+	slices.SortFunc(kept, func(a, b folded) int { return a.read - b.read })
+	if count[store.ReadFolded]+count[store.ReadDropped] != reads || kept[len(kept)-1].read != reads-1 {
 		t.Fatalf("results %v, folded %v; want %d folded or dropped, the last read folded", count, kept, reads)
 	}
 	t.Logf("results %v", count)
 
 	h, _ := historyOf(t, target, "kind")
-	var got [][]string
-	for i, g := range h.Objects[0].Dated {
-		if i > 0 && !g.Since.At.After(h.Objects[0].Dated[i-1].Since.At) {
-			t.Errorf("group %d is held since %v, the one before since %v", i, g.Since, h.Objects[0].Dated[i-1].Since)
-		}
-		got = append(got, g.Rules[0].Verbs)
-	}
-	var want [][]string
+	var before rbac.Date
 	v := 0
-	for _, k := range kept {
-		var group []string
-		for ; v <= k; v++ {
-			group = append(group, verb(v))
+	for n, k := range kept {
+		since := heldSince(h, verb(k.read))
+		for ; v <= k.read; v++ {
+			if got := heldSince(h, verb(v)); got != since {
+				t.Errorf("%s is held since %v, want %v as all that read %d found", verb(v), got, since, k.read)
+			}
 		}
-		want = append(want, group)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("groups\n got %v\nwant %v", got, want)
+		if n > 0 {
+			// Two folds within a step of the store's clock share a date.
+			apart := k.start.Sub(kept[n-1].done) > clockStep
+			if since.By != rbac.ByRead || since.At.Before(before.At) || apart && since.At.Equal(before.At) {
+				t.Errorf("read %d dates by %v, read %d before it by %v", k.read, since, kept[n-1].read, before)
+			}
+		}
+		before = since
 	}
 }
 
