@@ -257,7 +257,7 @@ func (f *folder) take(r Read, _ int) bool {
 		}
 		for _, g := range o.Dated {
 			for _, a := range g.atoms(o.Ref) {
-				if now := next.Held(o.Ref, a); now.By != ByNone && g.Since.after(now) && (now != r.New || !g.Since.after(r.New)) {
+				if now := next.Held(o.Ref, a); now.By != ByNone && g.Since.After(now) && (now != r.New || !g.Since.After(r.New)) {
 					f.moved++
 				}
 			}
