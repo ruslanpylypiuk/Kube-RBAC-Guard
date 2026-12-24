@@ -79,8 +79,9 @@ func (ft *fleetTest) publishRBAC(t *testing.T, name, yaml string) {
 	}
 	st := ft.open(t)
 	defer st.Close()
-	if err := st.PutSnapshot(context.Background(), store.Snapshot{Cluster: name, RBAC: snap, WorkloadsRead: true}, "uid-"+name, time.Now()); err != nil {
-		t.Fatal(err)
+	if o := st.Observe(context.Background(), store.RBACRead{Snapshot: store.Snapshot{Cluster: name, RBAC: snap, WorkloadsRead: true},
+		ClusterUID: "uid-" + name, Began: time.Now(), Publish: true}); o.Snapshot != nil {
+		t.Fatal(o.Snapshot)
 	}
 }
 

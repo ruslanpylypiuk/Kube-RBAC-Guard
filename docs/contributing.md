@@ -63,7 +63,7 @@ A behaviour that every store must have belongs in `storetest`, not in a test of 
 1. Write the test in `internal/store/storetest` as an exported function that takes `(t *testing.T, newDB NewDB)`.
 2. Add one line to `internal/store/suite_test.go` that runs it through `each`.
 
-The differential test `StoresAgree` covers your change as well. It applies 200 random sequences of flushes, cursor moves, and exception writes to both stores and compares everything a reader can see.
+The differential test `StoresAgree` covers your change as well. It applies 200 random sequences of flushes, cursor moves, exception writes, and RBAC reads to both stores and compares everything a reader can see.
 
 ## Postgres tests
 
@@ -127,6 +127,8 @@ Every cluster script runs the same scenario from `hack/lib/demo.sh`: a ServiceAc
 `hack/e2e-stored.sh` compares the report from [stored RBAC](internals/store.md#rbac-snapshots) with the live one, measures what publishing costs the collector, then stops the cluster and checks that the stored report outlives it and is refused past `--max-rbac-age`. Run it after `make build kind-up`, or with `RUNTIME=k3d` after `make k3s-up`. It needs `/usr/bin/time`.
 
 `hack/e2e-rule-added.sh` adds a rule to a role and a subject to a binding while a collector follows the log, and checks that neither reads `Unused`, from the live API, from stored RBAC, and from a file. Run it after `make build`. It creates the kind cluster `krg-ruleadded` and deletes it, and takes about two minutes.
+
+`hack/e2e-history.sh` checks the [RBAC history](internals/store.md#rbac-history) on a cluster: which reads are folded and which are unchanged, a stretch nobody read, two collectors on one Postgres database, and the upgrade of a 0.3.0 release whose logins do not own the tables. Run it as `make build && hack/pg.sh hack/e2e-history.sh`. It creates the kind cluster `krg-history` and deletes it, pulls release 0.3.0, and takes about seven minutes.
 
 `make e2e-central` installs the chart in two clusters, one after the other, that collect into one Postgres container, and a [central page](deploy.md#central-page) in the second. The first cluster is deleted, so the page must hold it once its RBAC is 15 minutes old, while the second passes the scenario's checks. The database, the logins, and the removal of the first cluster come from the SQL in the deployment guide. It creates and deletes the clusters itself, on kind or with `RUNTIME=k3d`, and takes about 20 minutes.
 

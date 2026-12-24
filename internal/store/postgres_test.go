@@ -224,8 +224,8 @@ func TestPostgresMigrationsAtOnce(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT count(*) FROM meta`).Scan(&versions); err != nil {
 		t.Fatal(err)
 	}
-	if tables != 6 || versions != 1 {
-		t.Errorf("%d tables and %d meta rows, want 6 and 1", tables, versions)
+	if tables != 7 || versions != 1 {
+		t.Errorf("%d tables and %d meta rows, want 7 and 1", tables, versions)
 	}
 }
 
@@ -282,67 +282,90 @@ func guideSQL(t *testing.T, heading string) []string {
 	return out
 }
 
-// The deployment guide's SQL gives each login what its command needs, on a
-// server that grants PUBLIC nothing: collectors flush and store their RBAC,
-// whether or not they own the tables, report reads, and the UI also writes
-// exceptions. Postgres refuses them every other write, and the store refuses
-// each of them a newer database and one whose meta it cannot read.
-func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
+// guideDB is a database made by the deployment guide's SQL, on a server that
+// grants PUBLIC nothing, with logins of the test's own.
+type guideDB struct {
+	t                            *testing.T
+	owner, report, ui, collector string
+	password                     string
+	db                           *sql.DB // as the superuser
+	opts                         options
+}
+
+func newGuideDB(t *testing.T) *guideDB {
+	t.Helper()
 	admin := adminDB(t)
-	id, password := strings.ToLower(rand.Text()), rand.Text()
-	owner := "krg_owner_" + id
-	report, ui, collector := "krg_report_"+id, "krg_ui_"+id, "krg_collector_"+id
-	rename := strings.NewReplacer("kuberbacguard", owner, "krg_report", report, "krg_ui", ui, "krg_collector", collector, "...", password)
-	run := func(db *sql.DB, statements ...string) {
-		t.Helper()
-		for _, q := range statements {
-			if _, err := db.Exec(rename.Replace(q)); err != nil {
-				t.Fatalf("%s: %v", q, err)
-			}
-		}
-	}
+	id := strings.ToLower(rand.Text())
+	g := &guideDB{t: t, owner: "krg_owner_" + id, report: "krg_report_" + id, ui: "krg_ui_" + id, collector: "krg_collector_" + id,
+		password: rand.Text(), opts: options{passwordFile: filepath.Join(t.TempDir(), "password")}}
 	t.Cleanup(func() {
-		run(admin, `DROP DATABASE IF EXISTS kuberbacguard WITH (FORCE)`, `DROP ROLE IF EXISTS kuberbacguard, krg_report, krg_ui, krg_collector`)
+		g.run(admin, `DROP DATABASE IF EXISTS kuberbacguard WITH (FORCE)`, `DROP ROLE IF EXISTS kuberbacguard, krg_report, krg_ui, krg_collector`)
 	})
-	run(admin, guideSQL(t, "## Postgres")...)
-	as := func(user *url.Userinfo) string {
-		u, err := url.Parse(os.Getenv("KRG_TEST_POSTGRES"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if user != nil {
-			u.User = user
-		}
-		u.Path = "/" + owner
-		return u.String()
-	}
-	db, err := sql.Open("postgres", as(nil))
+	g.run(admin, guideSQL(t, "## Postgres")...)
+	db, err := sql.Open("postgres", g.url(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	run(db, `REVOKE ALL ON DATABASE kuberbacguard FROM PUBLIC`, `REVOKE ALL ON SCHEMA public FROM PUBLIC`)
-
-	o := options{passwordFile: filepath.Join(t.TempDir(), "password")}
-	if err := os.WriteFile(o.passwordFile, []byte(password), 0o600); err != nil {
+	t.Cleanup(func() { db.Close() })
+	g.db = db
+	g.run(db, `REVOKE ALL ON DATABASE kuberbacguard FROM PUBLIC`, `REVOKE ALL ON SCHEMA public FROM PUBLIC`)
+	if err := os.WriteFile(g.opts.passwordFile, []byte(g.password), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	open := func(how func(string, options) (*pgStore, error), login string) *pgStore {
-		t.Helper()
-		s, err := how(as(url.User(login)), o)
-		if err != nil {
-			t.Fatalf("open as %s: %v", login, err)
+	return g
+}
+
+// run runs statements of the guide, its names replaced by the test's.
+func (g *guideDB) run(db *sql.DB, statements ...string) {
+	g.t.Helper()
+	rename := strings.NewReplacer("kuberbacguard", g.owner, "krg_report", g.report, "krg_ui", g.ui, "krg_collector", g.collector, "...", g.password)
+	for _, q := range statements {
+		if _, err := db.Exec(rename.Replace(q)); err != nil {
+			g.t.Fatalf("%s: %v", q, err)
 		}
-		t.Cleanup(func() { s.Close() })
-		return s
 	}
+}
+
+func (g *guideDB) url(user *url.Userinfo) string {
+	g.t.Helper()
+	u, err := url.Parse(os.Getenv("KRG_TEST_POSTGRES"))
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if user != nil {
+		u.User = user
+	}
+	u.Path = "/" + g.owner
+	return u.String()
+}
+
+func (g *guideDB) open(how func(string, options) (*pgStore, error), login string) *pgStore {
+	g.t.Helper()
+	s, err := how(g.url(url.User(login)), g.opts)
+	if err != nil {
+		g.t.Fatalf("open as %s: %v", login, err)
+	}
+	g.t.Cleanup(func() { s.Close() })
+	return s
+}
+
+// The deployment guide's SQL gives each login what its command needs, on a
+// server that grants PUBLIC nothing: collectors flush, store their RBAC and
+// keep its history, whether or not they own the tables, report reads, and the
+// UI also writes exceptions. Postgres refuses them every other write, and the
+// store refuses each of them a newer database and one whose meta it cannot
+// read.
+func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
+	g := newGuideDB(t)
+	owner, report, ui, collector := g.owner, g.report, g.ui, g.collector
+	run, open, db := g.run, g.open, g.db
 	collect := func(login string, i int) {
 		t.Helper()
 		s := open(openPostgres, login)
 		if err := pgFlush(s, i, 2); err != nil {
 			t.Fatalf("flush as %s: %v", login, err)
 		}
-		if err := s.PutSnapshot(context.Background(), oneRole(login), "uid-a", time.Now()); err != nil {
+		if err := publish(s, oneRole(login), "uid-a", time.Now()); err != nil {
 			t.Fatalf("store RBAC as %s: %v", login, err)
 		}
 	}
@@ -368,6 +391,9 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		if snap, found, err := r.Snapshot(ctx, "kind"); err != nil || !found || snap.RBAC.ClusterRoles[0].Name != collector {
 			t.Errorf("%s: stored RBAC found %v, %v; want the last collector's", r.name, found, err)
 		}
+		if h, _, found, err := r.History(ctx, "kind"); err != nil || !found || h.Objects[0].Ref.Name != collector {
+			t.Errorf("%s: history found %v, %v, %+v; want the last collector's", r.name, found, err, h)
+		}
 		if infos, err := r.ClusterInfos(ctx); err != nil || len(infos) != 1 || infos[0].RBACCheckedAt.IsZero() {
 			t.Errorf("%s: clusters %+v, %v; want one with stored RBAC", r.name, infos, err)
 		}
@@ -384,16 +410,17 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	}
 	refused("put as report", open(openPostgresExceptionWriter, report).Put(ctx, exception("c", rbac.BindingScope(), time.Time{})))
 	for _, login := range []string{report, ui} {
-		_, err := openPostgres(as(url.User(login)), o)
+		_, err := openPostgres(g.url(url.User(login)), g.opts)
 		refused("collect as "+login, err)
 		s := open(openPostgresReadOnly, login)
 		for _, q := range []string{`UPDATE usage SET count = 0`, `DELETE FROM usage`, `UPDATE windows SET events_counted = 0`,
-			`DELETE FROM cursors`, `UPDATE snapshots SET checked_at = 0`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
+			`DELETE FROM cursors`, `UPDATE snapshots SET checked_at = 0`, `UPDATE history SET checked_at = 0`,
+			`DELETE FROM history`, `INSERT INTO history SELECT * FROM history`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
 			_, err := s.db.Exec(q)
 			refused(q+" as "+login, err)
 		}
 	}
-	_, err = open(openPostgres, collector).db.Exec(`DELETE FROM exceptions`)
+	_, err := open(openPostgres, collector).db.Exec(`DELETE FROM exceptions`)
 	refused("DELETE FROM exceptions as "+collector, err)
 
 	refusedToOpen := func(when, want string, logins ...string) {
@@ -405,7 +432,7 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 			if !slices.Contains(logins, h.login) {
 				continue
 			}
-			s, err := h.open(as(url.User(h.login)), o)
+			s, err := h.open(g.url(url.User(h.login)), g.opts)
 			if err == nil {
 				s.Close()
 			}
@@ -426,6 +453,75 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 	refusedToOpen("with INSERT alone on meta", "GRANT SELECT ON meta", collector)
 }
 
+// An upgrade from 0.3.0 by the deployment guide. A collector whose login does
+// not own the tables creates no table history, and until it has its grant it
+// stores its snapshot, keeps no history and says what is missing. It needs no
+// restart after the guide's SQL.
+func TestPostgresUpgradeOfTheDeploymentGuide(t *testing.T) {
+	ctx := context.Background()
+	g := newGuideDB(t)
+	g.open(openPostgres, g.owner)
+	// 0.3.0 had the same SQL and no table history.
+	g.run(g.db, `DROP TABLE history`)
+	for _, q := range guideSQL(t, "### A login for each component") {
+		g.run(g.db, strings.Replace(q, ", history", "", 1))
+	}
+	tables := func(want int) {
+		t.Helper()
+		var n int
+		if err := g.db.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'history' AND tableowner = $1`, g.owner).Scan(&n); err != nil || n != want {
+			t.Fatalf("%d tables history of the owner, %v; want %d", n, err, want)
+		}
+		if err := g.db.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner <> $1`, g.owner).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("%d tables of another owner, %v", n, err)
+		}
+	}
+	reader := g.open(openPostgresReadOnly, g.report)
+	s := g.open(openPostgres, g.collector)
+	tables(0)
+	refused := func(role, state string, says ...string) {
+		t.Helper()
+		r := readOf(oneRole(role), time.Now())
+		r.Publish = true
+		o := s.Observe(ctx, r)
+		if o.Result != ReadFailed || o.Snapshot != nil || sqlState(o.History) != state {
+			t.Fatalf("read of %s: %+v, want the snapshot stored and %s for the history", role, o, state)
+		}
+		for _, w := range append(says, "GRANT SELECT, INSERT, UPDATE ON history TO "+g.collector+" (docs/deploy.md)") {
+			if !strings.Contains(o.History.Error(), w) {
+				t.Errorf("%q does not say %q", o.History, w)
+			}
+		}
+		if snap, found, err := reader.Snapshot(ctx, "kind"); err != nil || !found || snap.RBAC.ClusterRoles[0].Name != role {
+			t.Errorf("stored RBAC found %v, %v, %+v; want %s", found, err, snap.RBAC, role)
+		}
+		if err := pgFlush(s, 1, 2); err != nil {
+			t.Errorf("a flush beside it: %v", err)
+		}
+	}
+	refused("a", "42P01", "there is no table history")
+	if _, _, found, err := reader.History(ctx, "kind"); found || err != nil {
+		t.Errorf("a reader without the table: found %v, %v; want no history", found, err)
+	}
+
+	g.open(openPostgres, g.owner)
+	tables(1)
+	refused("b", "42501", "permission denied for table history: ")
+	if _, _, _, err := reader.History(ctx, "kind"); err == nil || err.Error() != "permission denied for table history: GRANT SELECT ON history TO "+g.report+" (docs/deploy.md)" {
+		t.Errorf("a reader without the grant: %v", err)
+	}
+
+	g.run(g.db, guideSQL(t, "### Grant the history after an upgrade")...)
+	if err := publish(s, oneRole("c"), "uid-a", time.Now()); err != nil {
+		t.Errorf("after the grant: %v", err)
+	}
+	for _, login := range []string{g.report, g.ui} {
+		if h, _, found, err := g.open(openPostgresReadOnly, login).History(ctx, "kind"); err != nil || !found || h.Objects[0].Ref.Name != "c" {
+			t.Errorf("history as %s: found %v, %v, %+v", login, found, err, h)
+		}
+	}
+}
+
 // The deployment guide's SQL for a retired cluster leaves nothing of it in any
 // table, and everything of the others.
 func TestPostgresRetiredClusterOfTheDeploymentGuide(t *testing.T) {
@@ -438,7 +534,7 @@ func TestPostgresRetiredClusterOfTheDeploymentGuide(t *testing.T) {
 			rbac.Cursor{Source: "webhook"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.PutSnapshot(ctx, snap, "uid-"+cluster, time.Now()); err != nil {
+		if err := publish(s, snap, "uid-"+cluster, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Put(ctx, e); err != nil {
@@ -477,7 +573,7 @@ func TestPostgresRetiredClusterOfTheDeploymentGuide(t *testing.T) {
 	if _, err := s.db.Exec(strings.Join(guideSQL(t, "### Remove a retired cluster"), ";\n")); err != nil {
 		t.Fatal(err)
 	}
-	if got := rows(); len(got) != 10 || !maps.Equal(got, want) {
+	if got := rows(); len(got) != 12 || !maps.Equal(got, want) {
 		t.Errorf("rows left %v, want %v", got, want)
 	}
 }

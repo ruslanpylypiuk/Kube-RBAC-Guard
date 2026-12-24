@@ -1,6 +1,6 @@
 # The store
 
-The store keeps five things: usage counts, one observation window per cluster, one cursor per audit source, exceptions, and one [RBAC snapshot](#rbac-snapshots) per cluster whose collector publishes it. It has two implementations, SQLite and Postgres, behind one boundary.
+The store keeps six things: usage counts, one observation window per cluster, one cursor per audit source, exceptions, one [RBAC snapshot](#rbac-snapshots) per cluster whose collector publishes it, and one [RBAC history](#rbac-history) per cluster whose collector reads RBAC. It has two implementations, SQLite and Postgres, behind one boundary.
 
 Three properties matter for trust, and this page explains how the code holds each one.
 
@@ -16,11 +16,11 @@ The code is in [`internal/store`](../../internal/store).
 
 | Handle | Opened by | Can do | Opened with |
 |---|---|---|---|
-| `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor, store the RBAC snapshot | `store.Open`, which creates the database, the schema, and any missing columns |
-| `Reader` | `report`, `generate`, `serve` | Read the window alone or usage with its window, list clusters, read exceptions, read the RBAC snapshot with its age | `store.OpenReadOnly`, which never creates or changes anything |
+| `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor, `Observe` a read of the RBAC: fold it into the history and store the snapshot | `store.Open`, which creates the database, the schema, and any missing columns |
+| `Reader` | `report`, `generate`, `serve` | Read the window alone or usage with its window, list clusters, read exceptions, read the RBAC snapshot and the RBAC history with their ages | `store.OpenReadOnly`, which never creates or changes anything |
 | `ExceptionWriter` | `serve`, when someone adds or removes an exception | `Put` and `Delete` exceptions, each call in one transaction | `store.OpenExceptionWriter`, which never creates anything |
 
-The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, a cursor, or a snapshot.
+The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, a cursor, a snapshot, or a history.
 
 On SQLite the connection enforces the read-only handle as well: `openSQLiteReadOnly` opens the file with `mode=ro` and `query_only(1)`. On Postgres the code opens an ordinary connection for each handle, so the database role you give each command decides what that connection may do. [Security model](security.md#database-credentials) covers the roles.
 
@@ -35,6 +35,7 @@ On SQLite the connection enforces the read-only handle as well: `openSQLiteReadO
 | `cursors` | `(cluster, source)` | `position` as bytes, and `pending` |
 | `exceptions` | `id` | Cluster, target (subject, binding, role, scope), end time, reason, author, creation time |
 | `snapshots` | `cluster` | `taken_at`, `checked_at`, `sha256` of the RBAC, `rbac` and `workloads` as gzipped JSON, `workloads_read` |
+| `history` | `cluster` | `from_at`, `unbroken_at`, `checked_at`, `gap`, `sha256` of the last read folded, `body`: the dates of every object as gzipped JSON |
 
 A usage row is one `rbac.Usage`: one subject, one request shape, and how often and when it was seen. There is no row per request. The table grows with the number of distinct request shapes, not with traffic.
 
@@ -177,7 +178,7 @@ Stopping is the safe failure. After the first permanent error, no later flush co
 
 `collect --publish-snapshot` stores the cluster's RBAC at start and at every `--snapshot-refresh`, with the workloads that run in it. `report` and `generate` read it with `--rbac stored`, so they need no route to the cluster.
 
-A stored snapshot can be out of date, and a grant it still shows can be gone, or a new one missing. So every read returns its age, and [the readers refuse one that is too old](report-generate-ui.md#where-rbac-comes-from). The rest of this section is about keeping that age honest. The code is `putSnapshot` in [`snapshots.go`](../../internal/store/snapshots.go), one transaction under the lock a flush takes.
+A stored snapshot can be out of date, and a grant it still shows can be gone, or a new one missing. So every read returns its age, and [the readers refuse one that is too old](report-generate-ui.md#where-rbac-comes-from). The rest of this section is about keeping that age honest. The code is `putSnapshot` in [`snapshots.go`](../../internal/store/snapshots.go), under the lock a flush takes.
 
 - **One clock.** `checked_at` and the age are the database's time. With Postgres, a collector or a reader whose own clock is wrong cannot make old RBAC look new. SQLite has no other clock than that of the machine that opens the file.
 - **The time of the read, not of the write.** `checked_at` is the database's time less what has passed in the collector since it began to read the API. A snapshot that waited for a lock is as old as it is.
@@ -187,6 +188,31 @@ A stored snapshot can be out of date, and a grant it still shows can be gone, or
 RBAC rarely changes, so `sha256` covers the RBAC only. When it matches the stored one, `checked_at` moves, `taken_at` stays, and the RBAC is not written again. The workloads change with every pod, and are written when they do.
 
 A snapshot is not part of a flush. If storing one fails, the collector logs it and goes on counting: the stored snapshot grows old, and its readers refuse it. `copy` leaves the snapshot behind, since no collector would keep it current in the new database until the cluster's own collector writes there and stores its own.
+
+## RBAC history
+
+Kubernetes does not say since when a role holds a rule, or a binding a subject. The collector finds out by reading the RBAC again and again. `rbac.Fold` in [`internal/rbac/history.go`](../../internal/rbac/history.go) takes the history and one more read, and gives the next history: what the read finds new is dated by it, and the rest keeps its dates. It is a pure function. This section is about where the history lives and how several collectors share it. The code is `observer` in [`history.go`](../../internal/store/history.go).
+
+Every collector that reads RBAC calls `Observe` at its start and at every `--snapshot-refresh`, with or without `--publish-snapshot`. No command reads the history yet, so it changes no verdict.
+
+A date that is too early makes a permission read `Unused` before anyone had the time to use it. One that is too late costs a wait. Every rule below settles a doubt by the later date.
+
+- **The history is in the store, not in a collector.** Collectors of one cluster read the API at different moments. One that kept its own dates would write back the date of a rule that another saw removed. A collector compares each read with the store, never with its own last read.
+- **Reads are folded in the order they began**, by the database's clock, as for snapshots. A read that began before the last one folded is dropped, and counts as never made.
+- **The fold runs outside the lock.** With 15,400 objects it takes most of a second, and every flush of the cluster would wait. So the write is a compare and set under the lock: it lands only if `checked_at` and `sha256` are still those the fold began with. A fold that lost starts again from the new history, three times at most, and then the read is dropped.
+- **An unchanged read writes no body.** A watched read whose hash equals `sha256` moves `checked_at` and `gap`. The body is read and written only when something changed, or after a stretch that nobody read. The hash covers each object's own time, so a label alone writes a body.
+- **A watched read** began at most `gap` after the last one: 3.5 refreshes, and never more than an hour. A later one ends an unread stretch. It cannot know what happened meanwhile, so it dates again every object whose own time does not vouch for it.
+- **The date of a read** is the later of the database's time and the end of the stored window. The log can hold requests later than a database clock that is behind the API server's.
+- **A history dated after the database's time**, whose clock was set back, drops no read. The next one ends an unread stretch, and no date stays later than its own.
+- **One cluster.** A read is refused where a flush of its cluster is, and claims a window with no owner.
+
+A role is the product of its lists, so one that fits in a request can mean billions of permissions. `Fold` expands an object that changed only up to 50,000 of them (`maxAtoms`). Above that the whole object is dated by the read.
+
+The snapshot and the history are written in one transaction, so stored RBAC is the last read the history knows. If the history cannot be read or written, the snapshot goes in a transaction of its own, and the other way round. The collector logs why the history is not kept once, counts each read in `kuberbacguard_rbac_reads_total`, and goes on.
+
+On Postgres only the login that owns `windows` creates the table (`pgStore.migrate`). Any other collector's login could create it too, and would own it: the owner of the other tables would then be refused every read of it. [The deployment guide](../deploy.md#grant-the-history-after-an-upgrade) has the order and the grants. A reader whose login has no `SELECT` on the table gets an error that names the grant, not "no history".
+
+`copy` leaves the history behind for now.
 
 ## Schema changes
 
@@ -211,6 +237,10 @@ Only the collector creates or migrates a schema. A reader that finds no schema y
 | `UnchangedSnapshotMovesItsCheck` | A check of unchanged RBAC moves `checked_at` and writes no RBAC |
 | `LaterCheckWins`, `ConcurrentSnapshotsKeepTheLatest` | Of several collectors, the one that read the API last is stored |
 | `SnapshotOfAnotherClusterIsRefused` | A snapshot never stands beside another cluster's usage |
-| `StoresAgree` | Random flush sequences applied to both stores leave equal usage, windows, cursors, cluster lists, and exceptions |
+| `WritersFoldInOrder` | Two collectors that fold at once leave what their reads give in the order they began |
+| `ReadEqualToTheCollectorsOwnLastIsFolded` | A collector compares a read with the store, not with its own last read |
+| `HistoryOfAnotherClusterIsRefused` | A read of another cluster changes neither the history nor the snapshot |
+| `MisdatedHistoryIsNotFrozen` | A database clock set back does not stop the history |
+| `StoresAgree` | Random sequences of flushes and RBAC reads applied to both stores leave equal usage, windows, cursors, cluster lists, exceptions, and histories |
 
 The Postgres half runs when `KRG_TEST_POSTGRES` is set. [Contributing](../contributing.md#postgres-tests) shows how.

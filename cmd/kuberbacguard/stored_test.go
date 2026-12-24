@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -63,7 +64,14 @@ func seedStored(t *testing.T, db string, end, readAt time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.PutSnapshot(ctx, store.Snapshot{Cluster: "fixture", RBAC: snap}, "uid-a", readAt); err != nil {
+	storeRBAC(t, w, store.Snapshot{Cluster: "fixture", RBAC: snap}, "uid-a", readAt)
+}
+
+// storeRBAC stores s as a collector that publishes does.
+func storeRBAC(t *testing.T, w store.Writer, s store.Snapshot, uid string, readAt time.Time) {
+	t.Helper()
+	o := w.Observe(context.Background(), store.RBACRead{Snapshot: s, ClusterUID: uid, Began: readAt, Publish: true})
+	if err := errors.Join(o.History, o.Snapshot); err != nil {
 		t.Fatal(err)
 	}
 }

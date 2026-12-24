@@ -70,9 +70,9 @@ func runCollect(ctx context.Context, args []string) error {
 	flushEvery := fs.Duration("flush-interval", 10*time.Second, "how often counts and the cursor are saved")
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules, then in-cluster)")
 	kubeContext := fs.String("context", "", "kubeconfig context")
-	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded and resourceNames grants report Unobservable")
+	noSnapshot := fs.Bool("no-snapshot", false, "do not read RBAC; object names are not recorded, resourceNames grants report Unobservable, and no history of the RBAC is kept")
 	clusterUID := fs.String("cluster-uid", "", "the cluster's identity, stored with its window; a flush under the same --cluster with another identity is refused (default: the UID of ClusterRole cluster-admin in the RBAC snapshot)")
-	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC snapshot is reread")
+	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC is reread, for its object names and its history; at 1h or more, an object that changed between two reads is dated as a whole by the later one")
 	publish := fs.Bool("publish-snapshot", false, "at every --snapshot-refresh also list pods, ReplicaSets and Jobs, and store the RBAC and the workloads in --db, for report and generate --rbac stored")
 	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address for /metrics and /healthz; empty disables them")
 	if err := parseFlags(fs, args); err != nil {

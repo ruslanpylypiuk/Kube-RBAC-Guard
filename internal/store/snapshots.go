@@ -128,77 +128,39 @@ type snapshotState struct {
 	sameRBAC, sameWorkloads bool
 }
 
-// putSnapshot stores r, read from the API of cluster uid from readAt on, in
-// one transaction under the cluster's lock. name is the database, for
-// messages.
-//
-// Like a flush, it refuses another cluster's window and claims one that has
-// no owner, so a snapshot never stands beside the usage of another cluster.
+// putSnapshot stores r, read from the API from readAt on, in tx, which holds
+// the cluster's lock.
 //
 // The snapshot was true when its read began: on the database's clock, its
 // time now less the time since. The database gives its time first, so the
-// round trip makes the snapshot older, never newer. A snapshot read before
-// the stored one is dropped, so a slow writer cannot put old RBAC back. A
-// stored one dated after the database's time, whose clock was set back, is
-// replaced.
-func putSnapshot(ctx context.Context, db *sql.DB, st snapshotStatements, name string, r snapshotRow, uid string, readAt time.Time) (err error) {
-	if uid == "" {
-		return fmt.Errorf("the snapshot of cluster %q carries no cluster identity: its RBAC has no ClusterRole cluster-admin; pass --cluster-uid", r.cluster)
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		}
-	}()
-	w, _, err := st.lockWindow(ctx, tx, r.cluster)
-	if err != nil {
-		return err
-	}
-	if err := sameCluster(name, w, uid); err != nil {
-		return err
-	}
-	if w.ClusterUID == "" {
-		w.ClusterUID = uid
-		if err := st.writeWindow(ctx, tx, w); err != nil {
-			return err
-		}
-	}
+// round trip makes the snapshot older, never newer. One that was folded into
+// the history has that time already, in checked. A snapshot read before the
+// stored one is dropped, so a slow writer cannot put old RBAC back. A stored
+// one dated after the database's time, whose clock was set back, is replaced.
+func putSnapshot(ctx context.Context, tx *sql.Tx, st snapshotStatements, r snapshotRow, readAt time.Time) error {
 	stored, err := st.snapshotState(ctx, tx, r)
 	if err != nil {
 		return err
 	}
-	r.checked = stored.now.Add(-time.Since(readAt))
+	if r.checked.IsZero() {
+		r.checked = stored.now.Add(-time.Since(readAt))
+	}
 	r.taken = r.checked
 	misdated := stored.checked.After(stored.now)
 	switch {
 	case !misdated && !r.checked.After(stored.checked):
+		return nil
 	case !misdated && stored.sameRBAC:
-		if err = st.moveChecked(ctx, tx, r); err == nil && !stored.sameWorkloads {
-			err = st.writeWorkloads(ctx, tx, r)
+		if err := st.moveChecked(ctx, tx, r); err != nil || stored.sameWorkloads {
+			return err
 		}
-	default:
-		err = st.writeSnapshot(ctx, tx, r)
+		return st.writeWorkloads(ctx, tx, r)
 	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return st.writeSnapshot(ctx, tx, r)
 }
 
 // sqliteNow is SQLite's clock in nanoseconds; it counts milliseconds.
 const sqliteNow = `CAST(unixepoch('now', 'subsec') * 1000 AS INTEGER) * 1000000`
-
-func (s *sqliteStore) PutSnapshot(ctx context.Context, snap Snapshot, clusterUID string, readAt time.Time) error {
-	r, err := encodeSnapshot(snap)
-	if err != nil {
-		return err
-	}
-	return putSnapshot(ctx, s.db, s, s.path, r, clusterUID, readAt)
-}
 
 func (s *sqliteStore) snapshotState(ctx context.Context, tx *sql.Tx, r snapshotRow) (snapshotState, error) {
 	return scanSnapshotState(tx.QueryRowContext(ctx, `SELECT `+sqliteNow+`, checked_at, sha256 = ?, workloads = ? AND workloads_read = ?
@@ -260,24 +222,6 @@ func scanSnapshot(row *sql.Row, cluster string) (s StoredSnapshot, found bool, e
 // postgresNow is Postgres's clock in nanoseconds. now() would be the time
 // the transaction began.
 const postgresNow = `(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint`
-
-// PutSnapshot gives up after readTimeout: it holds the connection that
-// flushes need. One that lost its connection runs once more on a new one,
-// even if its COMMIT was sent, since storing a snapshot again changes
-// nothing.
-func (s *pgStore) PutSnapshot(ctx context.Context, snap Snapshot, clusterUID string, readAt time.Time) error {
-	r, err := encodeSnapshot(snap)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
-	defer cancel()
-	err = putSnapshot(ctx, s.db, s, s.name, r, clusterUID, readAt)
-	if lostConnection(err) && ctx.Err() == nil {
-		err = putSnapshot(ctx, s.db, s, s.name, r, clusterUID, readAt)
-	}
-	return err
-}
 
 func (s *pgStore) snapshotState(ctx context.Context, tx *sql.Tx, r snapshotRow) (snapshotState, error) {
 	return scanSnapshotState(tx.QueryRowContext(ctx, `SELECT `+postgresNow+`, checked_at, sha256 = $1, workloads = $2 AND workloads_read = $3

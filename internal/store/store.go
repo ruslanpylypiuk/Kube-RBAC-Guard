@@ -1,7 +1,8 @@
 // Package store persists usage, the observation window, source cursors,
-// exceptions and the RBAC snapshots that collectors publish. Each capability
-// has a handle of its own: the collector's Writer, the Reader of report,
-// generate and serve, and the UI's ExceptionWriter.
+// exceptions, the RBAC snapshots that collectors publish and the history of
+// the RBAC they read. Each capability has a handle of its own: the collector's
+// Writer, the Reader of report, generate and serve, and the UI's
+// ExceptionWriter.
 package store
 
 import (
@@ -33,12 +34,13 @@ type Writer interface {
 	// Window returns the cluster's stored window, one with only its cluster
 	// set when it has none.
 	Window(ctx context.Context, cluster string) (rbac.Window, error)
-	// PutSnapshot stores s for readers with no route to the cluster, whose
-	// identity is clusterUID and whose API was read from readAt on. RBAC
-	// equal to the stored one is not written again, only its CheckedAt moves.
-	// A snapshot read before the stored one changes nothing. One without an
-	// identity is refused, and so is one where a flush with it is refused.
-	PutSnapshot(ctx context.Context, s Snapshot, clusterUID string, readAt time.Time) error
+	// Observe folds a read of the cluster's RBAC into its history, and stores
+	// the snapshot when it is published. RBAC equal to the stored one is not
+	// written again, only its CheckedAt moves. A read that began before the
+	// last one changes nothing. One without an identity is refused, and so is
+	// one where a flush with it is refused. A failure of the history does not
+	// stop the snapshot.
+	Observe(ctx context.Context, r RBACRead) Observed
 	Close() error
 }
 
@@ -62,6 +64,12 @@ type Reader interface {
 	// false when no collector stored one, or the database has no table for
 	// them.
 	Snapshot(ctx context.Context, cluster string) (s StoredSnapshot, found bool, err error)
+	// History returns since when the cluster's objects grant what they grant,
+	// as the reads of its collectors tell. age is the database's time less
+	// CheckedAt, negative when the database's clock was set back since. found
+	// is false when no collector kept a history, or the database has no table
+	// for it.
+	History(ctx context.Context, cluster string) (h rbac.History, age time.Duration, found bool, err error)
 	Close() error
 }
 

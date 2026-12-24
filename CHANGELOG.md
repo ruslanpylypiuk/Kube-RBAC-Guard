@@ -4,6 +4,16 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ## Unreleased
 
+### Upgrade from 0.3.0
+
+- On Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component), a new table needs a grant for each: `SELECT, INSERT, UPDATE` on `history` for `krg_collector`, and `SELECT` for `krg_report` and `krg_ui`. Start a collector with the tables' owner first, which creates the table. Until then a collector works as before, keeps no history, and its log names the grant. [Grant the history after an upgrade](docs/deploy.md#grant-the-history-after-an-upgrade)
+- On SQLite, and on Postgres with one login, there is nothing to do.
+
+### Added
+
+- A collector keeps the history of the cluster's RBAC: since when each role holds each rule, and each binding each subject. It stores them in the new table `history`, with or without `--publish-snapshot`. No report reads it yet. [RBAC history](docs/internals/store.md#rbac-history)
+- `kuberbacguard_rbac_reads_total` counts the collector's reads of the RBAC by what they did to the history. [Metrics](docs/deploy.md#metrics)
+
 ### Changed
 
 - `--snapshot-file` needs a file written with `kubectl get ... --show-managed-fields`. From a file without them nothing reads `Unused`, and the report warns first and gives the command. [Run the report another way](docs/guides/review-a-report.md#run-the-report-another-way)

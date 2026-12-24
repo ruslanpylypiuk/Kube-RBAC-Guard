@@ -22,6 +22,9 @@ import (
 // dropped before they are read, so no window counter has them.
 var eventResults = []string{"counted", "denied", "skipped", "unauthenticated", "malformed", "redelivered"}
 
+// Results of a read of the cluster's RBAC, those of store.ReadResult.
+var readResults = []string{"folded", "unchanged", "dropped", "failed"}
+
 type Metrics struct {
 	reg                *prometheus.Registry
 	events             *prometheus.CounterVec
@@ -29,6 +32,7 @@ type Metrics struct {
 	flushDuration      prometheus.Histogram
 	lastFlush          prometheus.Gauge
 	pendingKeys        prometheus.Gauge
+	rbacReads          *prometheus.CounterVec
 	webhookBatches     *prometheus.CounterVec
 	tlsHandshakeErrors prometheus.Counter
 	// certExpiry and sourceLag have no labels and no value until measured,
@@ -64,6 +68,11 @@ func New() *Metrics {
 			Name: "kuberbacguard_pending_keys",
 			Help: "Distinct accesses aggregated in memory and not yet flushed.",
 		}),
+		rbacReads: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kuberbacguard_rbac_reads_total",
+			Help: "Reads of the cluster's RBAC by what they did to its history: folded (the read changed it), unchanged, " +
+				"dropped (another collector's read was later) or failed (the RBAC was not read, or the history not kept).",
+		}, []string{"result"}),
 		webhookBatches: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kuberbacguard_webhook_batches_total",
 			Help: "Webhook requests by HTTP status code answered.",
@@ -85,10 +94,13 @@ func New() *Metrics {
 			Help: "How far the head pass trails the log service's clock (eks mode); about --settle when keeping up.",
 		}, nil),
 	}
-	m.reg.MustRegister(m.events, m.flushes, m.flushDuration, m.lastFlush, m.pendingKeys, m.webhookBatches, m.tlsHandshakeErrors,
+	m.reg.MustRegister(m.events, m.flushes, m.flushDuration, m.lastFlush, m.pendingKeys, m.rbacReads, m.webhookBatches, m.tlsHandshakeErrors,
 		m.certExpiry, m.sourceRequests, m.sourceLag, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	for _, r := range eventResults {
 		m.events.WithLabelValues(r)
+	}
+	for _, r := range readResults {
+		m.rbacReads.WithLabelValues(r)
 	}
 	m.flushes.WithLabelValues("ok")
 	m.flushes.WithLabelValues("error")
@@ -108,6 +120,8 @@ func (m *Metrics) Flushed(took time.Duration, err error) {
 }
 
 func (m *Metrics) PendingKeys(n int) { m.pendingKeys.Set(float64(n)) }
+
+func (m *Metrics) RBACRead(result string) { m.rbacReads.WithLabelValues(result).Inc() }
 
 func (m *Metrics) WebhookBatch(code int) { m.webhookBatches.WithLabelValues(strconv.Itoa(code)).Inc() }
 

@@ -395,9 +395,7 @@ func addCluster(t *testing.T, db, name string, readAt time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.PutSnapshot(context.Background(), store.Snapshot{Cluster: name, RBAC: snap}, "uid-"+name, readAt); err != nil {
-		t.Fatal(err)
-	}
+	storeRBAC(t, w, store.Snapshot{Cluster: name, RBAC: snap}, "uid-"+name, readAt)
 }
 
 // One server answers for every cluster of a database. A cluster with old RBAC
@@ -460,9 +458,7 @@ func TestMCPEveryClusterSuggestsFlagsThatApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if err := w.PutSnapshot(context.Background(), store.Snapshot{Cluster: "silent"}, "uid-silent", time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	storeRBAC(t, w, store.Snapshot{Cluster: "silent"}, "uid-silent", time.Now())
 	a := askMCP(t, "--db", db, "--all-clusters")
 	for cluster, want := range map[string]string{
 		"bare":   `run its collector with --publish-snapshot, or start mcp with --cluster "bare" in place of --all-clusters to read RBAC from its API`,

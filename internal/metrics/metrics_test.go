@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -238,6 +239,35 @@ func TestModeMetricsAppearOnceMeasured(t *testing.T) {
 		s.value(t, "kuberbacguard_webhook_certificate_expiry_timestamp_seconds") != float64(expires.Unix()) ||
 		s.value(t, "kuberbacguard_webhook_tls_handshake_errors_total") != 1 {
 		t.Error("measured values not exported")
+	}
+}
+
+// Every result of store.ReadResult is a label from the start, and the reads of
+// a run add up.
+func TestRBACReadsByResult(t *testing.T) {
+	st := openStore(t)
+	m := metrics.New()
+	reads := func() map[store.ReadResult]float64 {
+		s := scrapeMetrics(t, m.Handler(func() error { return nil }))
+		out := map[store.ReadResult]float64{}
+		for _, r := range []store.ReadResult{store.ReadFolded, store.ReadUnchanged, store.ReadDropped, store.ReadFailed} {
+			out[r] = s.value(t, "kuberbacguard_rbac_reads_total", "result", string(r))
+		}
+		return out
+	}
+	if got := reads(); !maps.Equal(got, map[store.ReadResult]float64{store.ReadFolded: 0, store.ReadUnchanged: 0, store.ReadDropped: 0, store.ReadFailed: 0}) {
+		t.Errorf("before the run: %v", got)
+	}
+	src := &source.File{Path: fixture(t)}
+	for range 2 {
+		c := collect.New(collect.Config{Cluster: "kind", SourceID: src.ID(), Observer: m, ClusterUID: "uid-a",
+			Snapshot: func(context.Context) (rbac.Snapshot, error) { return rbac.Snapshot{}, nil }}, st)
+		if err := c.Run(context.Background(), src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := reads(); got[store.ReadFolded] != 1 || got[store.ReadUnchanged] != 1 || got[store.ReadDropped]+got[store.ReadFailed] != 0 {
+		t.Errorf("after two starts on an unchanged cluster: %v", got)
 	}
 }
 
