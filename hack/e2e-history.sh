@@ -19,8 +19,10 @@
 #    krg_collector, which does not own the tables, and its central page as
 #    krg_ui, both upgraded to this chart. Until the new grants the collector is
 #    ready, answers every batch 200 and stores its snapshot, the central page
-#    is not held, and the log names the grant. After the SQL of the guide the
-#    same pod keeps the history.
+#    is not held, and the log names the grant. The central page shows the
+#    cluster while there is no table, and refuses it with the grant in the
+#    error once there is one. After the SQL of the guide the same pods keep and
+#    read the history.
 #
 # BIN=<binary> runs another build in parts 1 and 2.
 set -euo pipefail
@@ -299,6 +301,8 @@ forward() {
 }
 held() { curl -sS "http://localhost:$UI_PORT/api/v1/clusters" | jq -c --arg c "$CLUSTER" '.clusters[] | select(.name == $c) | .held != null'; }
 
+view() { curl -sS -o "$WORK/view.json" -w '%{http_code}' "http://localhost:$UI_PORT/api/v1/view?cluster=$CLUSTER"; }
+
 forward
 check "$OLD_VERSION: held on the central page" "$(until_is false 90 held)" false
 check "$OLD_VERSION: tables named history" "$(sql kuberbacguard <<<"SELECT count(*) FROM pg_tables WHERE tablename = 'history'")" 0
@@ -328,10 +332,16 @@ degraded() { # what is missing
 }
 check "no table: the log names the grant, once" "$(until_is 1 15 logged "$grant")" 1
 degraded "no table"
+check "no table: the cluster's page" "$(view)" 200
 step "a start of this version with the owner's login creates the table"
 owner_starts "$IMAGE"
 check "no grant: the log names it, once" "$(until_is 1 15 logged "permission denied for table history: $grant")" 1
 degraded "no grant"
+k -n "$CENTRAL_NS" rollout restart deployment/central-kuberbacguard-ui >/dev/null
+k -n "$CENTRAL_NS" rollout status deployment/central-kuberbacguard-ui --timeout=120s >/dev/null || fail "the central page does not start"
+forward
+check "no grant: the cluster's page" "$(view)" 503
+check "no grant: its error names the grant" "$(grep -c "permission denied for table history: GRANT SELECT ON history TO krg_ui" "$WORK/view.json" || true)" 1
 collector_log | grep 'is not kept' | sed 's/^/  /'
 
 step "the SQL of docs/deploy.md"
@@ -342,6 +352,8 @@ sleep 11
 verdict "granted: unchanged" "$(pod_reads unchanged)" test "$(pod_reads unchanged)" -gt 0 || failures=$((failures + 1))
 check "granted: batches answered otherwise" "$(batches other)" 0
 check "granted: held on the central page" "$(held)" false
+check "granted: the cluster's page" "$(until_is 200 30 view)" 200
+check "granted: its dates rest on the collector's first read" "$(jq -r .report.dating.from.by "$WORK/view.json")" read
 check "clusters with a history" "$(sql kuberbacguard <<<"SELECT cluster FROM history")" "$CLUSTER"
 check "clusters with a window: none of the owner's starts" "$(sql kuberbacguard <<<"SELECT cluster FROM windows")" "$CLUSTER"
 check "the collector's pod, and its restarts" "$(k -n "$COLLECT_NS" get pod -l app.kubernetes.io/instance=kbg \
