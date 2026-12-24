@@ -46,6 +46,8 @@ source "$ROOT/hack/lib/demo.sh"
 source "$ROOT/hack/lib/ui.sh"
 # shellcheck source=lib/incluster.sh
 source "$ROOT/hack/lib/incluster.sh"
+# shellcheck source=lib/postgres.sh
+source "$ROOT/hack/lib/postgres.sh"
 
 fail() {
 	echo "e2e-central: $*" >&2
@@ -79,21 +81,7 @@ up() { # name
 		make -s -C "$ROOT" k3s-up K3S_CLUSTER="$CLUSTER" >"$WORK/up-$1.log" 2>&1 || { tail -30 "$WORK/up-$1.log" >&2; fail "no cluster"; }
 		k3d image import "$IMAGE" -c "$CLUSTER" >/dev/null 2>&1
 	fi
-	docker network connect "$NETWORK" "$PG"
-	k create namespace database >/dev/null
-	k apply -f - >/dev/null <<YAML
-apiVersion: v1
-kind: Service
-metadata: {name: postgres, namespace: database}
-spec: {ports: [{port: 5432}]}
----
-apiVersion: discovery.k8s.io/v1
-kind: EndpointSlice
-metadata: {name: postgres-1, namespace: database, labels: {kubernetes.io/service-name: postgres}}
-addressType: IPv4
-ports: [{port: 5432}]
-endpoints: [{addresses: [$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}}" "$PG")]}]
-YAML
+	postgres_reach "$NETWORK"
 }
 
 down() {
@@ -130,44 +118,6 @@ cleanup() {
 	else
 		echo "e2e-central: FAIL, artifacts and the pods' last log lines kept in $WORK" >&2
 	fi
-}
-
-sql() { # database; reads SQL from stdin
-	docker exec -i "$PG" psql -X -q -A -t -v ON_ERROR_STOP=1 -U postgres -d "$1"
-}
-
-# guide_sql prints the SQL under a heading of docs/deploy.md, up to the next
-# heading, with this run's password in place of '...'.
-guide_sql() { # heading
-	awk -v h="$1" '$0 == h {on = 1; next} on && /^#/ {exit} on && /^ *```sql$/ {code = 1; next} /^ *```$/ {code = 0} on && code' \
-		"$ROOT/docs/deploy.md" | sed "s/'\.\.\.'/'$PASSWORD'/" | grep . || fail "docs/deploy.md has no SQL under $1"
-}
-
-postgres_up() {
-	local i
-	step "starting Postgres with TLS, and the database of docs/deploy.md"
-	postgres_certs "$WORK/pg" "$PG_HOST"
-	PASSWORD=$(openssl rand -hex 16)
-	printf '%s' "$PASSWORD" >"$WORK/pg/password"
-	printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 16)" >"$WORK/pg/env"
-	# Postgres reads its key only from a file of its own user.
-	# shellcheck disable=SC2016 # the container's shell expands $@
-	docker run -d --name "$PG" --env-file "$WORK/pg/env" -v "$WORK/pg:/certs:ro" --entrypoint bash "$PG_IMAGE" -c \
-		'install -o postgres -m 600 /certs/tls.key /certs/tls.crt /var/lib/postgresql/ && exec docker-entrypoint.sh "$@"' _ \
-		postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/tls.crt -c ssl_key_file=/var/lib/postgresql/tls.key >/dev/null
-	for i in $(seq 1 120); do
-		docker exec "$PG" pg_isready -q -h 127.0.0.1 -U postgres && break
-		[[ $i -lt 120 ]] || fail "Postgres did not start: $(docker logs "$PG" 2>&1 | tail -5)"
-		sleep 0.5
-	done
-	guide_sql "## Postgres" | sql postgres
-}
-
-# secrets writes the Secrets the chart mounts for the database.
-secrets() { # namespace
-	k create namespace "$1" >/dev/null
-	k -n "$1" create secret generic kbg-db --from-file=password="$WORK/pg/password" >/dev/null
-	k -n "$1" create secret generic kbg-db-ca --from-file=ca.crt="$WORK/pg/ca.crt" >/dev/null
 }
 
 install() { # release, namespace, login, helm args...
@@ -234,7 +184,8 @@ rules() { # namespace/serviceaccount, namespace
 
 rows() { # cluster; prints its rows in each table
 	sql kuberbacguard <<<"SELECT concat_ws(' ', (SELECT count(*) FROM windows WHERE cluster = '$1'), (SELECT count(*) FROM usage WHERE cluster = '$1'),
-		(SELECT count(*) FROM cursors WHERE cluster = '$1'), (SELECT count(*) FROM snapshots WHERE cluster = '$1'), (SELECT count(*) FROM exceptions WHERE cluster = '$1'))"
+		(SELECT count(*) FROM cursors WHERE cluster = '$1'), (SELECT count(*) FROM snapshots WHERE cluster = '$1'), (SELECT count(*) FROM history WHERE cluster = '$1'),
+		(SELECT count(*) FROM exceptions WHERE cluster = '$1'))"
 }
 
 for tool in docker "$RUNTIME" kubectl helm jq openssl curl; do
@@ -316,9 +267,9 @@ verdict "memory.peak" "$peak MiB (bound $MAX_CENTRAL_MIB)" test "$peak" -gt 0 -a
 check "restarts of the central pod" "$(k -n "$CENTRAL_NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].restartCount}')" 0
 
 step "removing cluster a with the SQL of docs/deploy.md"
-echo "  rows of a in windows, usage, cursors, snapshots, exceptions: $(rows a)"
+echo "  rows of a in windows, usage, cursors, snapshots, history, exceptions: $(rows a)"
 guide_sql "### Remove a retired cluster" | sed "s/'old-prod'/'a'/" | sql kuberbacguard
-check "rows of a" "$(rows a)" "0 0 0 0 0"
+check "rows of a" "$(rows a)" "0 0 0 0 0 0"
 check "clusters listed" "$(clusters | jq -c '[.clusters[].name]')" '["b"]'
 # A page still open on a keeps its last view for up to ui.refresh.
 check "a page still open on a: Unused" "$(api "view?" a | jq -c '[.. | strings | select(. == "Unused")] | length')" 0

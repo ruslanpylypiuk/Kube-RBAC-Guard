@@ -336,6 +336,34 @@ check "NOTES for the central page name publishSnapshot and no collector" \
 	bash -c 'grep -q "publishSnapshot=true" <<<"$1" && grep -q "port-forward deployment/kbg-kuberbacguard-ui" <<<"$1" && ! grep -q "is collecting" <<<"$1"' _ \
 	"$(notes "${central[@]}")"
 
+# An upgrade on Postgres names the grants the new table needs, for every login.
+# Only `helm template` renders an upgrade with no cluster, and it leaves NOTES
+# out, so a copy of the chart renders them as a manifest.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp -R "$CHART" "$work/chart"
+{
+	printf '{{- define "notes" }}'
+	cat "$CHART/templates/NOTES.txt"
+	printf '{{- end }}'
+} >"$work/chart/templates/_notes.tpl"
+printf 'notes: {{ include "notes" . | toJson }}\n' >"$work/chart/templates/notes.yaml"
+notes_of() { helm template kbg "$work/chart" -s templates/notes.yaml "$@" | yq '.notes'; }
+names_grants() { # release, its flags...
+	local release=$1
+	shift
+	# shellcheck disable=SC2016
+	check "NOTES of an upgrade name the grants on history, those of an install do not ($release)" \
+		bash -c 'grep -q "GRANT SELECT, INSERT, UPDATE ON history TO krg_collector;" <<<"$1" && grep -q "GRANT SELECT ON history TO krg_report, krg_ui;" <<<"$1" &&
+			grep -q "publishSnapshot=true\|is collecting" <<<"$2" && ! grep -q history <<<"$2"' _ \
+		"$(notes_of --is-upgrade "$@")" "$(notes_of "$@")"
+}
+names_grants ha "${ha[@]}"
+names_grants central "${central[@]}"
+# shellcheck disable=SC2016
+check "NOTES of an upgrade on SQLite name no grant" \
+	bash -c 'grep -q "is collecting" <<<"$1" && ! grep -q GRANT <<<"$1"' _ "$(notes_of --is-upgrade --set mode=file)"
+
 # The webhook address in NOTES follows the Service: a NodePort on loopback
 # only when there is one to name.
 # shellcheck disable=SC2016
