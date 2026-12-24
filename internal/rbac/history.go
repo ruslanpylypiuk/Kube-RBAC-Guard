@@ -338,10 +338,9 @@ func (r Read) capped(d Date) Date {
 func (r Read) carry(o ReadObject, was ObjectHistory) (dated []DatedPart, same bool) {
 	late := slices.ContainsFunc(was.Dated, func(g DatedPart) bool { return g.Since.After(r.New) })
 	if len(was.Dated) == 1 && was.Dated[0].equal(o.Part) {
-		if !late {
-			return was.Dated, true
-		}
-		return whole(r.New, o.Part), true
+		// By the read's own part, so that a reader can let go of the history it
+		// decoded.
+		return whole(r.capped(was.Dated[0].Since), o.Part), true
 	}
 	held := 0.0
 	for _, g := range was.Dated {
