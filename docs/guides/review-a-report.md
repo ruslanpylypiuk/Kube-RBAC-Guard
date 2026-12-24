@@ -86,7 +86,7 @@ The tool proposes nothing that its inputs cannot support. The report says which 
 |---|---|
 | The audit log ends more than `--max-audit-lag` (15 minutes) before RBAC was read | Run `collect` to catch up. In EKS mode, raise the limit along with `--settle` |
 | More than half of the log went unread | Keep `collect` running until the gaps are less than half of the window |
-| The permission was first read in its role, or the subject in its binding, inside the window, or the role or binding was created in it | Use the web UI. `report` reads the whole stored window, but the web UI looks back only 3, 7, or 30 days, so it can judge a permission granted before that. In JSON, `heldSince` says since when it is held |
+| The permission was first read in its role, or the subject in its binding, inside the window, or the role or binding was created in it | Use the web UI. `report` reads the whole stored window, but the web UI looks back only 3, 7, or 30 days, so it can judge a permission granted before that. It marks one that is still too new with the word "new", and the panel says from which day it can be judged. In JSON, `heldSince` says since when it is held |
 | The role or the binding changed while no collector read the cluster's RBAC, or since the collector's last read | Keep `collect` running. It is judged once a whole window has passed, or sooner in the web UI |
 | The role or the binding has no `managedFields`, or no time for its rules or subjects | For a file, export it again with `--show-managed-fields`. For a live cluster, run `collect`, whose first read [dates the object](../internals/verdicts.md#when-a-grant-last-changed) |
 
