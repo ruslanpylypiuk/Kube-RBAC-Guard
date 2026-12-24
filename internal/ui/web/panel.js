@@ -3,7 +3,7 @@
 import {
   CLUSTER, MANAGED_TIP, bindingsOf, roleKey, subjectKey, staysInRole, verbOrder, verdictClass, roleManaged,
   managedBinding, exceptedTip, untilText, scopeText, dateText, permName, dangerOf, dangerTip, dangerText, namesOf,
-  actionOf, reasonsText, keptText, permissionsText, useKey, covers, lastSeen,
+  actionOf, reasonsText, keptText, permissionsText, useKey, covers, lastSeen, newOf, newText, agoText, timeText,
 } from './model.js';
 import { esc, plural, sentence, fmt, iconHtml, markHtml } from './util.js';
 
@@ -85,7 +85,9 @@ function summary(node, model) {
   if (!t.unused && narrow.length) return `<b>Holds dangerous access it did not use${within}.</b> ${uses} Narrow ${them} to ${seen.length ? 'that' : 'what it needs'}.${kept}`;
   if (!t.unused && wild.length) return `<b>Uses only part of what ${wild.length > 1 ? 'its wildcards grant' : 'a wildcard grants it'}${within}.</b> ${uses} List only that in its own role.${kept}`;
   if (!t.unused) {
-    const uses = t.unobs ? `${t.used} of ${t.total} granted permissions${within}; the audit log cannot show the other ${t.unobs}` : t.managed || t.excepted ? `${t.used} of ${t.total} granted permissions${within}` : `all ${t.total} granted permissions${within}`;
+    const other = t.fresh === t.unobs ? `the other ${t.unobs} ${t.unobs === 1 ? 'is' : 'are'} too new to judge`
+      : `the audit log cannot show the other ${t.unobs}${t.fresh ? `, ${t.fresh} of them too new to judge` : ''}`;
+    const uses = t.unobs ? `${t.used} of ${t.total} granted permissions${within}; ${other}` : t.managed || t.excepted ? `${t.used} of ${t.total} granted permissions${within}` : `all ${t.total} granted permissions${within}`;
     const review = d.review.length ? ` Nothing the log shows to trim, but ${plural(d.review.length, 'dangerous grant')} ${d.review.length === 1 ? 'needs' : 'need'} a review: see Dangerous below.` : ' Nothing to trim.';
     return `<b>Uses ${uses}.</b>${review}${kept}`;
   }
@@ -150,6 +152,11 @@ function ruleGrid(rule, model, managed, bi, ri, earlier) {
     const cls = verdictClass(p.verdict, managed), what = `${p.verb} ${row.name}: `;
     const tipE = cls === 'excepted' && exceptedTip(model.exceptions.get(p.exception));
     if (cls === 'excepted') return `<td class="excepted" title="${esc(tipE)}">${markHtml('excepted')}<span class="sr-only">${esc(what + 'excepted. ' + tipE)}</span></td>`;
+    const fresh = newOf(p);
+    if (fresh) {
+      const tip = `Too new to judge. ${newText(fresh, model, timeText(fresh.at))}`;
+      return `<td class="unobs" title="${esc(tip)}"><span aria-hidden="true">new</span><span class="sr-only">${esc(what + tip)}</span></td>`;
+    }
     const danger = dangerOf(p, managed, names), mark = danger ? markHtml('danger') : '';
     const tip = (cls === 'unused' || cls === 'managed' ? last(p) : '') + (danger ? ` ${dangerTip(danger, model.report.risks.catalogue)}` : '');
     if (cls === 'unused' && offer) {
@@ -182,6 +189,27 @@ function reasonsHtml(reason) {
 
 const unusedIn = r => (r.permissions || []).filter(p => p.verdict === 'Unused').length;
 const exceptedIn = r => (r.permissions || []).some(p => p.verdict === 'Excepted');
+const newIn = r => (r.permissions || []).filter(newOf);
+
+/* What a binding grants that is too new to judge, in one line per date, the latest first. Its rules fold and its cells are
+   small, so this says it where it cannot be missed. */
+const NEW_LINES = 3;
+function newLines(b, model) {
+  const byDate = new Map();
+  for (const p of (b.rules || []).flatMap(newIn)) {
+    const since = newOf(p), key = since.by + since.at;
+    if (!byDate.has(key)) byDate.set(key, { since, list: [] });
+    byDate.get(key).list.push(p);
+  }
+  const all = [...byDate.values()].sort((x, y) => !y.since.at - !x.since.at || new Date(y.since.at) - new Date(x.since.at));
+  const when = at => `<time datetime="${esc(at)}" title="${esc(timeText(at))}">${esc(agoText(at))}</time>`;
+  return all.slice(0, NEW_LINES).map(({ since, list }) => `<p class="advice new"><b>Too new to judge:</b> ${esc(permissionsText(list))}. ${newText(since, model, since.at && when(since.at))}</p>`).join('')
+    + (all.length > NEW_LINES ? `<p class="advice new">${plural(all.length - NEW_LINES, 'earlier change')} ${all.length - NEW_LINES === 1 ? 'is' : 'are'} too new to judge as well: see the rules below.</p>` : '');
+}
+/* The ages in an open panel, brought up to date. */
+export function ageTimes(panel) {
+  for (const t of panel.querySelectorAll('time')) t.textContent = agoText(t.dateTime);
+}
 
 /* A rule of a role Kubernetes manages gets no edit to make: the role section says why, once.
    A rule with more than one never-used permission can be excepted whole; one cell at a time otherwise. */
@@ -213,12 +241,12 @@ function ruleSection(node, b, r, model, bi, ri) {
   else if (covered) { /* the advice above is the whole of it */ }
   else if (sg && sg.action === 'NarrowRule') {
     const head = elsewhere(b, r) ? `# Replace ${targetsText(sg)} with:` : `# ${b.role.kind} ${b.role.name}, rules[${r.ruleIndex}]`;
-    h += withCopy(`<b>Narrow it</b> to what was observed${exceptedIn(r) ? ' and what is excepted' : ''}:`, 'Copy YAML',
+    h += withCopy(`<b>Narrow it</b> to ${andList(['what was observed', exceptedIn(r) && 'what is excepted', newIn(r).length && 'what is too new to judge'].filter(Boolean))}:`, 'Copy YAML',
       yamlBlock(head + '\n' + sg.rules.map(yamlRule).join('\n')), [b.role.name, ...sg.targets.flatMap(t => [t.role.name, t.role.namespace])]);
   } else if (sg && sg.action === 'RemoveRule') {
     h += `<p class="advice"><b>Remove this rule${elsewhere(b, r) ? ` from ${esc(targetsText(sg))}` : ''}.</b> No request matched it${model.within}.</p>`;
   }
-  else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> The audit log cannot show whether it is needed.</p>`;
+  else if (r.verdict === 'Unobservable') h += `<p class="advice"><b>Keep.</b> ${newIn(r).length === (r.permissions || []).length ? 'It is too new to judge.' : 'The audit log cannot show whether it is needed.'}</p>`;
   else if (r.verdict === 'Excepted') {
     const ids = [...new Set((r.permissions || []).map(p => p.exception).filter(Boolean))];
     h += `<p class="advice"><b>Keep.</b> ${esc(ids.map(id => exceptedTip(model.exceptions.get(id))).join('; '))}.</p>`;
@@ -259,6 +287,7 @@ function roleSection(node, model, b, index) {
   if (aggregated(b) && !roleManaged(b)) h += `<p class="advice"><b>Aggregated ClusterRole.</b> Kubernetes rebuilds its rules from the roles it selects and overwrites any edit, so each rule below names the role to edit instead.</p>`;
   if (managedBinding(b)) h += `<p class="advice"><b>Managed by Kubernetes.</b> The API server restores this role and its binding on restart, so edits are reverted. Their unused permissions are not removal candidates.</p>`;
   else if (roleManaged(b)) h += `<p class="advice"><b>${esc(b.role.name)} is managed by Kubernetes.</b> The API server restores it on restart, so it cannot be narrowed. The binding is yours: remove it, or bind a role of your own that grants only what was used.</p>`;
+  h += newLines(b, model);
   if (offer) h += `<p class="actions"><button class="link" type="button" data-except="binding" data-b="${index}">Except everything unused in ${esc(b.role.name)}…</button></p>`;
   return h + rules.map((r, ri) => ruleSection(node, b, r, model, index, ri)).join('') + `</section>`;
 }
@@ -389,7 +418,7 @@ export function drawPanel(panel, node, model) {
       + `<div class="counts"><span>${markHtml('used')}<b>${t.used}</b> used</span><span>${markHtml('unused')}<b>${t.unused}</b> ${esc(model.unusedLabel)}</span>`
       + (t.excepted ? `<span title="Unused, kept on purpose by an exception">${markHtml('excepted')}<b>${t.excepted}</b> excepted</span>` : '')
       + (t.managed ? `<span title="${esc(MANAGED_TIP)}">${markHtml('managed')}<b>${t.managed}</b> managed by Kubernetes</span>` : '')
-      + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable</span>` : '') + `</div>`;
+      + (t.unobs ? `<span>${markHtml('unobs')}<b>${t.unobs}</b> unobservable${t.fresh ? `, ${t.fresh === t.unobs ? '' : t.fresh + ' '}too new to judge` : ''}</span>` : '') + `</div>`;
     const except = t.unused && !model.readOnly
       ? `<button class="btn" type="button" data-except="subject">${markHtml('excepted')}Except all for ${node.siblings > 0 ? `ServiceAccount ${esc(node.sa)}` : `this ${node.type === 'workload' ? 'workload' : 'identity'}`}…</button>` : '';
     const plan = planSubject(node) ? `<button class="btn" type="button" data-plan aria-haspopup="dialog">Generate roles</button>` : '';

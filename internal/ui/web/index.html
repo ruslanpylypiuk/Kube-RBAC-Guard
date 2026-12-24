@@ -57,7 +57,7 @@
       </button>
       <div id="candList" class="popover" hidden>
         <p class="popover-head">Removal candidates, most to remove first</p>
-        <p class="popover-note">A permission added inside the window can still be listed, if a later write put an older edit time back.
+        <p class="popover-note">Seldom, a permission added inside the window is still listed, because nothing shows that it is new.
           <a href="https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed" target="_blank" rel="noopener">How changes are dated</a></p>
         <ol></ol>
       </div>
@@ -113,6 +113,14 @@
     <p id="noticeText"></p>
     <button id="noticeAction" class="link" type="button" hidden></button>
     <button id="noticeClose" class="btn icon" type="button" aria-label="Dismiss this notice" title="Dismiss">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg>
+    </button>
+  </div>
+  <div id="dating" role="status" hidden>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.2v3M10.5 2.2v3"/></svg>
+    <p><span id="datingText"></span>
+      <a href="https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed" target="_blank" rel="noopener">How changes are dated</a></p>
+    <button id="datingClose" class="btn icon" type="button" aria-label="Dismiss this note on the RBAC history" title="Dismiss">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg>
     </button>
   </div>

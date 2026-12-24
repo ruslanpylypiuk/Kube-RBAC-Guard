@@ -4,14 +4,14 @@ import { loadView, loadClusters, changeException, removeExceptions, loadPlan } f
 import {
   CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
-  lengthText, heldHead,
+  lengthText, heldHead, newText, timeText, datingText,
 } from './model.js';
 import { layout, screenOf } from './layout.js';
 import { drawMap, setCamera, ring } from './map.js';
 import { drawChain } from './chain.js';
-import { drawPanel, handleCopy, copyWith, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY, planSubject, planHtml } from './panel.js';
+import { drawPanel, ageTimes, handleCopy, copyWith, exceptTarget, exceptForm, exceptText, showAll, grantText, targetHtml, NEVER_WHY, planSubject, planHtml } from './panel.js';
 
-const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed', LOSS_KEY = 'krg-loss-open';
+const THEME_KEY = 'krg-theme', NOTICE_KEY = 'krg-notice-dismissed', LOSS_KEY = 'krg-loss-open', DATING_KEY = 'krg-dating-dismissed@';
 /* The idle threshold asked for first with none in the link. Each view then names the one to open on: this, or '' for the
    whole window while the audit log covers less. 'all' in the link is the whole window. */
 // boot.js asks for the view with it before this module runs
@@ -88,7 +88,7 @@ function showStatus(kind, title, text, action) {
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
   $('#foot').hidden = true;
-  $('#notice').hidden = $('#loss').hidden = $('#stale').hidden = true;
+  $('#notice').hidden = $('#dating').hidden = $('#loss').hidden = $('#stale').hidden = true;
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
   document.body.classList.remove('pinned', 'fleet');
   drawCrumb();
@@ -152,6 +152,7 @@ function render() {
   }
   drawIdle();
   drawNotice();
+  drawDating();
   drawDangers();
   drawCandidates();
   drawExceptions();
@@ -260,6 +261,19 @@ $('#noticeClose').addEventListener('click', () => {
 });
 $('#noticeAction').addEventListener('click', () => { if (noticeIdle) switchIdle(noticeIdle.idle); });
 
+/* For which part of the window the dates of the grants are weak. Dismissed per cluster, until a new stretch nobody read. */
+function drawDating() {
+  const line = datingText(M.report);
+  $('#dating').hidden = !line || stored(DATING_KEY + M.report.cluster) === line.key;
+  if (line) $('#datingText').innerHTML = `<b>${esc(line.what)},</b> ${esc(line.so)}`;
+}
+$('#datingClose').addEventListener('click', () => {
+  if (!M) return;
+  store(DATING_KEY + M.report.cluster, datingText(M.report).key);
+  $('#dating').hidden = true;
+  redraw();
+});
+
 /* One line, the first of them, until opened. */
 function drawLoss() {
   // not every line is missing activity: object names not recorded is missing detail. A held view's first warnings say
@@ -308,6 +322,7 @@ function drawLegend(focused) {
       + (focused.stats.danger ? `<span><i class="chip unused danger">${markHtml('danger')}get</i>dangerous, look here first</span>` : '')
       + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: unused, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
+      + (focused.stats.fresh ? `<span><i class="chip unobs">get <b>new</b></i>too new to judge, keep</span>` : '')
       + `<span><i class="chip unobs">get</i>unobservable, keep</span>`
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg><span>share of granted permissions ${M.unusedLabel}<span class="aside">, roles Kubernetes manages aside</span></span></span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>${M.workloadsRead ? 'identity without a running pod' : 'identity (workloads were not read)'}</span>`
@@ -360,7 +375,8 @@ function drawFocusChain(quiet) {
   chainAt = null;
   if (!p) { chainEl.innerHTML = ''; return; }
   chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
-    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly, hold: holdHover });
+    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly, hold: holdHover,
+      tellNew: since => `Too new to judge. ${newText(since, M, timeText(since.at))}` });
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
 }
@@ -1365,6 +1381,7 @@ async function load(force = false, settled = false) {
   // up to date again: a new view is drawn anew, an unchanged one only makes room
   const stale = !$('#stale').hidden;
   $('#stale').hidden = true;
+  ageTimes(panel);
   // a held view ages while its bytes stay the same
   if (!next.view) { if (stale && M && L) redraw(); else if (M && M.held) drawLoss(); return; }
   if (!isEmpty(next.view) && !next.view.unusable) autoIdle = next.view.defaultIdle;

@@ -127,17 +127,18 @@ body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, bod
 /* narrower, the panel lies over the map under the header, which keeps every control in reach */
 @media (max-width: 900px) { body #panel { top: 60px; } }
 
-/* strips under the header: activity missing from the audit window, in front; a short window, quiet until dismissed */
+/* strips under the header: activity missing from the audit window, in front; a short window and a short history of the RBAC,
+   quiet until dismissed */
 #notices { position: fixed; top: 60px; left: 0; right: 0; z-index: 4; transition: right .42s var(--ease); }
-#notice, #loss, #stale {
+#notice, #dating, #loss, #stale {
   display: flex; align-items: flex-start; gap: 9px; padding: 8px 8px 8px 24px;
   background: var(--surface); border-bottom: 1px solid var(--line); font-size: 12.5px;
 }
-#notice > svg, #loss > svg, #stale > svg { flex: none; width: 15px; height: 15px; margin-top: 1px; fill: none; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-#notice { align-items: center; min-height: 34px; padding-block: 4px; color: var(--muted); }
-#notice > svg { stroke: var(--faint); }
-#notice p { flex: 1; min-width: 0; margin: 0; text-wrap: pretty; }
-#notice b, #loss b, #stale b { color: var(--ink); font-weight: 600; }
+#notice > svg, #dating > svg, #loss > svg, #stale > svg { flex: none; width: 15px; height: 15px; margin-top: 1px; fill: none; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+#notice, #dating { align-items: center; min-height: 34px; padding-block: 4px; color: var(--muted); }
+#notice > svg, #dating > svg { stroke: var(--faint); }
+#notice p, #dating p { flex: 1; min-width: 0; margin: 0; text-wrap: pretty; }
+#notice b, #dating b, #loss b, #stale b { color: var(--ink); font-weight: 600; }
 /* the view could not be brought up to date: in front of everything else */
 #stale { align-items: center; padding-block: 5px; padding-right: 12px; color: var(--ink); box-shadow: inset 3px 0 0 var(--danger-ink); background: var(--danger-fill); }
 #stale > svg { stroke: var(--danger-ink); }
@@ -148,9 +149,10 @@ body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, bod
 #loss > div { flex: 1; min-width: 0; max-height: 30vh; overflow-y: auto; }
 #loss p { margin: 0; max-width: 120ch; text-wrap: pretty; overflow-wrap: anywhere; }
 #loss p + p { margin-top: 4px; }
-#notice .btn { flex: none; width: 26px; height: 26px; border-radius: 7px; border-color: transparent; background: none; color: var(--muted); }
-#notice .btn:hover { border-color: var(--line); color: var(--ink); }
-#notice .btn svg { width: 14px; height: 14px; }
+#dating a { color: var(--accent); white-space: nowrap; }
+#notice .btn, #dating .btn { flex: none; width: 26px; height: 26px; border-radius: 7px; border-color: transparent; background: none; color: var(--muted); }
+#notice .btn:hover, #dating .btn:hover { border-color: var(--line); color: var(--ink); }
+#notice .btn svg, #dating .btn svg { width: 14px; height: 14px; }
 /* a grid, so the name never shrinks and the cluster gives way first: its track's minimum is 0 */
 .brand { display: grid; grid-template-columns: auto auto minmax(min(14ch, 100%), auto); align-items: center; gap: 10px; white-space: nowrap; }
 .brand img { width: 24px; height: 24px; }
@@ -454,8 +456,8 @@ body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, bod
 /* the column names over the rows, and the key to the marks when the verbs do not line up */
 #chain .colh { fill: var(--faint); font: 600 10px var(--ui); letter-spacing: .06em; }
 #chain .key { fill: var(--faint); font: 11px var(--ui); }
-/* a pinned chain: excepted and dangerous verbs explain themselves; a never-used one, hovered or focused, offers to except it */
-#chain.pinned .c.excepted, #chain.pinned .c.danger, #chain.pinned .c[data-refs] { pointer-events: auto; }
+/* a pinned chain: excepted, dangerous and new verbs explain themselves; a never-used one, hovered or focused, offers to except it */
+#chain.pinned .c.excepted, #chain.pinned .c.danger, #chain.pinned .c.fresh, #chain.pinned .c[data-refs] { pointer-events: auto; }
 #chain.pinned .c[data-refs] { cursor: pointer; outline: none; }
 #chain .c .ex { visibility: hidden; }
 #chain.pinned .c[data-refs]:hover .ex, #chain.pinned .c[data-refs]:focus .ex, #chain.pinned .c[data-refs][aria-expanded="true"] .ex { visibility: visible; }
@@ -782,7 +784,7 @@ body.pinned #toasts { right: min(var(--panel-w), 100vw); }
   .bar { gap: 8px; padding: 0 10px; }
   .tools { gap: 6px; }
   .tools .btn:not(.icon) { padding: 0 9px; }
-  #notice, #loss, #stale { padding-left: 12px; }
+  #notice, #dating, #loss, #stale { padding-left: 12px; }
   #foot { flex-wrap: wrap; gap: 4px 12px; padding: 6px 10px; }
   .legend { gap: 4px 14px; }
   .legend > span { white-space: normal; }
