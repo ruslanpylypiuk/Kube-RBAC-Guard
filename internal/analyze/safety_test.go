@@ -34,6 +34,8 @@ type request struct {
 type cluster struct {
 	snap     rbac.Snapshot
 	requests []request
+	// past is what a collector stored of the RBAC before, if anything.
+	past *past
 }
 
 // pipeline runs requests through the collector into a store and analyses
@@ -324,7 +326,7 @@ func genCluster(rng *rand.Rand) cluster {
 }
 
 func (c cluster) clone() cluster {
-	out := cluster{requests: slices.Clone(c.requests)}
+	out := cluster{requests: slices.Clone(c.requests), past: c.past}
 	for i := range out.requests {
 		out.requests[i].groups = slices.Clone(out.requests[i].groups)
 	}

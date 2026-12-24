@@ -18,9 +18,10 @@ type danger struct {
 }
 
 // dangers looks up each tuple of st. Whether the log would have shown an
-// entry is asked of the entry's own requests: a wildcard is unobservable as a
-// whole although it reaches requests that are always logged.
-func dangers(st *grantState, blind func(tuple) []string) []danger {
+// entry is asked of the entry's own requests, each with the index of the tuple
+// that reaches it: a wildcard is unobservable as a whole although it reaches
+// requests that are always logged.
+func dangers(st *grantState, blind func(ti int, t tuple) []string) []danger {
 	out := make([]danger, len(st.tuples))
 	for ti, t := range st.tuples {
 		d := &out[ti]
@@ -33,7 +34,7 @@ func dangers(st *grantState, blind func(tuple) []string) []danger {
 				if exercised(part, st.uses[ti].seen) {
 					continue
 				}
-				spots := blindPart(part, blind)
+				spots := blindPart(part, func(t tuple) []string { return blind(ti, t) })
 				never = never || len(spots) == 0
 				unknown = unknown || len(spots) > 0
 				why = append(why, spots...)

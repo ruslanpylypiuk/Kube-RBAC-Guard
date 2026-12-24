@@ -152,7 +152,7 @@ func (s *mcpSource) read(ctx context.Context, cluster string) (*mcpRead, error) 
 	r.usage, r.older, r.window = analyze.Recent(r.usage, r.window, s.idle)
 	r.Result, r.Report = r.report(s.includeSystem)
 	if len(r.older) > 0 {
-		r.Earlier = analyze.Analyze(r.snap, r.older, whole, analyze.Options{IncludeSystem: s.includeSystem}).Findings
+		r.Earlier = analyze.Analyze(r.snap, r.older, whole, analyze.Options{IncludeSystem: s.includeSystem, Dates: r.dates}).Findings
 	}
 	s.last = r
 	return r, nil

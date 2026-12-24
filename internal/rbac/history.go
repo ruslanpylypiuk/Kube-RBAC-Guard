@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -97,7 +98,8 @@ type Date struct {
 	By DatedBy   `json:"by"`
 }
 
-func (d Date) after(o Date) bool {
+// After reports whether d is later than o.
+func (d Date) After(o Date) bool {
 	return !o.At.IsZero() && (d.At.IsZero() || d.At.After(o.At))
 }
 
@@ -220,19 +222,52 @@ func (h History) Watched(began time.Time, gap time.Duration) bool {
 	return since >= 0 && since <= min(gap, maxGap)
 }
 
+// ReadBy returns the history as a reader judges by it: with its own read of s
+// folded in, which began then on the database's clock. age is the database's
+// time less CheckedAt. What that read finds new has no time, so the outcome is
+// the same at every refresh while s and h are.
+//
+// A read that is not newer than the last one folded finds nothing that h does
+// not know of better: the store wrote both in one transaction, or a collector
+// folded since. s is then looked up in h, which is what a watched fold of a read
+// with no time does: what h lacks is new, and nothing else changes. When h is
+// dated after the database's time neither can be told, and its Gap is 0.
+func (h History) ReadBy(s Snapshot, began time.Time, age time.Duration) History {
+	h.Gap = min(h.Gap, maxGap)
+	watched := !began.After(h.CheckedAt) || h.Watched(began, h.Gap)
+	if age < 0 {
+		h.Gap, watched = 0, false
+	}
+	return Fold(h, ReadOf(s, began, Date{By: ByReader}), watched)
+}
+
+// OwnDates dates the objects of s by what each tells of itself. It is the
+// history of a cluster that has none, and of RBAC read from a file.
+func OwnDates(s Snapshot) History {
+	return Fold(History{}, ReadOf(s, time.Time{}, Date{By: ByNone}), false)
+}
+
 // Held is since when the object grants the atom. What the history lacks has
 // no time, and so is new.
 func (h History) Held(ref ObjectRef, a Atom) Date {
 	i, ok := slices.BinarySearchFunc(h.Objects, ref, func(o ObjectHistory, ref ObjectRef) int { return CompareRefs(o.Ref, ref) })
 	if ok {
-		for _, g := range h.Objects[i].Dated {
-			if g.grants(ref, a) {
-				return g.Since
-			}
+		if g := h.Objects[i].Find(a); g >= 0 {
+			return h.Objects[i].Dated[g].Since
 		}
 	}
 	return Date{By: ByNone}
 }
+
+// Find returns the index in Dated of the group that holds the atom, -1 when
+// the object does not grant it.
+func (o ObjectHistory) Find(a Atom) int {
+	return slices.IndexFunc(o.Dated, func(g DatedPart) bool { return g.grants(o.Ref, a) })
+}
+
+// Folds counts the calls of Fold, for the tests that a reader folds once for
+// all it derives from one read of its inputs.
+var Folds atomic.Int64
 
 // Fold returns the history after one more read. It is the only code that
 // dates. It has no clock and drops no read: the caller folds a cluster's
@@ -243,6 +278,7 @@ func (h History) Held(ref ObjectRef, a Atom) Date {
 // which a later write can set back, dates only at the first read. After that
 // it can only keep a date that the history already holds.
 func Fold(h History, r Read, watched bool) History {
+	Folds.Add(1)
 	r.New.At = r.New.At.Round(0).UTC() // comparable with ==
 	first := h.From == Date{}
 	next := History{From: r.capped(h.From), Unbroken: r.capped(h.Unbroken), CheckedAt: r.Began, Gap: h.Gap,
@@ -291,7 +327,7 @@ func whole(since Date, p Part) []DatedPart { return []DatedPart{{Since: since, P
 // is later: a database clock that was set back left it, or a copy from a
 // store with a faster clock.
 func (r Read) capped(d Date) Date {
-	if d.after(r.New) {
+	if d.After(r.New) {
 		return r.New
 	}
 	return d
@@ -300,12 +336,11 @@ func (r Read) capped(d Date) Date {
 // carry dates the atoms of o by was: those was holds keep their dates, and
 // the others are new. same reports that o and was hold the same atoms.
 func (r Read) carry(o ReadObject, was ObjectHistory) (dated []DatedPart, same bool) {
-	late := slices.ContainsFunc(was.Dated, func(g DatedPart) bool { return g.Since.after(r.New) })
+	late := slices.ContainsFunc(was.Dated, func(g DatedPart) bool { return g.Since.After(r.New) })
 	if len(was.Dated) == 1 && was.Dated[0].equal(o.Part) {
-		if !late {
-			return was.Dated, true
-		}
-		return whole(r.New, o.Part), true
+		// By the read's own part, so that a reader can let go of the history it
+		// decoded.
+		return whole(r.capped(was.Dated[0].Since), o.Part), true
 	}
 	held := 0.0
 	for _, g := range was.Dated {
@@ -350,9 +385,9 @@ func (r Read) carry(o ReadObject, was ObjectHistory) (dated []DatedPart, same bo
 	}
 	slices.SortFunc(dated, func(a, b DatedPart) int {
 		switch {
-		case a.Since.after(b.Since):
+		case a.Since.After(b.Since):
 			return 1
-		case b.Since.after(a.Since):
+		case b.Since.After(a.Since):
 			return -1
 		}
 		return cmp.Compare(a.Since.By, b.Since.By)

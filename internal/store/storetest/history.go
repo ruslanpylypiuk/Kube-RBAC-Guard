@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -375,6 +376,148 @@ func LabelAloneIsAFold(t *testing.T, newDB NewDB) {
 	same("an unchanged read", h, again)
 	if !again.TakenAt.Equal(snap.TakenAt) {
 		t.Errorf("an unchanged read took the snapshot again, at %v", again.TakenAt)
+	}
+}
+
+// clockApart is a store whose database's clock is off by so much from this
+// machine's.
+type clockApart struct {
+	store.Reader
+	off time.Duration
+}
+
+func (c clockApart) History(ctx context.Context, cluster string) (rbac.History, time.Duration, bool, error) {
+	h, age, found, err := c.Reader.History(ctx, cluster)
+	if found {
+		h.CheckedAt = h.CheckedAt.Add(c.off)
+	}
+	return h, age, found, err
+}
+
+// UsageAfterDatesTheRBAC has a reader read RBAC by each of its ways beside a
+// history. It is dated by the history with that read folded in, by the
+// database's clock, and the store keeps the history it had.
+func UsageAfterDatesTheRBAC(t *testing.T, newDB NewDB) {
+	const m = time.Minute
+	moved := ownTime.AddDate(0, 0, 1)
+	// read is one of a collector, that long ago.
+	type read struct {
+		ago   time.Duration
+		own   time.Time
+		verbs []string
+		gap   time.Duration // the default refresh's when zero
+	}
+	get := []string{"get"}
+	own, seen, reader := rbac.ByOwn, rbac.ByRead, rbac.ByReader
+	for _, tc := range []struct {
+		name  string
+		reads []read
+		// current is what the reader finds, checked at the history's last
+		// check plus after. Without checked it reads the API now.
+		current       store.Snapshot
+		checked, file bool
+		after         time.Duration
+		// meanwhile are reads that a collector folds once the reader has read.
+		meanwhile []read
+		want      map[string]rbac.DatedBy
+		unbroken  rbac.DatedBy
+	}{
+		{name: "live, within the gap", reads: []read{{6 * m, ownTime, get, 0}, {m, moved, []string{"get", "list"}, 0}}, current: granting(moved, "get", "list", "watch"),
+			want: map[string]rbac.DatedBy{"get": own, "list": seen, "watch": reader}, unbroken: seen},
+		{name: "live, past the gap and unchanged", reads: []read{{60 * m, ownTime, get, 0}}, current: granting(ownTime, "get"),
+			want: map[string]rbac.DatedBy{"get": own}, unbroken: reader},
+		{name: "live, past the gap and changed", reads: []read{{60 * m, ownTime, get, 0}}, current: granting(moved, "get", "list"),
+			want: map[string]rbac.DatedBy{"get": reader, "list": reader}, unbroken: reader},
+		{name: "a stored gap of a day, after 59 minutes", reads: []read{{59 * m, ownTime, get, 24 * time.Hour}}, current: granting(moved, "get"),
+			want: map[string]rbac.DatedBy{"get": own}, unbroken: seen},
+		{name: "and after 61", reads: []read{{61 * m, ownTime, get, 24 * time.Hour}}, current: granting(moved, "get"),
+			want: map[string]rbac.DatedBy{"get": reader}, unbroken: reader},
+		{name: "a history dated after the database's time", reads: []read{{-60 * m, ownTime, get, 0}}, current: granting(moved, "get"),
+			want: map[string]rbac.DatedBy{"get": reader}, unbroken: reader},
+		{name: "stored with the history's last read, an hour ago", reads: []read{{60 * m, ownTime, get, 0}, {55 * m, moved, []string{"get", "list"}, 0}}, checked: true, current: granting(moved, "get", "list"),
+			want: map[string]rbac.DatedBy{"get": own, "list": seen}, unbroken: seen},
+		{name: "stored before it", reads: []read{{10 * m, ownTime, get, 0}, {5 * m, moved, []string{"get", "list"}, 0}}, checked: true, after: -5 * m, current: granting(ownTime, "get", "watch"),
+			want: map[string]rbac.DatedBy{"get": own, "watch": reader}, unbroken: seen},
+		{name: "stored within the gap after it", reads: []read{{60 * m, ownTime, get, 0}}, checked: true, after: 5 * m, current: granting(moved, "get", "list"),
+			want: map[string]rbac.DatedBy{"get": own, "list": reader}, unbroken: seen},
+		{name: "stored past the gap after it", reads: []read{{60 * m, ownTime, get, 0}}, checked: true, after: 30 * m, current: granting(moved, "get", "list"),
+			want: map[string]rbac.DatedBy{"get": reader, "list": reader}, unbroken: reader},
+		{name: "a file", reads: []read{{m, ownTime, get, 0}}, file: true, current: granting(moved, "get", "list"),
+			want: map[string]rbac.DatedBy{"get": own, "list": own}, unbroken: rbac.ByNone},
+		{name: "a file without managedFields", reads: []read{{m, ownTime, get, 0}}, file: true, current: granting(time.Time{}, "get"),
+			want: map[string]rbac.DatedBy{"get": rbac.ByNone}, unbroken: rbac.ByNone},
+		{name: "no history", current: granting(ownTime, "get"),
+			want: map[string]rbac.DatedBy{"get": own}, unbroken: rbac.ByNone},
+		{name: "a rule that went and came back since the reader read it", reads: []read{{10 * m, ownTime, []string{"get", "list"}, 0}}, current: granting(ownTime, "get", "list"),
+			meanwhile: []read{{2 * m, moved, get, 0}, {m, moved, []string{"get", "list"}, 0}},
+			want:      map[string]rbac.DatedBy{"get": own, "list": seen}, unbroken: seen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := newDB(t)
+			s := open(t, target)
+			end := time.Now().Add(-2 * time.Hour)
+			if err := s.Flush(t.Context(), []rbac.Usage{usage("get", 1, end)},
+				rbac.Window{Cluster: "kind", ClusterUID: uid, Start: end, End: end, EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"}); err != nil {
+				t.Fatal(err)
+			}
+			collect := func(reads []read) {
+				for _, r := range reads {
+					u := unpublished(granting(r.own, r.verbs...), time.Now().Add(-r.ago))
+					if r.gap > 0 {
+						u.Gap = r.gap
+					}
+					folds(t, s, u, store.ReadFolded)
+				}
+			}
+			collect(tc.reads)
+			db, err := store.OpenReadOnly(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			before, _, found, err := db.History(t.Context(), "kind")
+			if err != nil || found != (len(tc.reads) > 0) {
+				t.Fatalf("history found %v, %v", found, err)
+			}
+			// The reader's own clock may be a day before or after the database's.
+			var got store.Dated
+			for _, off := range []time.Duration{-24 * time.Hour, 24 * time.Hour, 0} {
+				if off != 0 && len(tc.meanwhile) > 0 {
+					continue
+				}
+				got, err = store.UsageAfter(t.Context(), clockApart{db, off}, "kind", func(context.Context) (store.CurrentRBAC, error) {
+					collect(tc.meanwhile)
+					c := store.CurrentRBAC{Snapshot: tc.current.RBAC, FromFile: tc.file}
+					if tc.checked {
+						c.CheckedAt = before.CheckedAt.Add(tc.after + off)
+					}
+					return c, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range []string{"get", "list", "watch"} {
+					want := cmp.Or(tc.want[v], rbac.ByNone)
+					if since := heldSince(*got.Dates, v); since.By != want {
+						t.Errorf("clocks %v apart: %s is held since %v, want by %s", off, v, since, want)
+					}
+				}
+				if got.Dates.Unbroken.By != tc.unbroken {
+					t.Errorf("clocks %v apart: unbroken since %v, want by %s", off, got.Dates.Unbroken, tc.unbroken)
+				}
+			}
+			after, _, _, err := db.History(t.Context(), "kind")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.meanwhile) > 0 {
+				if was, is := heldSince(before, "list"), heldSince(*got.Dates, "list"); !is.At.After(was.At) || is != heldSince(after, "list") {
+					t.Errorf("list is held since %v, was %v; want the date of the read that found it back", is, was)
+				}
+			} else if !reflect.DeepEqual(after, before) {
+				t.Errorf("a reader changed the history\n got %+v\nwant %+v", after, before)
+			}
+		})
 	}
 }
 

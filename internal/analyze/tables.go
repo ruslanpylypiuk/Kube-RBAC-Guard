@@ -405,6 +405,14 @@ func Short(d time.Duration) string {
 	return s
 }
 
+// AtLeast formats a duration as Short does, rounded down: 17m for 17m30s.
+func AtLeast(d time.Duration) string {
+	if d < time.Minute {
+		return Short(d.Truncate(time.Second))
+	}
+	return Short(d.Truncate(time.Minute))
+}
+
 // silenceSpots explains why the requests of t with a verb whose class went
 // unrecorded may be missing.
 func silenceSpots(t tuple, sil []silence) []spot {

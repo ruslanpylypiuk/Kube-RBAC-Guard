@@ -154,7 +154,7 @@ func TestIncludeSystemFlagsSubjectsOnly(t *testing.T) {
 // The API server retries a rejected batch and then drops it; the report must
 // not claim it is never retried.
 func TestConfidenceWebhookRejections(t *testing.T) {
-	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Rejected: 2}}), "\n")
+	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Rejected: 2}}, analyze.Dating{}), "\n")
 	if strings.Contains(got, "does not retry") || !strings.Contains(got, "2 distinct webhook batches were rejected") ||
 		!strings.Contains(got, "retries") {
 		t.Fatalf("confidence:\n%s", got)
@@ -163,7 +163,7 @@ func TestConfidenceWebhookRejections(t *testing.T) {
 
 // A delivery refused with 429 is retried; one refused every time is dropped.
 func TestConfidenceWebhookThrottled(t *testing.T) {
-	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Throttled: 3}}), "\n")
+	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Throttled: 3}}, analyze.Dating{}), "\n")
 	if !strings.Contains(got, "3 webhook deliveries were refused with 429") {
 		t.Fatalf("confidence:\n%s", got)
 	}
@@ -508,5 +508,67 @@ func TestAuditLag(t *testing.T) {
 	}
 	if got := AuditLag(rbac.Window{}, end, time.Minute); got != "" {
 		t.Errorf("no events: %q", got)
+	}
+}
+
+// While part of the window is dated by the objects' own times alone, the
+// report says which part, what ended it, and how many Unused rest on it.
+func TestDatingNamesTheUndatedPart(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(day int, by rbac.DatedBy) rbac.Date { return rbac.Date{At: start.AddDate(0, 0, day), By: by} }
+	unused := func(n int) []rbac.Finding {
+		f := rbac.Finding{Grant: rbac.Grant{Subject: rbac.Subject{Kind: rbac.KindUser, Name: "a"}}, Verdict: rbac.Unused,
+			Permissions: []rbac.Permission{{Verb: "get", Resource: "pods", Verdict: rbac.Used}, {Verb: "list", Resource: "pods", Verdict: rbac.Unobservable, Reason: "r"}}}
+		for range n {
+			f.Permissions = append(f.Permissions, rbac.Permission{Verb: "watch", Resource: "pods", Verdict: rbac.Unused})
+		}
+		return []rbac.Finding{f}
+	}
+	const (
+		many   = "The 2 permissions that read Unused rest on the managedFields time of their roles and bindings for "
+		first  = "the part of the window before Dec 3 00:00 UTC, when a collector first read this cluster's RBAC"
+		older  = ". A later write can set that time back, so such a permission may be newer than it reads."
+		around = ". A permission removed and added back in it may be newer than it reads."
+	)
+	for name, tc := range map[string]struct {
+		d    analyze.Dating
+		n    int
+		want string
+		none bool
+	}{
+		"no history":                 {n: 2, none: true},
+		"known for the whole window": {d: analyze.Dating{From: at(-9, rbac.ByRead), Unbroken: at(-1, rbac.ByUnread)}, n: 2, none: true},
+		"first read": {d: analyze.Dating{From: at(2, rbac.ByRead), Unbroken: at(2, rbac.ByRead)}, n: 2,
+			want: many + first + older},
+		"one": {d: analyze.Dating{From: at(2, rbac.ByRead), Unbroken: at(2, rbac.ByRead)}, n: 1,
+			want: "The 1 permission that reads Unused rests on the managedFields time of its role and binding for " + first + older},
+		"a stretch": {d: analyze.Dating{From: at(-9, rbac.ByRead), Unbroken: at(4, rbac.ByUnread)}, n: 2,
+			want: many + "a stretch that ended at Dec 5 00:00 UTC, in which no collector read this cluster's RBAC" + around},
+		"both": {d: analyze.Dating{From: at(2, rbac.ByRead), Unbroken: at(4, rbac.ByUnread)}, n: 2,
+			want: many + first + ", and for a stretch that ended at Dec 5 00:00 UTC, in which no collector read this cluster's RBAC" + older},
+		"a collector that stopped": {d: analyze.Dating{From: at(-9, rbac.ByRead), Unbroken: rbac.Date{By: rbac.ByReader}, Gap: 17*time.Minute + 30*time.Second}, n: 2,
+			want: many + "the time since the collector's last read, which is longer ago than 17m" + around},
+		"a clock that went back": {d: analyze.Dating{From: at(-9, rbac.ByRead), Unbroken: rbac.Date{By: rbac.ByReader}}, n: 2,
+			want: many + "the time since the collector's last read, which is dated after the database's own time" + around},
+		"nothing unused": {d: analyze.Dating{From: at(2, rbac.ByRead), Unbroken: at(2, rbac.ByRead)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := Build(analyze.Result{Window: rbac.Window{Start: start, End: start.AddDate(0, 0, 7)}, Findings: unused(tc.n), Dating: tc.d}, start)
+			if tc.none != (r.Dating == nil) {
+				t.Fatalf("dating %+v, want none: %v", r.Dating, tc.none)
+			}
+			if d := r.Dating; d != nil && *d != (Dating{From: tc.d.From, Unbroken: tc.d.Unbroken, Weak: tc.n}) {
+				t.Errorf("dating %+v of %+v, want %d weak", d, tc.d, tc.n)
+			}
+			var got string
+			for _, line := range r.Confidence {
+				if strings.Contains(line, "managedFields time of") {
+					got = line
+				}
+			}
+			if got != tc.want {
+				t.Errorf("confidence:\n%s\nwant\n%s", got, tc.want)
+			}
+		})
 	}
 }

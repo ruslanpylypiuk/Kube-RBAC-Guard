@@ -113,6 +113,8 @@ type loaded struct {
 	usage      []rbac.Usage
 	window     rbac.Window
 	exceptions []rbac.Exception
+	// dates are since when snap grants what it grants.
+	dates *rbac.History
 	// hold says why nothing may be proposed: the log ends too long before
 	// RBAC was read.
 	hold []string
@@ -125,7 +127,7 @@ type loaded struct {
 }
 
 func (l loaded) options() analyze.Options {
-	return analyze.Options{Exceptions: l.exceptions, Idle: l.idle, Hold: l.hold}
+	return analyze.Options{Exceptions: l.exceptions, Idle: l.idle, Hold: l.hold, Dates: l.dates}
 }
 
 // report analyzes what was loaded and arranges it as report writes it.
@@ -150,8 +152,8 @@ func (l loaded) plan(id rbac.Subject) (rbac.Plan, error) {
 }
 
 // load reads the RBAC snapshot from the file, the API or the database, and
-// the usage and the exceptions in force from the database; cmd prefixes its
-// errors.
+// the usage, the RBAC's history and the exceptions in force from the database;
+// cmd prefixes its errors.
 func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	var l loaded
 	if err := in.check(); err != nil {
@@ -163,10 +165,12 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	}
 	defer st.Close()
 	var readAt time.Time
-	l.usage, l.window, err = store.UsageAfter(ctx, st, *in.cluster, func(ctx context.Context) (err error) {
-		l.snap, readAt, err = in.readRBAC(ctx, st)
-		return err
+	d, err := store.UsageAfter(ctx, st, *in.cluster, func(ctx context.Context) (r store.CurrentRBAC, err error) {
+		r, readAt, err = in.readRBAC(ctx, st)
+		l.snap, l.fromFile = r.Snapshot, r.FromFile
+		return r, err
 	})
+	l.usage, l.window, l.dates = d.Usage, d.Window, d.Dates
 	if err != nil {
 		return l, fmt.Errorf("%s: %w", cmd, err)
 	}
@@ -183,7 +187,6 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 		}
 		l.exceptions = rbac.ActiveExceptions(all, now())
 	}
-	l.fromFile = *in.snapshotFile != ""
 	if why := report.AuditLag(l.window, readAt, *in.maxAuditLag); why != "" {
 		l.hold = []string{why}
 	}
@@ -192,24 +195,26 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 
 // readRBAC returns the RBAC snapshot and when it was read from the API. That
 // is zero for a file, which has no such time: the report says so instead.
-func (in inputs) readRBAC(ctx context.Context, st store.Reader) (s rbac.Snapshot, readAt time.Time, err error) {
+func (in inputs) readRBAC(ctx context.Context, st store.Reader) (r store.CurrentRBAC, readAt time.Time, err error) {
 	switch {
 	case *in.snapshotFile != "":
-		s, err = kube.ReadSnapshotFile(*in.snapshotFile)
+		r.FromFile = true
+		r.Snapshot, err = kube.ReadSnapshotFile(*in.snapshotFile)
 	case *in.rbac == "stored":
-		s, readAt, err = in.storedRBAC(ctx, st)
+		r.Snapshot, r.CheckedAt, err = in.storedRBAC(ctx, st)
+		readAt = r.CheckedAt
 	default:
 		cs, cerr := kube.Client(*in.kubeconfig, *in.kubeContext)
 		if cerr != nil {
-			return s, readAt, fmt.Errorf("no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cerr)
+			return r, readAt, fmt.Errorf("no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cerr)
 		}
-		s, err = loadSnapshot(ctx, cs)
+		r.Snapshot, err = loadSnapshot(ctx, cs)
 		readAt = now()
 	}
 	if err != nil {
 		err = fmt.Errorf("read RBAC snapshot: %w", err)
 	}
-	return s, readAt, err
+	return r, readAt, err
 }
 
 // storedRBAC returns the RBAC the cluster's collector stored, and when it was

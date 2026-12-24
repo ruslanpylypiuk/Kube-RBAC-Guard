@@ -479,6 +479,16 @@ func TestPostgresUpgradeOfTheDeploymentGuide(t *testing.T) {
 	reader := g.open(openPostgresReadOnly, g.report)
 	s := g.open(openPostgres, g.collector)
 	tables(0)
+	// read is what report, generate, mcp and serve do, as each login.
+	read := func(check func(login string, d Dated, err error)) {
+		t.Helper()
+		for _, login := range []string{g.report, g.ui} {
+			d, err := UsageAfter(ctx, g.open(openPostgresReadOnly, login), "kind", func(context.Context) (CurrentRBAC, error) {
+				return CurrentRBAC{Snapshot: oneRole("c").RBAC}, nil
+			})
+			check(login, d, err)
+		}
+	}
 	refused := func(role, state string, says ...string) {
 		t.Helper()
 		r := readOf(oneRole(role), time.Now())
@@ -500,26 +510,30 @@ func TestPostgresUpgradeOfTheDeploymentGuide(t *testing.T) {
 		}
 	}
 	refused("a", "42P01", "there is no table history")
-	if _, _, found, err := reader.History(ctx, "kind"); found || err != nil {
-		t.Errorf("a reader without the table: found %v, %v; want no history", found, err)
-	}
+	read(func(login string, d Dated, err error) {
+		if err != nil || d.Dates.From.By != rbac.ByNone {
+			t.Errorf("%s without the table: %+v, %v; want the objects' own dates", login, d.Dates, err)
+		}
+	})
 
 	g.open(openPostgres, g.owner)
 	tables(1)
 	refused("b", "42501", "permission denied for table history: ")
-	if _, _, _, err := reader.History(ctx, "kind"); err == nil || err.Error() != "permission denied for table history: GRANT SELECT ON history TO "+g.report+" (docs/deploy.md)" {
-		t.Errorf("a reader without the grant: %v", err)
-	}
+	read(func(login string, d Dated, err error) {
+		if err == nil || err.Error() != "permission denied for table history: GRANT SELECT ON history TO "+login+" (docs/deploy.md)" || d.Usage != nil {
+			t.Errorf("%s without the grant: %+v, %v; want it refused with the grant", login, d, err)
+		}
+	})
 
 	g.run(g.db, guideSQL(t, "### Grant the history after an upgrade")...)
 	if err := publish(s, oneRole("c"), "uid-a", time.Now()); err != nil {
 		t.Errorf("after the grant: %v", err)
 	}
-	for _, login := range []string{g.report, g.ui} {
-		if h, _, found, err := g.open(openPostgresReadOnly, login).History(ctx, "kind"); err != nil || !found || h.Objects[0].Ref.Name != "c" {
-			t.Errorf("history as %s: found %v, %v, %+v", login, found, err, h)
+	read(func(login string, d Dated, err error) {
+		if err != nil || d.Dates.From.By != rbac.ByRead || len(d.Dates.Objects) != 1 || len(d.Usage) == 0 {
+			t.Errorf("%s with the grant: %+v, %v; want the collector's history", login, d, err)
 		}
-	}
+	})
 }
 
 // The deployment guide's SQL for a retired cluster leaves nothing of it in any
