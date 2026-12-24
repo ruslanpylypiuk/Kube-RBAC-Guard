@@ -374,23 +374,26 @@ func UsageAfterReadsRBACFirst(t *testing.T, newDB NewDB) {
 	}
 	defer r.Close()
 
-	us, w, err := store.UsageAfter(ctx, r, "kind", func(context.Context) error { return errors.New("RBAC was read") })
-	if err != nil || len(us) != 0 || w.Cluster != "kind" || w.EventsSeen != 0 {
-		t.Errorf("nothing counted: %d usage rows, window %+v, %v", len(us), w, err)
+	read := func(f func() error) func(context.Context) (store.CurrentRBAC, error) {
+		return func(context.Context) (store.CurrentRBAC, error) { return store.CurrentRBAC{}, f() }
+	}
+	got, err := store.UsageAfter(ctx, r, "kind", read(func() error { return errors.New("RBAC was read") }))
+	if err != nil || len(got.Usage) != 0 || got.Dates != nil || got.Window.Cluster != "kind" || got.Window.EventsSeen != 0 {
+		t.Errorf("nothing counted: %+v, %v", got, err)
 	}
 	if err := flush(ctx, "get"); err != nil {
 		t.Fatal(err)
 	}
-	us, w, err = store.UsageAfter(ctx, r, "kind", func(ctx context.Context) error { return flush(ctx, "list") })
+	got, err = store.UsageAfter(ctx, r, "kind", read(func() error { return flush(ctx, "list") }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(us) != 2 || us[1].Verb != "list" || w.EventsCounted != 2 {
-		t.Errorf("a request stored while RBAC was read is missing: usage %+v, %d counted", us, w.EventsCounted)
+	if len(got.Usage) != 2 || got.Usage[1].Verb != "list" || got.Window.EventsCounted != 2 {
+		t.Errorf("a request stored while RBAC was read is missing: usage %+v, %d counted", got.Usage, got.Window.EventsCounted)
 	}
 	down := errors.New("the API is down")
-	if us, _, err := store.UsageAfter(ctx, r, "kind", func(context.Context) error { return down }); !errors.Is(err, down) || us != nil {
-		t.Errorf("a failed read of RBAC gives %d usage rows and %v", len(us), err)
+	if got, err := store.UsageAfter(ctx, r, "kind", read(func() error { return down })); !errors.Is(err, down) || got.Usage != nil || got.Dates != nil {
+		t.Errorf("a failed read of RBAC gives %+v and %v", got, err)
 	}
 }
 

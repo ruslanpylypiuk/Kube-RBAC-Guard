@@ -187,7 +187,10 @@ type Inputs struct {
 	Window     rbac.Window
 	Exceptions []rbac.Exception
 	Snapshot   rbac.Snapshot
-	Workloads  []kube.Workload
+	// Dates are since when Snapshot grants what it grants. Every view goes by
+	// them.
+	Dates     *rbac.History
+	Workloads []kube.Workload
 	// WorkloadsRead is set when the workloads were listed.
 	WorkloadsRead bool
 	// OtherClusters are set only while the cluster has no events.
@@ -210,6 +213,8 @@ type Loader struct {
 	// PasswordFile holds a Postgres database's password.
 	PasswordFile string
 	Snapshot     func(ctx context.Context) (rbac.Snapshot, error)
+	// FromFile is set when Snapshot reads a file.
+	FromFile bool
 	// Workloads may be nil (no API access); the view then has none.
 	Workloads func(ctx context.Context) ([]kube.Workload, error)
 	Now       func() time.Time
@@ -233,7 +238,10 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 		return Inputs{}, dbError(l.DB, err)
 	}
 	defer st.Close()
-	usage, window, err := store.UsageAfter(ctx, st, l.Cluster, func(ctx context.Context) error { return l.readCluster(ctx, &in) })
+	d, err := store.UsageAfter(ctx, st, l.Cluster, func(ctx context.Context) (store.CurrentRBAC, error) {
+		err := l.readCluster(ctx, &in)
+		return store.CurrentRBAC{Snapshot: in.Snapshot, FromFile: l.FromFile}, err
+	})
 	// The collector creates the file a moment before its schema.
 	if errors.Is(err, store.ErrNoSchema) {
 		return in, nil
@@ -241,15 +249,15 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 	if err != nil {
 		return Inputs{}, dbError(l.DB, err)
 	}
-	in.Usage, in.Window = usage, window
-	if window.EventsSeen == 0 {
+	in.Usage, in.Window, in.Dates = d.Usage, d.Window, d.Dates
+	if d.Window.EventsSeen == 0 {
 		in.Window = rbac.Window{Cluster: l.Cluster}
 		if in.OtherClusters, err = st.Clusters(ctx); err != nil {
 			return Inputs{}, dbError(l.DB, err)
 		}
 		l.tell(in.OtherClusters)
 	}
-	if window.EventsCounted == 0 {
+	if d.Window.EventsCounted == 0 {
 		return in, nil
 	}
 	if in.Exceptions, err = st.Exceptions(ctx, l.Cluster); err != nil {
@@ -337,12 +345,12 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 		hold, v.Held = held.Reasons, held
 	}
 	usage, older, window := analyze.Recent(in.Usage, in.Window, idle)
-	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold})
+	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold, Dates: in.Dates})
 	v.Report = report.Build(res, in.At)
 	markSystem(v.Report.Subjects)
 	v.DataLoss = report.DataLoss(window)
 	if len(older) > 0 {
-		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true}), all)
+		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true, Dates: in.Dates}), all)
 	}
 	v.Used = ruleUses(res, shown(res, v.Earlier))
 	return v
@@ -1024,6 +1032,11 @@ func (s *Server) rereadExceptions(gen uint64) (any, error) {
 func digest(in Inputs) [sha256.Size]byte {
 	in.Exceptions = rbac.ActiveExceptions(in.Exceptions, in.At)
 	in.At, in.CheckedAt, in.Age = time.Time{}, time.Time{}, 0
+	if in.Dates != nil {
+		dates := *in.Dates
+		dates.CheckedAt = time.Time{}
+		in.Dates = &dates
+	}
 	h := sha256.New()
 	if err := json.NewEncoder(h).Encode(in); err != nil {
 		return [sha256.Size]byte{}

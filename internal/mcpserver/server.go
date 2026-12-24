@@ -98,7 +98,7 @@ const instructions = `KubeRBACGuard compares the RBAC permissions of a Kubernete
 Verdicts:
 - Used: the log shows a request that the permission allowed.
 - Unused: held and observable for the whole window, and never used. A candidate for removal.
-- Unobservable: no use was seen, and the log could have missed one. Never call it unused and never suggest removing it. Give its reason.
+- Unobservable: no use was seen, and the log could have missed one. Never call it unused and never suggest removing it. Give its reason. One with "heldSince" is too new for the window: ask about it again once the window starts after that time.
 - Excepted: never used, and a person decided to keep it.
 - Redundant: another grant that stays allows the same requests.
 

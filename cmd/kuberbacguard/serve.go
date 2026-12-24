@@ -147,6 +147,7 @@ func runServe(ctx context.Context, args []string) error {
 		what = fmt.Sprintf("cluster %q", *cluster)
 		l := &ui.Loader{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile, Now: time.Now, Logf: log.Printf}
 		if *snapshotFile != "" {
+			l.FromFile = true
 			l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return kube.ReadSnapshotFile(*snapshotFile) }
 			// a file has no time it was read from the cluster
 			cfg.MaxRBACAge, cfg.MaxAuditLag = 0, 0
