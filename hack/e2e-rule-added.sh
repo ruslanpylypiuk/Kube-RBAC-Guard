@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # A rule added to an old role, or a subject added to an old binding, while the
 # log is read never reads Unused: nobody had the whole window to use it. What
-# the role and the binding granted before reads as if nothing had changed. The
-# script creates the kind cluster krg-ruleadded and deletes it. About three
-# minutes.
+# the role and the binding granted before reads as if nothing had changed. With
+# --idle what was added is judged once it is older than that. The script creates
+# the kind cluster krg-ruleadded and deletes it. About three minutes.
 #
 # 1. Before any collector starts it creates roles of one rule, each with a
 #    binding to a ServiceAccount of its name. undated is applied client-side
@@ -19,13 +19,19 @@
 #    kubectl apply, and then the same file server-side, which leaves the time of
 #    the label on its rules. The collector starts again.
 # 4. What was added must read Unobservable with its reason, and everything else
-#    Unused, but undated. mcp --idle starts the window between the label and the
-#    rule of setback, where the time that Kubernetes gives says the rule is old.
-#    The report from stored RBAC equals the live one. A file goes by the times
-#    of its objects alone, and without them nothing reads Unused.
+#    Unused, but undated. The report from stored RBAC equals the live one, and
+#    counts what it doubts by its date alone.
+# 5. --idle starts the window between the label and the rule of setback. The
+#    time that Kubernetes gives says that rule is old, and it must still read
+#    Unobservable. The rule of grows is older than that and reads Unused, and
+#    generate drops it.
+# 6. A file goes by the times of its objects alone: relabelled reads Unused only
+#    with --idle, without which generate keeps its binding. From a file without
+#    those times nothing reads Unused.
 #
 # BIN=<binary> runs another build. One that reads no history doubts all of a
-# changed role or binding, and reads the rule of setback Unused.
+# changed role or binding, and reads the rule of setback Unused. Release 0.3.0
+# has no --idle, so it stops there.
 set -euo pipefail
 
 CLUSTER=krg-ruleadded
@@ -172,6 +178,11 @@ stop
 report() { # out, flags
 	"$BIN" report --db "$DB" --cluster "$CLUSTER" --format json --out "$@"
 }
+plan() { # out, ServiceAccount, flags
+	local out=$1 who=$2
+	shift 2
+	"$BIN" generate --db "$DB" --cluster "$CLUSTER" --subject "ServiceAccount:ruleadded/$who" --format json --out "$out" "$@"
+}
 report "$WORK/live.json" --context "$CTX"
 report "$WORK/stored.json" --rbac stored
 kinds=roles,clusterroles,rolebindings,clusterrolebindings
@@ -238,39 +249,49 @@ check "its rules" "$(sed -n '/^rules:/,/^---/p' "$WORK/grows.yaml" | grep -v '^ 
 check "the reason beside the new rule" "$(grep -c '^ *# Unobservable: list secrets was first read in Role ruleadded/grows at' "$WORK/grows.yaml" || true)" 1
 check "it drops the unused rule" "$(grep -c 'Role ruleadded/grows rule 0: get pods$' "$WORK/grows.yaml" || true)" 1
 
-# mcp_ask <idle> <tool> <arguments> prints a tool's structured answer about
-# the last idle of the window.
-mcp_ask() {
-	local answer pid
-	coproc SERVER { "$BIN" mcp --db "$DB" --cluster "$CLUSTER" --rbac stored --idle "$1" 2>>"$WORK/mcp.log"; }
-	pid=$SERVER_PID
-	echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}' >&"${SERVER[1]}"
-	read -r -t 30 _ <&"${SERVER[0]}"
-	echo '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&"${SERVER[1]}"
-	echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"'"$2"'","arguments":'"$3"'}}' >&"${SERVER[1]}"
-	read -r -t 30 answer <&"${SERVER[0]}"
-	eval "exec ${SERVER[1]}>&-"
-	wait "$pid"
-	jq -e .result.structuredContent <<<"$answer"
+# young prints the idle threshold of a report, how many permissions its line that
+# names --idle counts, and how many it doubts for their date and nothing else.
+young() { # report
+	jq -r '[.idleSeconds, ([.confidence[] | select(contains("pass --idle")) | split(" ")[0] | tonumber] | add),
+		([.subjects[].bindings[].rules[].permissions[] | select(.verdict == "Unobservable" and (.heldSince.by // "none") != "none" and (.reason | contains("; ") | not))] | length)]
+		| tostring' "$1"
+}
+changes() { # plan
+	jq -r '.plans[0] | "drops \(.dropped | length), leaves \([.leave[].binding.name]), keeps \([.keep[].binding.name])"' "$1"
 }
 
 step "checking a window that starts between the label and the rule of setback"
 own=$(k -n ruleadded get role setback -o json --show-managed-fields | jq '[.metadata.managedFields[] | select(.fieldsV1["f:rules"]) | .time | fromdate] | max')
 check "Kubernetes dates its rules to the label" "$((own >= labelled - 3 && own <= labelled))" 1
-idle=$(($(jq '.window.end | sub("\\.[0-9]+"; "") | fromdate' "$WORK/live.json") - labelled - 10))s
-for who in setback control; do
-	mcp_ask "$idle" explain_subject "{\"subject\": \"ServiceAccount:ruleadded/$who\"}" >"$WORK/mcp-$who.json"
-done
+idle=$(($(jq '.window.end | sub("\\.[0-9]+"; "") | fromdate' "$WORK/live.json") - labelled - 10))
+report "$WORK/idle.json" --context "$CTX" --idle "${idle}s"
 GRANTS=$WORK/idle.tsv
-jq -r '.grants[] | ["\(.binding.name) rule \(.ruleIndex)", .verdict, .reason // ""] | @tsv' "$WORK"/mcp-{setback,control}.json >"$GRANTS"
-expect "setback rule 1" Unobservable "Role ruleadded/setback changed while no collector read this cluster's RBAC, and was read again at"
-expect "control rule 0" Unused ""
+grants "$WORK/idle.json" >"$GRANTS"
+expect "RoleBinding setback: setback rule 1" Unobservable "Role ruleadded/setback changed while no collector read this cluster's RBAC, and was read again at"
+expect "RoleBinding control: control rule 0" Unused ""
+expect "RoleBinding grows: grows rule 1" Unused ""
+expect "RoleBinding joined: late rule 0" Unused ""
+doubted=$(young "$WORK/live.json" | jq '.[2]')
+check "the live report counts what only its date doubts" "$(young "$WORK/live.json")" "[null,$doubted,$doubted]"
+check "it doubts some" "$((doubted > 0))" 1
+check "with --idle no line counts them" "$(young "$WORK/idle.json" | jq -c '.[:2]')" "[$idle,null]"
+plan "$WORK/grows-idle.json" grows --context "$CTX" --idle "${idle}s"
+check "generate --idle for grows" "$(changes "$WORK/grows-idle.json")" 'drops 2, leaves ["grows"], keeps []'
 
 step "checking the reports from files"
 GRANTS=$WORK/file.tsv
 grants "$WORK/file.json" >"$GRANTS"
 check "a file with managedFields: unused grants" "$(awk -F'\t' '$2 == "Unused" {printf "%s;", $1}' "$GRANTS")" \
 	"ClusterRoleBinding krg-control: krg-control rule 0;RoleBinding control: control rule 0;"
+expect "RoleBinding relabelled: relabelled rule 0" Unobservable "Role ruleadded/relabelled last changed at"
+plan "$WORK/file-plan.json" relabelled --snapshot-file "$WORK/rbac.yaml"
+check "generate for relabelled" "$(changes "$WORK/file-plan.json")" 'drops 0, leaves [], keeps ["relabelled"]'
+report "$WORK/file-idle.json" --snapshot-file "$WORK/rbac.yaml" --idle "${idle}s"
+GRANTS=$WORK/file-idle.tsv
+grants "$WORK/file-idle.json" >"$GRANTS"
+expect "RoleBinding relabelled: relabelled rule 0" Unused ""
+plan "$WORK/file-plan-idle.json" relabelled --snapshot-file "$WORK/rbac.yaml" --idle "${idle}s"
+check "generate --idle for relabelled" "$(changes "$WORK/file-plan-idle.json")" 'drops 1, leaves ["relabelled"], keeps []'
 check "a file without them: unused grants" "$(jq '.summary.unused' "$WORK/undated.json")" 0
 
 if [[ $failures -ne 0 ]]; then

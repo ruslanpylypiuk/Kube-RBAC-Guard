@@ -146,7 +146,7 @@ Every reader adds what it sees now to that history (`History.ReadBy` in [`intern
 
 An unread stretch is a time longer than 3.5 refreshes between two reads, an hour at most. A reader finds one itself when the collector's last read is longer ago than that. Then every object that changed after that read is too new to judge, until the collector reads again.
 
-A permission that was used reads `Used` whatever the date. A grant is judged again once the window's start is after its date. The web UI judges it sooner than `report`, because its idle thresholds start the window later. A role above 50,000 permissions that is first read inside the window, or changes in it, is dated as a whole.
+A permission that was used reads `Used` whatever the date. A grant is judged again once the window starts after its date. An idle threshold starts the window that much covered log before its end, so the wait is one threshold: the web UI's presets do this, and so does `--idle` on `report`, `generate`, and `mcp`. Without a threshold the window starts at the first record, and the wait does not end. `Analyze` counts the permissions that would read `Unused` if their date were older (`Result.Young`), whether that date is their own or that of the whole role or binding. When no threshold was given, a confidence line gives that number and names the flag. A role above 50,000 permissions that is first read inside the window, or changes in it, is dated as a whole.
 
 **Before the collector's first read, and in an unread stretch,** only the objects' own times are known. A later write can put an older time back, and a permission added there then reads `Unused`. Two sequences are known to do it.
 
@@ -155,7 +155,7 @@ A permission that was used reads `Used` whatever the date. A grant is judged aga
 
 While such a part is in the window, the report's `dating` holds the time of the first read (`from`), of the read since which there was no such stretch (`unbroken`), and the number of permissions that read `Unused` (`weak`). The last confidence line says the same. If you work this way, check when a permission was added before you remove it.
 
-**Without a history,** as for RBAC from a file, or before a collector of this version has read the cluster, the object is dated as a whole. One new rule then makes every unused rule of its role `Unobservable`, and so does a new label. An object with no `managedFields`, or with no time on an entry that owns its `rules` or `subjects`, stays `Unobservable`. The first read of a collector dates such an object, and one whole window later it is judged. Each unread stretch dates it again.
+**Without a history,** as for RBAC from a file, or before a collector of this version has read the cluster, the object is dated as a whole. One new rule then makes every unused rule of its role `Unobservable`, and so does a new label. An object with no `managedFields`, or with no time on an entry that owns its `rules` or `subjects`, stays `Unobservable`. The first read of a collector dates such an object, and it is judged once the window starts after that read. Each unread stretch dates it again.
 
 **What no history shows.** A permission that was gone and back between two reads, 5 minutes apart by default, keeps its older date. So does a subject. A ServiceAccount or a namespace created after a binding that names it is not dated at all. Either can read `Unused` before it had a whole window to be used. Every report says so in a confidence line.
 
@@ -167,7 +167,7 @@ The first is a log that went unread for too long. `unreadReason` makes everythin
 
 A smaller unread gap does not change verdicts. Every restart of a collector leaves a short one, and turning the whole report `Unobservable` for each would make the tool useless. A smaller gap is reported two ways instead. The report's confidence lines list it. And `unreadNotes` adds a note to each subject that made requests both before and after the gap, since a use of its unused permissions inside the gap would not show.
 
-The second is a log that covers less than the idle threshold. `shortReason` makes everything `Unobservable` when the covered time is shorter than `Options.Idle`. `Unused` claims no use for the whole threshold, and a log that covers less cannot show that. Only covered time counts, so a cluster that was off for most of the window does not qualify by its calendar span. The web UI sets `Idle` from its 3, 7, and 30 day presets. `report` and `generate` set no threshold and analyze the stored window as it is.
+The second is a log that covers less than the idle threshold. `shortReason` makes everything `Unobservable` when the covered time is shorter than `Options.Idle`. `Unused` claims no use for the whole threshold, and a log that covers less cannot show that. Only covered time counts, so a cluster that was off for most of the window does not qualify by its calendar span. The web UI sets `Idle` from its 3, 7, and 30 day presets, and `report`, `generate`, and `mcp` from `--idle`. Without the flag they set no threshold and analyze the stored window as it is.
 
 ### Requests that seen requests imply
 
