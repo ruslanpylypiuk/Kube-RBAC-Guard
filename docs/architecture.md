@@ -83,7 +83,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 | `internal/audit` | Turning one audit event into access keys: stage pairing, the allow decision, impersonation, implied checks, and text escaping (`normalize.go`). Decoding a log line that was cut short (`decode.go`) | yes |
 | `internal/source` | Reading a log file, receiving webhook batches, or searching CloudWatch Logs, and producing `(event, cursor)` pairs | no |
 | `internal/collect` | The in-memory counts between flushes, the observation window delta, the flush schedule, and the commit a webhook waits for | no |
-| `internal/store` | Persisted counts, windows, cursors, and exceptions, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
+| `internal/store` | Persisted counts, windows, cursors, exceptions, RBAC snapshots, and RBAC histories, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
 | `internal/kube` | Listing RBAC objects from the API or reading them from a file. Listing pods and resolving each to its top owner | no |
 | `internal/analyze` | `Analyze` and `Generate`, and the tables that say what the audit log cannot show (`tables.go`) | yes |
 | `internal/risk` | The catalogue of dangerous permissions | yes |
@@ -170,6 +170,7 @@ Each piece of state has one owner. That is what makes a restart exact.
 |---|---|---|
 | Counts not yet flushed | `collect.Collector` | Until the next `Flush` |
 | Stored counts, the window, cursors, and exceptions | The store | Until you delete the database |
+| Since when each role holds each rule, and each binding each subject | The store. `collect` folds every read of the RBAC into it | Until the rule, the subject or the object is gone |
 | The position to resume from | The store. It is written in the same transaction as the counts it covers | Until the next flush |
 | Stages of requests still in flight | `audit.Normalizer`, saved in the cursor's `Pending` list at each flush | Until the request completes, or the bounded set evicts it |
 | Which resources keep object names | `collect.Collector`, saved in the window's `NamedResources` | The window |

@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -10,7 +11,12 @@ import (
 	"testing"
 	"time"
 
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -22,10 +28,10 @@ var (
 	urls  = []string{"/api", "/api/v1", "/api/%FF", "/api/%FE", "/api/%00", "/openapi/%C3(", "/api/café", "/" + strings.Repeat("long/", 600)}
 )
 
-// StoresAgree applies 200 random sequences of flushes, cursor moves and
-// exception writes to two stores, each sequence to a cluster of its own, and
-// after each sequence compares what they return: usage, window, cursors,
-// exceptions and the cluster list, in the same order.
+// StoresAgree applies 200 random sequences of flushes, cursor moves,
+// exception writes and RBAC reads to two stores, each sequence to a cluster of
+// its own, and after each sequence compares what they return: usage, window,
+// cursors, exceptions, the history and the cluster list, in the same order.
 func StoresAgree(t *testing.T, newA, newB NewDB) {
 	ctx := context.Background()
 	targets := [2]string{newA(t), newB(t)}
@@ -63,8 +69,9 @@ func StoresAgree(t *testing.T, newA, newB NewDB) {
 	for seq := range 200 {
 		cluster := fmt.Sprintf("%s-%d", pick([]string{"prod", "Prod", "PROD", "préprod", "кластер", "_dev"}), seq)
 		var ids []string
+		began := time.Now().Add(-3 * time.Hour)
 		for step := range 1 + rng.IntN(8) {
-			switch rng.IntN(6) {
+			switch rng.IntN(8) {
 			case 0:
 				e := randomException(rng, pick, cluster, fmt.Sprintf("%s%d-%d", pick([]string{"a", "B", "é", "_"}), seq, step))
 				ids = append(ids, e.ID)
@@ -77,12 +84,28 @@ func StoresAgree(t *testing.T, newA, newB NewDB) {
 			case 2:
 				from, to := pick(sources), pick(sources)
 				both("move cursor", func(i int) error { return writers[i].MoveCursor(ctx, cluster, from, to) })
+			case 3, 4:
+				// Most reads are watched. Some come after an unread stretch, and
+				// some began before the one before them.
+				began = began.Add([]time.Duration{5 * time.Minute, 5 * time.Minute, 30 * time.Minute, -time.Minute}[rng.IntN(4)])
+				r := store.RBACRead{Snapshot: randomRBAC(rng, pick, cluster), ClusterUID: fmt.Sprintf("uid-%d", seq), Began: began,
+					Gap: rbac.GapFor(5 * time.Minute), Publish: rng.IntN(2) == 0}
+				var results [2]store.ReadResult
+				both("observe", func(i int) error {
+					o := writers[i].Observe(ctx, r)
+					results[i] = o.Result
+					return errors.Join(o.History, o.Snapshot)
+				})
+				if results[0] != results[1] {
+					t.Fatalf("read %d of cluster %q: %s is %s, %s is %s", step, cluster, targets[0], results[0], targets[1], results[1])
+				}
 			default:
 				deltas, w, c := randomFlush(rng, pick, cluster, seq)
 				both("flush", func(i int) error { return writers[i].Flush(ctx, deltas, w, c) })
 			}
 		}
 		var got [2]any
+		var checked [2]time.Time
 		for i := range got {
 			us, w, err := readers[i].Usage(ctx, cluster)
 			if err != nil {
@@ -104,12 +127,64 @@ func StoresAgree(t *testing.T, newA, newB NewDB) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got[i] = []any{us, w, win, cursors, es, clusters}
+			h, _, found, err := readers[i].History(ctx, cluster)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checked[i], h.CheckedAt = h.CheckedAt, time.Time{}
+			got[i] = []any{us, w, win, cursors, es, clusters, found, ranked(h)}
+		}
+		if checked[0].Sub(checked[1]).Abs() > 10*time.Second {
+			t.Fatalf("sequence %d: the history was checked at %v and %v", seq, checked[0], checked[1])
 		}
 		if !reflect.DeepEqual(got[0], got[1]) {
 			t.Fatalf("sequence %d, cluster %q:\n%s:\n %+v\n%s:\n %+v", seq, cluster, targets[0], got[0], targets[1], got[1])
 		}
 	}
+}
+
+// ranked is h with the reads that date it numbered in their order, since each
+// store dates them by its own clock. The objects' own times stay.
+func ranked(h rbac.History) rbac.History {
+	dates := []*rbac.Date{&h.From, &h.Unbroken}
+	for _, o := range h.Objects {
+		for i := range o.Dated {
+			if o.Dated[i].Since.By != rbac.ByOwn {
+				dates = append(dates, &o.Dated[i].Since)
+			}
+		}
+	}
+	var times []time.Time
+	for _, d := range dates {
+		times = append(times, d.At)
+	}
+	slices.SortFunc(times, time.Time.Compare)
+	times = slices.Compact(times)
+	for _, d := range dates {
+		d.At = time.Unix(int64(slices.Index(times, d.At)), 0)
+	}
+	return h
+}
+
+// randomRBAC is a small cluster whose objects come, go, change and are
+// written without a change.
+func randomRBAC(rng *rand.Rand, pick func([]string) string, cluster string) store.Snapshot {
+	s := store.Snapshot{Cluster: cluster}
+	meta := func(name, field string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Namespace: "données", Name: name, UID: types.UID(fmt.Sprintf("%s-%d", name, rng.IntN(8)/7)),
+			ManagedFields: []metav1.ManagedFieldsEntry{rbactest.Entry(t0.Add(time.Duration(rng.IntN(3))*time.Hour), field)}}
+	}
+	for _, name := range []string{"a", "B", "ресурс"} {
+		if rng.IntN(5) > 0 {
+			rule := rbacv1.PolicyRule{Verbs: []string{"get", "list", "Get"}[:1+rng.IntN(3)], APIGroups: []string{""}, Resources: []string{pick(names), pick(names)}}
+			s.RBAC.Roles = append(s.RBAC.Roles, rbacv1.Role{ObjectMeta: meta(name, "rules"), Rules: []rbacv1.PolicyRule{rule}})
+		}
+		if rng.IntN(5) > 0 {
+			subjects := []rbacv1.Subject{{Kind: "User", Name: "a\x00<b>"}, {Kind: "Group", Name: pick(names)}}[:rng.IntN(3)]
+			s.RBAC.RoleBindings = append(s.RBAC.RoleBindings, rbacv1.RoleBinding{ObjectMeta: meta(name, "subjects"), Subjects: subjects})
+		}
+	}
+	return s
 }
 
 var sources = []string{"webhook", "Webhook", "file:/var/log/audit.log", "file:/Ärger/audit.log", "eks:prod/eu-west-1"}

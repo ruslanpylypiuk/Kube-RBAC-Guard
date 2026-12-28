@@ -404,6 +404,59 @@ func TestAggregatedRoleIsDatedAsRead(t *testing.T) {
 	}
 }
 
+// numbered is a rule of n atoms, all on pods in n API groups.
+func numbered(n int) rbacv1.PolicyRule {
+	r := pods("get")
+	r.APIGroups = make([]string, n)
+	for i := range r.APIGroups {
+		r.APIGroups[i] = fmt.Sprintf("group-%d", i)
+	}
+	return r
+}
+
+// A role whose lists are long means more atoms than a collector has memory
+// for. One that did not change is not expanded, whatever its size.
+func TestObjectAboveTheBoundIsDatedAsAWhole(t *testing.T) {
+	long := make([]string, 60_000)
+	for i := range long {
+		long[i] = fmt.Sprint(i)
+	}
+	billions := rbacv1.PolicyRule{Verbs: long, APIGroups: long, Resources: long, ResourceNames: long}
+
+	for name, tc := range map[string]struct {
+		was, is rbacv1.PolicyRule
+		kept    bool
+	}{
+		"at the bound":     {numbered(maxAtoms - 1), numbered(maxAtoms), true},
+		"grows past it":    {numbered(maxAtoms), numbered(maxAtoms + 1), false},
+		"shrinks below it": {numbered(maxAtoms + 1), numbered(maxAtoms), false},
+		"billions":         {pods("get"), billions, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			own := ownAt(-600)
+			h := folded(t, History{}, readAt(0, role(own, tc.was)))
+			if got := folded(t, h, readAt(5, role(own, tc.was))).Objects[0].Dated; len(got) != 1 || got[0].Since != dated(ByOwn, -600) {
+				t.Errorf("an unchanged role has %d groups, the first since %v", len(got), got[0].Since)
+			}
+
+			watched := folded(t, h, readAt(5, role(ownAt(4), tc.is))).Objects[0].Dated
+			if tc.kept {
+				if len(watched) != 2 || watched[0].Since != dated(ByOwn, -600) || watched[1].Since != dated(ByRead, 5) {
+					t.Errorf("%d groups, the first since %v; want the old atoms with their date and the new one", len(watched), watched[0].Since)
+				}
+			} else if len(watched) != 1 || watched[0].Since != dated(ByRead, 5) {
+				t.Errorf("%d groups, the first since %v; want one of this read", len(watched), watched[0].Since)
+			}
+
+			// The same own time, or the unread stretch alone would date it anew.
+			unread := folded(t, h, readAt(60, role(own, tc.is))).Objects[0].Dated
+			if len(unread) != 1 || unread[0].Since != dated(ByUnread, 60) {
+				t.Errorf("after an unread stretch %d groups, the first since %v", len(unread), unread[0].Since)
+			}
+		})
+	}
+}
+
 func TestReadOf(t *testing.T) {
 	s := Snapshot{
 		Roles: []rbacv1.Role{{ObjectMeta: metav1.ObjectMeta{Namespace: "b", Name: "r", UID: "1"}}, {ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "r", UID: "2"}},

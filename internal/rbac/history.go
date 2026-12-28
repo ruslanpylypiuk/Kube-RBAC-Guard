@@ -198,6 +198,12 @@ type DatedPart struct {
 // maxGap is the longest an atom can be gone and come back with its old date.
 const maxGap = time.Hour
 
+// maxAtoms is the most atoms Fold expands of an object that changed, on either
+// side. A rule is the product of its lists, so a role that fits in one request
+// can mean billions. An object above it is dated as a whole by the read, which
+// is later than the truth for what it held before.
+const maxAtoms = 50_000
+
 // GapFor is how far apart two reads of a collector may begin before the later
 // one ends an unread stretch. The half is for the time a list takes: after
 // two failed lists the next read begins three refreshes after the last good
@@ -301,29 +307,38 @@ func (r Read) carry(o ReadObject, was ObjectHistory) (dated []DatedPart, same bo
 		}
 		return whole(r.New, o.Part), true
 	}
+	held := 0.0
+	for _, g := range was.Dated {
+		held += g.size()
+	}
+	if held > maxAtoms || o.Part.size() > maxAtoms {
+		return whole(r.New, o.Part), false
+	}
 
-	had := map[Atom]Date{}
+	dates := map[Atom]Date{}
 	for _, g := range was.Dated {
 		for _, a := range g.atoms(was.Ref) {
-			had[a] = g.Since
+			dates[a] = g.Since
 		}
 	}
+	had, has := len(dates), 0
 	same = true
-	seen := map[Atom]bool{}
+	done := Date{By: "done"} // of an atom already in a group
 	groups := map[Date][]Atom{}
 	for _, a := range o.Part.atoms(o.Ref) {
-		if seen[a] {
+		since, ok := dates[a]
+		if since == done {
 			continue
 		}
-		seen[a] = true
-		since, ok := had[a]
+		dates[a] = done
+		has++
 		if !ok {
 			since, same = r.New, false
 		}
 		since = r.capped(since)
 		groups[since] = append(groups[since], a)
 	}
-	same = same && len(seen) == len(had)
+	same = same && has == had
 	if len(groups) > 1 && same && !late {
 		return was.Dated, true
 	}
@@ -347,6 +362,17 @@ func (r Read) carry(o ReadObject, was ObjectHistory) (dated []DatedPart, same bo
 
 func (p Part) equal(o Part) bool {
 	return slices.EqualFunc(p.Rules, o.Rules, RulesEqual) && slices.Equal(p.Subjects, o.Subjects)
+}
+
+// size is how many atoms p expands to. A product of four lists can pass what an
+// int holds.
+func (p Part) size() float64 {
+	n := float64(len(p.Subjects))
+	for _, r := range p.Rules {
+		resources := float64(len(r.APIGroups)) * float64(len(r.Resources)) * float64(max(1, len(r.ResourceNames)))
+		n += float64(len(r.Verbs)) * (float64(len(r.NonResourceURLs)) + resources)
+	}
+	return n
 }
 
 // atoms expands what p grants in the object ref. One that p gives twice is

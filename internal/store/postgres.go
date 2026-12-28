@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,8 @@ type pgStore struct {
 	// name is the URL as Open was given it, for messages. It holds no
 	// password.
 	name string
+	// login is the database role the connections log in as, for messages.
+	login string
 	// missing maps "table.column" to the value a column a later version
 	// added reads as, for a read-only open of a database not yet migrated.
 	missing map[string]string
@@ -108,7 +111,7 @@ func dialPostgres(target string, o options, conns int) (*pgStore, error) {
 	db := sql.OpenDB(pgConnector{cfg: cfg, passwordFile: o.passwordFile})
 	db.SetMaxOpenConns(conns)
 	db.SetMaxIdleConns(conns)
-	return &pgStore{db: db, name: target}, nil
+	return &pgStore{db: db, name: target, login: cfg.User}, nil
 }
 
 // openPostgres opens the collector's handle, one connection, and creates or
@@ -218,7 +221,8 @@ func (s *pgStore) check(ctx context.Context, q querier) (map[string]bool, error)
 
 // migrate creates the schema and adds the columns later versions introduced.
 // The advisory lock is a statement of its own, so no read of the schema
-// comes before it.
+// comes before it. A login that does not own the table windows creates no
+// table history.
 func (s *pgStore) migrate(ctx context.Context) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -250,6 +254,15 @@ func (s *pgStore) migrate(ctx context.Context) (err error) {
 			if _, err := tx.ExecContext(ctx, `ALTER TABLE `+col.table+` ADD COLUMN `+col.name+` `+postgresDDL(col.def)); err != nil {
 				return fmt.Errorf("migrate schema: %w", err)
 			}
+		}
+	}
+	var owner bool
+	if err := tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(relowner) = current_user FROM pg_class WHERE oid = to_regclass('windows')`).Scan(&owner); err != nil {
+		return fmt.Errorf("read the owner of the table windows: %w", err)
+	}
+	if owner {
+		if _, err := tx.ExecContext(ctx, postgresDDL(historyTable)); err != nil {
+			return fmt.Errorf("create the table history: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -315,6 +328,44 @@ func sqlState(err error) string {
 
 // undefinedTable reports a read of a table the schema does not have yet.
 func undefinedTable(err error) bool { return pq.As(err, "42P01") != nil }
+
+// guideError is an error of Postgres with what the operator does about it.
+type guideError struct {
+	msg string
+	err error
+}
+
+func (e guideError) Error() string { return e.msg }
+func (e guideError) Unwrap() error { return e.err }
+
+// refused gives an error of a login without a privilege the SQL that grants
+// it, and leaves any other error as it is.
+func (s *pgStore) refused(err error, privileges string) error {
+	e := pq.As(err, "42501")
+	if e == nil {
+		return err
+	}
+	return guideError{fmt.Sprintf("%s: GRANT %s TO %s (docs/deploy.md)", e.Message, privileges, roleName(s.login)), err}
+}
+
+// noHistory says what keeps the collector's login from the table history.
+func (s *pgStore) noHistory(err error) error {
+	if undefinedTable(err) {
+		return guideError{fmt.Sprintf("there is no table history, and %s does not create it, since another login owns the table windows: "+
+			"start a collector of this version once with that login, then GRANT SELECT, INSERT, UPDATE ON history TO %[1]s (docs/deploy.md)", roleName(s.login)), err}
+	}
+	return s.refused(err, "SELECT, INSERT, UPDATE ON history")
+}
+
+var plainRole = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+// roleName writes a role as SQL takes it.
+func roleName(login string) string {
+	if plainRole.MatchString(login) {
+		return login
+	}
+	return pq.QuoteIdentifier(login)
+}
 
 // notText names the first string of a flush that Postgres text cannot hold.
 // Keys are made text by the normalizer, so this names a bug, not an event.

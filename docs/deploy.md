@@ -338,7 +338,7 @@ Without the check the second cluster's requests merged into the first cluster's 
 
 `database.url` points the collector at a Postgres database instead of SQLite on the volume. Use it to run webhook mode on [several replicas](#webhook-ha), or to keep the store outside the cluster. The chart then renders no PersistentVolumeClaim, and the [web UI](#web-ui) runs as its own Deployment. File mode cannot write Postgres and is refused: the collector on every control-plane node would share one cursor. Collect such a cluster with webhook mode.
 
-1. Create the collector's login and a database it owns. The collector creates the tables at its first start, and later versions add columns, under a lock, so many collectors may start at once.
+1. Create the collector's login and a database it owns. The collector creates the tables at its first start, and later versions add columns and tables, under a lock, so many collectors may start at once.
 
    ```sql
    CREATE ROLE kuberbacguard LOGIN PASSWORD '...';
@@ -386,13 +386,13 @@ CREATE ROLE krg_report LOGIN PASSWORD '...';
 CREATE ROLE krg_ui LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_report, krg_ui;
 GRANT USAGE ON SCHEMA public TO krg_report, krg_ui;
-GRANT SELECT ON usage, windows, exceptions, snapshots, meta TO krg_report, krg_ui;
+GRANT SELECT ON usage, windows, exceptions, snapshots, history, meta TO krg_report, krg_ui;
 GRANT INSERT, DELETE ON exceptions TO krg_ui;
 ```
 
 | Login | Runs | Can |
 |---|---|---|
-| `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns after an upgrade, and read and write every row |
+| `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns and tables after an upgrade, and read and write every row |
 | `krg_report` | `report`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
 | `krg_ui` | `serve`, and so the [central page](#central-page) | Read, and add and remove exceptions. It cannot change a count or a window |
 
@@ -404,15 +404,43 @@ When several clusters write one database, each collector can have a login that d
 CREATE ROLE krg_collector LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_collector;
 GRANT USAGE, CREATE ON SCHEMA public TO krg_collector;
-GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors, snapshots TO krg_collector;
+GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors, snapshots, history TO krg_collector;
 GRANT SELECT, INSERT ON meta TO krg_collector;
 ```
 
 It can still write every cluster's counts, but it can neither write nor read an exception. `report` and the UI read them, so with this login both fail with `permission denied for table exceptions`. [Report as `krg_report`](#report), and in place of `ui.enabled` run the [central page](#central-page) as `krg_ui`.
 
-Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`.
+Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`. The table `history` is created only by the login that owns `windows`, so that one login owns every table. Until it exists the others collect without it.
 
 CI runs this SQL on Postgres 18 and checks what each login can and cannot do. [One role per command](internals/security.md#one-role-per-command) says why the logins are split.
+
+### Grant the history after an upgrade
+
+After 0.3.0 a collector keeps the history of the cluster's RBAC, since when each rule and each subject is there, in a table of its own. A database on which every login is the owner's needs nothing. With the logins above, the ones that do not own the tables need a new grant:
+
+1. Upgrade the collector that logs in as the tables' owner first. Its start creates the table. If no release uses that login, start one by hand with the new version, and stop it once it logs `collecting`. It stores nothing:
+
+   ```bash
+   kuberbacguard collect --mode webhook --insecure-http --listen 127.0.0.1:0 --metrics-listen '' --no-snapshot \
+     --cluster none --cluster-uid none --db postgres://kuberbacguard@db.example.com:5432/kuberbacguard --db-password-file ./password
+   ```
+
+2. Run this as the owner:
+
+   ```sql
+   GRANT SELECT, INSERT, UPDATE ON history TO krg_collector;
+   GRANT SELECT ON history TO krg_report, krg_ui;
+   ```
+
+3. Upgrade the other releases, the central page among them.
+
+In another order nothing stops. A collector without the table or its grant collects and stores its snapshot as before, keeps no history, counts every read as `failed` in [`kuberbacguard_rbac_reads_total`](#metrics), and logs once what is missing:
+
+```
+the history of cluster "prod" is not kept: permission denied for table history: GRANT SELECT, INSERT, UPDATE ON history TO krg_collector (docs/deploy.md)
+```
+
+It needs no restart: its next read of the RBAC finds the grant and starts the history. What changed before that read is dated by each object's own time alone.
 
 ### From SQLite to Postgres
 
@@ -539,7 +567,7 @@ Everyone who signs in sees every cluster of the database, and can except in ever
 
 ### Remove a retired cluster
 
-A cluster that is gone stays on the page, held, and after an hour as one that stopped reporting, until its rows are deleted. Uninstall its collector first: one that still runs would start a new window for the cluster at its next flush. Then run this as the tables' owner, with the cluster's name in all five lines:
+A cluster that is gone stays on the page, held, and after an hour as one that stopped reporting, until its rows are deleted. Uninstall its collector first: one that still runs would start a new window for the cluster at its next flush. Then run this as the tables' owner, with the cluster's name in all six lines:
 
 ```sql
 BEGIN;
@@ -547,11 +575,12 @@ DELETE FROM windows WHERE cluster = 'old-prod';
 DELETE FROM usage WHERE cluster = 'old-prod';
 DELETE FROM cursors WHERE cluster = 'old-prod';
 DELETE FROM snapshots WHERE cluster = 'old-prod';
+DELETE FROM history WHERE cluster = 'old-prod';
 DELETE FROM exceptions WHERE cluster = 'old-prod';
 COMMIT;
 ```
 
-Keep it one transaction, with `windows` first. A window whose usage is gone would say that nobody used anything, and every grant of the cluster would read `Unused`. Deleting the window first also takes the lock a flush of that cluster takes.
+Keep it one transaction, with `windows` first. A window whose usage is gone would say that nobody used anything, and every grant of the cluster would read `Unused`. Deleting the window first also takes the lock a flush of that cluster takes. A database that no collector after 0.3.0 has opened has no table `history`: leave that line out there.
 
 > [!CAUTION]
 > This cannot be undone. Take a backup if the cluster's history matters.
@@ -771,6 +800,7 @@ Every mode serves `/metrics` and `/healthz` on port 9090 (Service `<release>-kub
 | `kuberbacguard_flush_duration_seconds` | commit latency |
 | `kuberbacguard_last_flush_timestamp_seconds` | time of the last successful commit; alert when it stops moving |
 | `kuberbacguard_pending_keys` | accesses held in memory until the next commit |
+| `kuberbacguard_rbac_reads_total{result}` | reads of the cluster's RBAC, one at start and one at every `--snapshot-refresh`, by what they did to its history: `folded` (something changed, or nobody read for longer than 3.5 refreshes), `unchanged`, `dropped` (another collector of the cluster read later), or `failed`: the RBAC could not be listed, or the history could not be stored, as the log says |
 | `kuberbacguard_webhook_batches_total{code}` | webhook answers by HTTP status; `429` means the collector was busy |
 | `kuberbacguard_webhook_tls_handshake_errors_total` | webhook connections whose TLS handshake failed: a caller that does not trust the certificate (wrong CA, or a name the certificate lacks) or speaks plain HTTP. A connection closed before its handshake began is not counted |
 | `kuberbacguard_webhook_certificate_expiry_timestamp_seconds` | webhook with TLS: when the served certificate expires; updated when a renewed one is loaded |

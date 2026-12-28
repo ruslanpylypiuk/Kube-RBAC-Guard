@@ -4,8 +4,15 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ## Unreleased
 
+### Upgrade from 0.3.0
+
+- On Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component), a new table needs a grant for each: `SELECT, INSERT, UPDATE` on `history` for `krg_collector`, and `SELECT` for `krg_report` and `krg_ui`. Start a collector with the tables' owner first, which creates the table. Until then a collector works as before, keeps no history, and its log names the grant. [Grant the history after an upgrade](docs/deploy.md#grant-the-history-after-an-upgrade)
+- On SQLite, and on Postgres with one login, there is nothing to do.
+
 ### Added
 
+- A collector keeps the history of the cluster's RBAC: since when each role holds each rule, and each binding each subject. It stores them in the new table `history`, with or without `--publish-snapshot`. No report reads it yet. [RBAC history](docs/internals/store.md#rbac-history)
+- `kuberbacguard_rbac_reads_total` counts the collector's reads of the RBAC by what they did to the history. [Metrics](docs/deploy.md#metrics)
 - `report --idle` and `generate --idle` judge a permission by the last stretch of the log alone, such as `--idle 168h` for 7 days, with the verdicts of the web UI at the same threshold. A role or binding that changed longer ago than that is judged again. The report and the generated YAML name the threshold, and their JSON has it as `idleSeconds`. Without the flag both commands read the whole window, as before. A report then says how many permissions read `Unobservable` for a change inside the window alone, and names the flag. A plan names it for each binding it keeps for such a change. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
 
 ### Changed

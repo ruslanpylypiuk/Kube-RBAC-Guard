@@ -40,6 +40,7 @@ The store holds metadata, not content.
 - One row per distinct request shape: the subject, verb, API group, resource, subresource, namespace, and a count with first and last times. The groups the subject was seen in are stored with it.
 - An object name only for resources that some rule restricts by `resourceNames` ([Object names](window.md#object-names)). Other object names are never stored.
 - The observation window, the cursors, and the exceptions with their author and reason.
+- For every role and binding its name, UID, and rules or subjects, with since when it holds each ([RBAC history](store.md#rbac-history)). `collect --no-snapshot` stores none.
 - With `collect --publish-snapshot`, the cluster's RBAC objects as the API returns them, labels and annotations included, and per workload its namespace, kind, name, ServiceAccount, and pod names.
 
 That is still sensitive. It tells a reader which identities exist and what each can reach. Protect the database as you would protect an RBAC export.
@@ -52,7 +53,7 @@ A verdict rests on two inputs: the audit log and the RBAC snapshot. Anyone who c
 |---|---|---|
 | Send events to the webhook port | Add counts, so that an unused permission reads `Used` and stays | Remove a count. No event lowers one |
 | Send malformed or oversized batches | Raise the rejected and throttled counters, which the report shows | Exhaust memory. The body size and the number of concurrent batches are capped |
-| Write to the database with the collector's access | Change any count, window, cursor, or stored RBAC snapshot | n/a |
+| Write to the database with the collector's access | Change any count, window, cursor, stored RBAC snapshot, or RBAC history | n/a |
 | Write exceptions through the UI | Keep an unused permission from being proposed, under their own name | Change a count, hide a dangerous permission from the report, or except access nobody holds yet |
 | Read the database or the UI | Learn who can do what, and who does it | Change anything |
 
@@ -84,7 +85,7 @@ The three store handles map to three levels of access ([Three handles](store.md#
 | `report`, `generate`, `serve`, and `mcp` for reading | `SELECT` |
 | `serve` and `mcp --allow-writes` for exceptions | `SELECT` on everything, and `INSERT` and `DELETE` on `exceptions` |
 
-On Postgres the code does not create these roles and does not check them. The read-only handle is an ordinary connection that happens to run only reads. If you give `serve` the collector's login, the Go types still stop the UI code from writing usage, but the database would not stop anything else that obtained that login. Create a separate login for each command and grant it only its row of the table. The deployment guide has [the SQL](../deploy.md#a-login-for-each-component).
+On Postgres the code does not create these roles and does not check them. The read-only handle is an ordinary connection that happens to run only reads. If you give `serve` the collector's login, the Go types still stop the UI code from writing usage, but the database would not stop anything else that obtained that login. Create a separate login for each command and grant it only its row of the table. A collector's login that does not own the tables never creates the table `history`, which it would then own. The deployment guide has [the SQL](../deploy.md#a-login-for-each-component).
 
 ## AWS credentials
 
