@@ -15,6 +15,8 @@ Name a user as `User:<name>`. A Group has no plan, because only a User or a Serv
 
 To plan for every User and ServiceAccount that would lose a permission, use `--all`. The web UI writes the same plan: select an identity and click **Generate roles**.
 
+To plan by the last days alone, add `--idle`, such as `--idle 168h` for 7 days. The plan then drops what was last used before that, and it can replace a binding whose role changed longer ago than that, as after a chart upgrade. The first comment of the file names the threshold. At the same threshold the web UI writes the same plan. [Judge the last days alone](review-a-report.md#judge-the-last-days-alone) says when to use it.
+
 ## Read what it drops
 
 The file starts with comments that say what changes for the identity.
@@ -59,6 +61,6 @@ The steps are in the file, with the commands. Run them in order. They create the
 
 ## What stays as it is
 
-The plan lists some bindings under **Keeps**, each with the reason. It leaves alone the bindings that reach the identity through a group, those that Kubernetes manages, and those the window cannot vouch for, such as one created or changed inside it.
+The plan lists some bindings under **Keeps**, each with the reason. It leaves alone the bindings that reach the identity through a group, those that Kubernetes manages, and those the window cannot vouch for, such as one created or changed inside it. For a change that is a while ago, generate again with an `--idle` shorter than the time since. Without `--idle` the window is all that was recorded, and the change stays inside it.
 
-If there is no plan at all, the command says why. [When there is no plan](../internals/report-generate-ui.md#when-there-is-no-plan) lists the reasons.
+If there is no plan at all, the command says why. One reason is a log that covers less than `--idle`. [When there is no plan](../internals/report-generate-ui.md#when-there-is-no-plan) lists the reasons.

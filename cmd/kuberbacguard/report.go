@@ -51,13 +51,14 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	})
 }
 
-// inputs are the flags that say where report and generate read the usage,
-// the exceptions and the RBAC snapshot from.
+// inputs are the flags that report, generate and mcp share: where they read
+// the usage, the exceptions and the RBAC snapshot from, and how much of the
+// window they judge by.
 type inputs struct {
 	fs                                                                       *flag.FlagSet
 	db, dbPasswordFile, cluster, kubeconfig, kubeContext, snapshotFile, rbac *string
 	ignoreExceptions                                                         *bool
-	maxAuditLag, maxRBACAge                                                  *time.Duration
+	maxAuditLag, maxRBACAge, idle                                            *time.Duration
 	// all is mcp's --all-clusters, which refuses --cluster and --rbac live, so
 	// no error may suggest them beside it.
 	all bool
@@ -78,6 +79,7 @@ func inputFlags(fs *flag.FlagSet) inputs {
 		rbac: fs.String("rbac", "live", "where RBAC is read from: live (the API) or stored (--db, where collect --publish-snapshot keeps it, with no route to the cluster)"),
 		maxRBACAge: fs.Duration("max-rbac-age", 15*time.Minute,
 			"with --rbac stored: refuse RBAC that the collector last read from the API longer ago than this, by the database's clock"),
+		idle: fs.Duration("idle", 0, "count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window)"),
 	}
 }
 
@@ -105,6 +107,9 @@ func (in inputs) check() error {
 	if *in.maxRBACAge <= 0 {
 		return errors.New("--max-rbac-age must be positive")
 	}
+	if *in.idle < 0 {
+		return errors.New("--idle must not be negative")
+	}
 	return nil
 }
 
@@ -118,10 +123,11 @@ type loaded struct {
 	hold []string
 	// fromFile is set when RBAC came from --snapshot-file.
 	fromFile bool
-	// idle is mcp's --idle. usage and window are then narrowed to it, and
-	// older is the usage before it.
+	// idle is --idle. usage and window are narrowed to it, older is the
+	// usage before it, and whole is the window as stored.
 	idle  time.Duration
 	older []rbac.Usage
+	whole rbac.Window
 }
 
 func (l loaded) options() analyze.Options {
@@ -187,6 +193,8 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	if why := report.AuditLag(l.window, readAt, *in.maxAuditLag); why != "" {
 		l.hold = []string{why}
 	}
+	l.idle, l.whole = *in.idle, l.window
+	l.usage, l.older, l.window = analyze.Recent(l.usage, l.window, l.idle)
 	return l, nil
 }
 

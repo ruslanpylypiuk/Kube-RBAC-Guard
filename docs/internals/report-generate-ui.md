@@ -15,6 +15,9 @@ All three read the same inputs and call the same analysis, so they cannot disagr
 3. Read the usage rows and the window in one read ([Reads](store.md#reads)).
 4. Read the exceptions and drop the ones that lapsed.
 5. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
+6. Narrow the usage and the window to the idle threshold, if there is one ([How readers narrow the window](window.md#how-readers-narrow-the-window)). The commands take it from `--idle`. The UI does this per preset, when it derives a view.
+
+At one threshold `report --include-system` gives the UI's view and `generate --subject` the UI's plan. `TestIdleReadsAsThePage` compares both over the page's own API.
 
 RBAC comes before the usage. Read after it, RBAC could hold a permission that was granted, or first used, between the two reads. Its request would be missing from the usage, and it would read `Unused`. `store.UsageAfter` does steps 1 to 3 in that order for every reader: `inputs.load`, `Loader.Fetch`, and `Fleet.fetch`, which the overview's summaries also read through.
 
@@ -91,7 +94,7 @@ Some bindings are not replaced. The plan lists each under `keep`, with the reaso
 
 - A binding that reaches the identity through a group. Group membership belongs to the identity provider, not to RBAC, so the tool cannot take one member out.
 - A binding that Kubernetes manages.
-- A binding the window cannot vouch for, such as one created or changed inside the window. Generate again after a whole window has passed. One that [has no date](verdicts.md#when-a-grant-last-changed) needs a date first.
+- A binding the window cannot vouch for, such as one created or changed inside the window. Generate again with `--idle` once the change is older than the threshold. One that [has no date](verdicts.md#when-a-grant-last-changed) needs a date first.
 
 ### When there is no plan
 
@@ -100,7 +103,7 @@ Some bindings are not replaced. The plan lists each under `keep`, with the reaso
 - The analysis is held.
 - The subject is a Group. Only a User or a ServiceAccount makes requests of its own.
 - The subject is a hidden control-plane identity.
-- The log went unread for more than half of the window.
+- The log went unread for more than half of the window, or covers less than the idle threshold.
 - No binding names the subject, and no request of it was recorded.
 - A binding already has the plan's name and binds someone else or another role, or binds others to the plan's role (`conflict`). Applying the plan would change access for someone else.
 
