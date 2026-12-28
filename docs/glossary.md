@@ -62,7 +62,7 @@ A reason to propose nothing because the inputs are too old: the audit log ends t
 
 ## Idle threshold
 
-How long a permission must go unused to read `Unused`. The web UI offers 3, 7, and 30 days. `report` and `generate` use the whole stored window.
+How long a permission must go unused to read `Unused`. The web UI offers 3, 7, and 30 days. `report`, `generate`, and `mcp` take `--idle`, and use the whole stored window without it.
 
 ## Implied request
 

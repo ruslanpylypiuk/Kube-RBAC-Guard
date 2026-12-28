@@ -118,6 +118,44 @@ func TestGrantChangedBeforeTheIdleThresholdIsJudged(t *testing.T) {
 	}
 }
 
+// Young counts the permissions that would read Unused if the role were older,
+// and no other.
+func TestYoungCountsWhatOnlyTheAgeKeepsFromUnused(t *testing.T) {
+	w := window()
+	inside := metav1.NewTime(w.End.Add(-time.Hour))
+	changed := func(r *rbacv1.ClusterRole) {
+		r.ManagedFields = []metav1.ManagedFieldsEntry{rbactest.Entry(inside.Time, "rules")}
+	}
+	app := rbacv1.PolicyRule{Verbs: []string{"get", "list"}, APIGroups: []string{""}, Resources: []string{"pods"}}
+	keep := rbac.Exception{ID: "e", Target: rbac.Target{Subject: sa("app", "x"), Scope: rbac.SubjectScope()}}
+	for _, tc := range []struct {
+		name  string
+		edit  func(*rbacv1.ClusterRole)
+		who   rbacv1.Subject
+		usage []rbac.Usage
+		opts  Options
+		want  int
+	}{
+		{"changed inside the window", changed, saSubject("app", "x"), nil, Options{}, 2},
+		{"created inside the window", func(r *rbacv1.ClusterRole) { r.CreationTimestamp = inside }, saSubject("app", "x"), nil, Options{}, 2},
+		{"old", func(*rbacv1.ClusterRole) {}, saSubject("app", "x"), nil, Options{}, 0},
+		{"no time at all, which no threshold cures", func(r *rbacv1.ClusterRole) { r.ManagedFields = nil }, saSubject("app", "x"), nil, Options{}, 0},
+		{"one of the two used", changed, saSubject("app", "x"), []rbac.Usage{use(sa("app", "x"), "get", "", "pods", "app")}, Options{}, 1},
+		{"excepted", changed, saSubject("app", "x"), nil, Options{Exceptions: []rbac.Exception{keep}}, 0},
+		{"held", changed, saSubject("app", "x"), nil, Options{Hold: []string{"the log is old"}}, 0},
+		{"names not recorded either", func(r *rbacv1.ClusterRole) { changed(r); r.Rules[0].ResourceNames = []string{"a"} }, saSubject("app", "x"), nil, Options{}, 0},
+		{"hidden", changed, saSubject("kube-system", "coredns"), nil, Options{}, 0},
+		{"shown with the rest", changed, saSubject("kube-system", "coredns"), nil, Options{IncludeSystem: true}, 2},
+	} {
+		r := clusterRole("reader", app)
+		tc.edit(&r)
+		s := rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{r}, ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("readers", "reader", tc.who)}}
+		if got := Analyze(s, tc.usage, w, tc.opts).Young; got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A snapshot with no managedFields at all, as kubectl writes one by default,
 // is told apart from one in which some object lacks them.
 func TestUntrackedSnapshot(t *testing.T) {
@@ -139,29 +177,36 @@ func TestUntrackedSnapshot(t *testing.T) {
 }
 
 // A plan leaves alone a binding that changed inside the window or may have.
-// Another window settles only the first.
+// Another window settles only the first, and without an idle threshold no
+// other window comes, so the advice names the flag.
 func TestPlanKeepsBindingsThatMayHaveChanged(t *testing.T) {
 	w := window()
-	const again = "generate again once a whole window has passed"
+	const (
+		flag  = "a plan without --idle reads the whole window, where that never ends: once the log covers 7 days since, pass --idle 168h to judge the last 7 days alone"
+		again = "generate again once a whole window has passed"
+	)
 	for name, tc := range map[string]struct {
 		fields []metav1.ManagedFieldsEntry
+		idle   time.Duration
 		why    string
-		again  bool
+		advice string
 	}{
-		"changed inside the window": {[]metav1.ManagedFieldsEntry{rbactest.Entry(w.End.Add(-time.Hour), "rules")}, "ClusterRole reader last changed at", true},
-		"no managedFields":          {nil, "ClusterRole reader has no managedFields", false},
-		"no time":                   {[]metav1.ManagedFieldsEntry{rbactest.Entry(time.Time{}, "rules")}, "ClusterRole reader has no time for its rules", false},
+		"changed inside the window":      {[]metav1.ManagedFieldsEntry{rbactest.Entry(w.End.Add(-time.Hour), "rules")}, 0, "ClusterRole reader last changed at", flag},
+		"changed, and an idle threshold": {[]metav1.ManagedFieldsEntry{rbactest.Entry(w.End.Add(-time.Hour), "rules")}, 24 * time.Hour, "ClusterRole reader last changed at", again},
+		"no managedFields":               {nil, 0, "ClusterRole reader has no managedFields", ""},
+		"no time":                        {[]metav1.ManagedFieldsEntry{rbactest.Entry(time.Time{}, "rules")}, 0, "ClusterRole reader has no time for its rules", ""},
 	} {
 		r := clusterRole("reader", podsRead)
 		r.ManagedFields = tc.fields
 		s := rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{r}, RoleBindings: []rbacv1.RoleBinding{roleBinding("app", "readers", "reader", userSubject("alice"))}}
-		p := Generate(s, []rbac.Usage{use(alice, "get", "", "pods", "app")}, w, Options{}, []rbac.Subject{alice})[0]
+		p := Generate(s, []rbac.Usage{use(alice, "get", "", "pods", "app")}, w, Options{Idle: tc.idle}, []rbac.Subject{alice})[0]
 		if len(p.Leave)+len(p.Roles)+len(p.Dropped) != 0 || len(p.Keep) != 1 {
 			t.Errorf("%s: the plan changes something: %+v", name, p)
 			continue
 		}
-		if why := p.Keep[0].Why; !strings.HasPrefix(why, tc.why) || strings.Contains(why, again) != tc.again {
-			t.Errorf("%s: kept because %q, want %q, with advice to generate again %v", name, why, tc.why, tc.again)
+		why := p.Keep[0].Why
+		if _, advice, _ := strings.Cut(why, "; "); !strings.HasPrefix(why, tc.why) || advice != tc.advice {
+			t.Errorf("%s: kept because %q, want %q, with the advice %q", name, why, tc.why, tc.advice)
 		}
 	}
 }

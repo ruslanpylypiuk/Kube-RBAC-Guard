@@ -65,7 +65,6 @@ func newMCP(args []string) (*mcp.Server, error) {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	in := inputFlags(fs)
 	all := fs.Bool("all-clusters", false, "answer for every cluster in the database, each by the RBAC its collector stored with --publish-snapshot; no Kubernetes API is asked")
-	idle := fs.Duration("idle", 0, "count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window)")
 	includeSystem := fs.Bool("include-system", false, "show control-plane subjects that are hidden by default")
 	allowWrites := fs.Bool("allow-writes", false, "let the client add and remove exceptions; it can otherwise only read")
 	if err := parseFlags(fs, args); err != nil {
@@ -78,8 +77,6 @@ func newMCP(args []string) (*mcp.Server, error) {
 	case err != nil:
 	case *all && set["rbac"] && *in.rbac != "stored":
 		err = fmt.Errorf("--rbac %s does not apply to --all-clusters, which reads the stored RBAC", *in.rbac)
-	case *idle < 0:
-		err = errors.New("--idle must not be negative")
 	default:
 		if *all {
 			in.all, *in.rbac = true, "stored"
@@ -89,7 +86,7 @@ func newMCP(args []string) (*mcp.Server, error) {
 	if err != nil {
 		return nil, usageError{"mcp", err}
 	}
-	src := &mcpSource{in: in, includeSystem: *includeSystem, idle: *idle}
+	src := &mcpSource{in: in, includeSystem: *includeSystem}
 	cfg := mcpserver.Config{Source: src, Version: buildVersion(), Public: src.public, Logf: log.Printf}
 	if !*all {
 		cfg.Cluster = *in.cluster
@@ -106,7 +103,6 @@ func newMCP(args []string) (*mcp.Server, error) {
 type mcpSource struct {
 	in            inputs
 	includeSystem bool
-	idle          time.Duration
 
 	// mu is held during a read, so calls at once wait for one read.
 	mu   sync.Mutex
@@ -147,12 +143,9 @@ func (s *mcpSource) read(ctx context.Context, cluster string) (*mcpRead, error) 
 	if r.loaded, err = s.of(cluster).load(ctx, "cannot answer"); err != nil {
 		return nil, err
 	}
-	whole := r.window
-	r.idle = s.idle
-	r.usage, r.older, r.window = analyze.Recent(r.usage, r.window, s.idle)
 	r.Result, r.Report = r.report(s.includeSystem)
 	if len(r.older) > 0 {
-		r.Earlier = analyze.Analyze(r.snap, r.older, whole, analyze.Options{IncludeSystem: s.includeSystem}).Findings
+		r.Earlier = analyze.Analyze(r.snap, r.older, r.whole, analyze.Options{IncludeSystem: s.includeSystem}).Findings
 	}
 	s.last = r
 	return r, nil
@@ -176,7 +169,7 @@ func (s *mcpSource) Plan(ctx context.Context, cluster string, id rbac.Subject) (
 		return mcpserver.Plan{}, err
 	}
 	var yaml bytes.Buffer
-	err = report.WritePlansYAML(&yaml, report.BuildPlans(r.window, []rbac.Plan{p}, defaultPlanFile))
+	err = report.WritePlansYAML(&yaml, report.BuildPlans(r.window, r.idle, []rbac.Plan{p}, defaultPlanFile))
 	return mcpserver.Plan{Analysis: r.Analysis, Plan: p, YAML: yaml.String()}, err
 }
 
