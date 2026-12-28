@@ -236,7 +236,12 @@ kuberbacguard report --cluster prod --db rbac.db --snapshot-file rbac.yaml
 
 # Include control-plane subjects, hidden by default
 kuberbacguard report --cluster prod --db rbac.db --include-system
+
+# Judge by the last 7 days alone, as the web UI does
+kuberbacguard report --cluster prod --db rbac.db --idle 168h
 ```
+
+Without `--idle`, `report` and `generate` read the whole stored window. A permission that is new inside it then reads `Unobservable` for good, and a confidence line counts what that keeps from `Unused`. With `--idle 168h` it is judged once it has been held for 7 days. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
 
 `report` and `generate` propose nothing when the audit log ends more than `--max-audit-lag` (default 15m) before RBAC was read: a grant added or first used since then is not in the log, so it would read `Unused`. The report says so first, and every permission that would read `Unused` reads `Unobservable`. Run `collect` to catch up, or raise the limit to accept the lag; in EKS mode, raise it with `--settle`. `serve` applies the same limit at each read. A snapshot from `--snapshot-file` has no time it was read at, so no lag is checked, and the report's confidence lines name the log's end instead.
 
@@ -481,7 +486,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [x] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button
 - [x] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), a fleet overview as its landing screen (6.15), and the chart for it (6.16), all done ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view))
-- [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done: the collector records when it first read each rule and subject, and one that is new inside the window reads `Unobservable` by itself. The web UI says from which day it can be judged. Still to do: `--idle` on `report` and `generate` ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
+- [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done: the collector records when it first read each rule and subject, and one that is new inside the window reads `Unobservable` by itself. `--idle` on `report` and `generate` judges it once it is older than the threshold, and the web UI says from which day it can be judged ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
 
 &nbsp;
 

@@ -147,6 +147,14 @@ out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess')
 		}
 	}
 
+	// The report on the whole window counts what the page calls new.
+	whole, fresh := in.View(0), 0
+	runModel(t, whole, `out(view.report.subjects.flatMap(s => s.bindings).flatMap(b => b.rules).flatMap(r => r.permissions).filter(M.newOf).length);`, &fresh)
+	if line := fmt.Sprintf("%d permission reads Unobservable because its role or binding was created or changed inside the 40d window.", fresh); fresh != 1 ||
+		!slices.ContainsFunc(whole.Report.Confidence, func(c string) bool { return strings.HasPrefix(c, line) }) {
+		t.Errorf("the page calls %d new, the report says %q", fresh, whole.Report.Confidence)
+	}
+
 	// A day that is over reads as today: the whole window, which never judges
 	// it, says from when the default threshold does.
 	added = end.Add(-20 * day)

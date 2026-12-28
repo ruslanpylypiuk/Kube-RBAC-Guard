@@ -59,5 +59,5 @@ func (s *Server) servePlan(w http.ResponseWriter, r *http.Request) {
 	file := p.Name + ".yaml"
 	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+file+`"`)
-	_ = report.WritePlansYAML(w, report.BuildPlans(window, []rbac.Plan{p}, file))
+	_ = report.WritePlansYAML(w, report.BuildPlans(window, idle, []rbac.Plan{p}, file))
 }

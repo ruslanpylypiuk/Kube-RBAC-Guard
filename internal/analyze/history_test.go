@@ -147,7 +147,7 @@ func historyProblems(c cluster, usage []rbac.Usage, w rbac.Window, excs []rbac.E
 	key := func(s rbac.Subject, ref rbac.GrantRef, p rbac.Permission) id {
 		return id{grantID{s, ref}, rbac.Permission{Verb: p.Verb, APIGroup: p.APIGroup, Resource: p.Resource, NonResourceURL: p.NonResourceURL}}
 	}
-	isNew := map[id]bool{}
+	isNew, young := map[id]bool{}, 0
 	for fi, f := range res.Findings {
 		was := old.Findings[fi]
 		for pi, p := range f.Permissions {
@@ -170,6 +170,9 @@ func historyProblems(c cluster, usage []rbac.Usage, w rbac.Window, excs []rbac.E
 				continue
 			}
 			unseen++
+			if before.Verdict == rbac.Unused && p.HeldSince.By != rbac.ByNone {
+				young++
+			}
 			isNew[key(f.Grant.Subject, f.Grant.Ref(), p)] = true
 			if f.Verdict == rbac.Unused || f.Verdict == rbac.Redundant || f.Verdict == rbac.Excepted {
 				bad("%s: its rule reads %s", name, f.Verdict)
@@ -186,6 +189,9 @@ func historyProblems(c cluster, usage []rbac.Usage, w rbac.Window, excs []rbac.E
 				}
 			}
 		}
+	}
+	if res.Young != young {
+		bad("%d permissions are counted as young, want the %d dated ones that read Unused when old", res.Young, young)
 	}
 	for list, rows := range map[string][]rbac.RiskRow{"Remove": res.Risks.Remove, "Narrow": res.Risks.Narrow} {
 		for _, r := range rows {
@@ -456,7 +462,7 @@ func TestSubjectAddedToAnOldBinding(t *testing.T) {
 			t.Errorf("removals %+v, want the old subject alone", res.Removals)
 		}
 		plan := Generate(tc.now.snapshot(), nil, w, Options{Dates: &dates}, []rbac.Subject{res.Findings[len(res.Findings)-1].Grant.Subject, sa("demo", "late")})
-		if p := plan[1]; len(p.Keep) != 1 || !strings.HasSuffix(p.Keep[0].Why, "; generate again once a whole window has passed") || len(p.Leave)+len(p.Roles) > 0 {
+		if p := plan[1]; len(p.Keep) != 1 || !strings.HasSuffix(p.Keep[0].Why, "pass --idle 168h to judge the last 7 days alone") || len(p.Leave)+len(p.Roles) > 0 {
 			t.Errorf("the plan of the new subject: %+v", p)
 		}
 	}

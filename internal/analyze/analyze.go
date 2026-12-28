@@ -102,6 +102,12 @@ type Result struct {
 	Untracked bool
 	// Dating is what the dates of the grants rest on.
 	Dating Dating
+	// Idle is Options.Idle.
+	Idle time.Duration
+	// Young counts the permissions of Findings that would read Unused if
+	// they had been held for the whole window, and that a later window can
+	// judge. One that nothing dates is not among them.
+	Young int
 	// Held is Options.Hold: why nothing is proposed.
 	Held []string
 }
@@ -160,6 +166,8 @@ type grantState struct {
 	implied map[concrete]impliedKind
 	// excepted holds, per tuple, the exception that keeps it, or nil.
 	excepted []*rbac.Exception
+	// young counts the tuples that only their date keeps from Unused.
+	young int
 	// dangers holds, per tuple, the catalogue entries it reaches.
 	dangers []danger
 	// hold is why a tuple that would read Unused does not, or "".
@@ -387,7 +395,8 @@ type pass struct {
 	rests     Dating
 	// unread is why the whole window cannot vouch for anything, if it cannot.
 	unread []string
-	// hold is Options.Hold.
+	// idle and hold are those of Options.
+	idle time.Duration
 	hold []string
 }
 
@@ -460,7 +469,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		st.whole, st.undated = reasons(whole), whole.undated
 		// A tuple has the reasons of the grant, and in place of the grant's date
 		// its own when that is later.
-		why := make([][]string, len(st.tuples))
+		why, age := make([][]string, len(st.tuples)), make([]string, len(st.tuples))
 		st.since = make([]rbac.Date, len(st.tuples))
 		rule := dates.rule(g, st.tuples)
 		for ti := range st.tuples {
@@ -468,7 +477,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			if rule != nil {
 				c = held.and(rule[ti])
 			}
-			why[ti], st.since[ti] = st.whole, c.since
+			why[ti], age[ti], st.since[ti] = st.whole, c.why, c.since
 			if c.why != whole.why {
 				why[ti] = reasons(c)
 			}
@@ -525,7 +534,14 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			st.tuples[ti].spots = blind(ti, st.tuples[ti])
 		}
 		// a subject's exceptions are stored under its key with no binding or role
-		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
+		keepers := slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}])
+		st.excepted = except(st, keepers)
+		for ti := range st.tuples {
+			if age[ti] != "" && st.since[ti].By != rbac.ByNone && st.hold == "" && st.uses[ti].count == 0 &&
+				slices.Equal(st.reasons(ti), age[ti:ti+1]) && st.keeper(ti, keepers) == nil {
+				st.young++
+			}
+		}
 		st.verdict, st.reason = classify(st)
 		st.dangers = dangers(st, func(ti int, t tuple) []string {
 			why := append(whys(blind(ti, t)), st.impliedReasons(t)...)
@@ -538,7 +554,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		states[gi] = st
 	}
 	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
-		untracked: untracked, rests: dates.rests(), unread: unread, hold: opts.Hold}
+		untracked: untracked, rests: dates.rests(), unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
@@ -552,13 +568,14 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	locations := locate(states, ps.aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap, coveredBy, !held)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Dating: ps.rests, Held: opts.Hold}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Dating: ps.rests, Idle: opts.Idle, Held: opts.Hold}
 	unreadNote := unreadNotes(w, usage)
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {
 			continue
 		}
+		res.Young += st.young
 		f := rbac.Finding{
 			Grant:         st.grant,
 			Verdict:       st.verdict,
@@ -615,19 +632,26 @@ type exceptionKey struct {
 }
 
 // except finds, for each tuple that is neither used nor unobservable, the
-// exception that keeps it. Of several, the one that lasts longest wins, so
-// the permission shows when it next becomes a removal candidate.
+// exception that keeps it.
 func except(st *grantState, candidates []*rbac.Exception) []*rbac.Exception {
 	out := make([]*rbac.Exception, len(st.tuples))
-	for ti, t := range st.tuples {
-		if st.uses[ti].count > 0 || len(st.reasons(ti)) > 0 {
-			continue
+	for ti := range st.tuples {
+		if st.uses[ti].count == 0 && len(st.reasons(ti)) == 0 {
+			out[ti] = st.keeper(ti, candidates)
 		}
-		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
-		for _, e := range candidates {
-			if e.Covers(st.grant, p) && (out[ti] == nil || lasts(e, out[ti])) {
-				out[ti] = e
-			}
+	}
+	return out
+}
+
+// keeper is the exception among candidates that covers tuple ti, or nil. Of
+// several, the one that lasts longest wins, so the permission shows when it
+// next becomes a removal candidate.
+func (st *grantState) keeper(ti int, candidates []*rbac.Exception) (out *rbac.Exception) {
+	t := st.tuples[ti]
+	p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
+	for _, e := range candidates {
+		if e.Covers(st.grant, p) && (out == nil || lasts(e, out)) {
+			out = e
 		}
 	}
 	return out

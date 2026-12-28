@@ -58,7 +58,7 @@ func runGenerate(ctx context.Context, args []string, stdout io.Writer) error {
 	if *out != "" && *format == "yaml" {
 		file = *out
 	}
-	ps := report.BuildPlans(l.window, plans, file)
+	ps := report.BuildPlans(l.window, l.idle, plans, file)
 	return writeOutput(*out, stdout, func(w io.Writer) error {
 		if *format == "json" {
 			return report.WritePlansJSON(w, ps)
