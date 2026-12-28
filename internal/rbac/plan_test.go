@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -38,7 +39,7 @@ func TestPlanNameIsAValidUniqueName(t *testing.T) {
 		if c.want == "" && (len(got) < 9 || got[len(got)-9] != '-') {
 			t.Errorf("PlanName(%v) = %q, which does not end in a hash", c.s, got)
 		}
-		for _, msg := range append(validation.IsDNS1123Subdomain(got), validation.IsValidLabelValue(got)...) {
+		for _, msg := range append(validation.IsDNS1123Subdomain(got), content.IsLabelValue(got)...) {
 			t.Errorf("PlanName(%v) = %q: %s", c.s, got, msg)
 		}
 		if other, ok := seen[got]; ok {
