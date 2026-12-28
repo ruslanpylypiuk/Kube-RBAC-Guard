@@ -26,14 +26,23 @@ import (
 
 const day = 24 * time.Hour
 
-// relabelled is when Role shared/reader of idleArgs last changed.
-var relabelled = fixtureEnd.Add(-10 * day)
-
 // idleArgs are the flags that read the fixture over a window of span, as of
 // its end. In it demo/excess last got pods 10 days before the end, when
 // something also wrote Role shared/reader, whose rule carol never used.
 func idleArgs(t *testing.T, span time.Duration) []string {
 	t.Helper()
+	snap, err := kube.ReadSnapshotFile(fixtureSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return idleArgsOf(t, filepath.Join(t.TempDir(), "kbg.db"), snap, fixtureEnd, span)
+}
+
+// idleArgsOf are idleArgs for the RBAC snap, with the fixture moved to end
+// and its usage in db.
+func idleArgsOf(t *testing.T, db string, snap rbac.Snapshot, end time.Time, span time.Duration) []string {
+	t.Helper()
+	relabelled, moved := end.Add(-10*day), end.Sub(fixtureEnd)
 	raw, err := os.ReadFile("../../internal/report/testdata/usage.json")
 	if err != nil {
 		t.Fatal(err)
@@ -45,13 +54,13 @@ func idleArgs(t *testing.T, span time.Duration) []string {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		t.Fatal(err)
 	}
-	in.Window.Start = fixtureEnd.Add(-span)
+	in.Window.Start, in.Window.End, in.Window.ClusterUID = end.Add(-span), end, "uid-a"
 	for i, u := range in.Usage {
+		in.Usage[i].FirstSeen, in.Usage[i].LastSeen = u.FirstSeen.Add(moved), u.LastSeen.Add(moved)
 		if u.Subject.Name == "excess" && u.Verb == "get" && u.CombinedResource() == "pods" {
 			in.Usage[i].FirstSeen, in.Usage[i].LastSeen = relabelled, relabelled
 		}
 	}
-	db := filepath.Join(t.TempDir(), "kbg.db")
 	st, err := store.Open(db)
 	if err != nil {
 		t.Fatal(err)
@@ -60,16 +69,12 @@ func idleArgs(t *testing.T, span time.Duration) []string {
 	if err := st.Flush(context.Background(), in.Usage, in.Window, rbac.Cursor{Source: "file"}); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := kube.ReadSnapshotFile(fixtureSnapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for i := range snap.Roles {
 		if r := &snap.Roles[i]; r.Namespace == "shared" && r.Name == "reader" {
 			r.ManagedFields = append(rbactest.Old("rules"), rbactest.Entry(relabelled, "metadata"))
 		}
 	}
-	now = func() time.Time { return fixtureEnd }
+	now = func() time.Time { return end }
 	loadSnapshot = func(context.Context, kubernetes.Interface) (rbac.Snapshot, error) { return snap, nil }
 	t.Cleanup(func() { now, loadSnapshot = time.Now, kube.LoadSnapshot })
 	return []string{"--db", db, "--cluster", "fixture", "--kubeconfig", writeFile(t, "kubeconfig", fakeKubeconfig)}
@@ -126,7 +131,63 @@ func youngLines(r report.Report) []string {
 // At one threshold report gives the page's view and generate the page's plan,
 // to the byte.
 func TestIdleReadsAsThePage(t *testing.T) {
-	args := idleArgs(t, 30*day)
+	unused := map[int]bool{}
+	for _, r := range readsAsThePage(t, idleArgs(t, 30*day)) {
+		unused[r.Summary.Unused] = true
+	}
+	if len(unused) < 3 {
+		t.Errorf("unused grants %v: the thresholds do not tell apart", unused)
+	}
+}
+
+// With a history both doubt a permission by its own date. The report counts one
+// that is new in an old role, and none of a role that only got a label. Once
+// the threshold starts after that date, both judge it.
+func TestIdleReadsAsThePageByTheHistory(t *testing.T) {
+	eachStore(t, func(t *testing.T, db string) {
+		was, err := kube.ReadSnapshotFile(fixtureSnapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grown := grownSnapshot(t)
+		// the store dates a read by its clock, or by a later end of the window
+		w, err := store.Open(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		for _, s := range []rbac.Snapshot{was, grown} {
+			o := w.Observe(t.Context(), store.RBACRead{Snapshot: store.Snapshot{Cluster: "fixture", RBAC: s}, ClusterUID: "uid-a", Began: time.Now(), Gap: time.Hour})
+			if o.History != nil {
+				t.Fatal(o.History)
+			}
+			time.Sleep(2 * time.Millisecond) // a step of SQLite's clock
+		}
+		reports := readsAsThePage(t, idleArgsOf(t, db, grown, time.Now().UTC().Add(10*day), 30*day))
+		for preset, want := range map[string]rbac.Verdict{"": rbac.Unobservable, "30d": rbac.Unobservable, "7d": rbac.Unused, "3d": rbac.Unused} {
+			r := reports[preset]
+			if p := ofPod(r, "patch"); p.Verdict != want || (p.HeldSince.By == rbac.ByRead) != (want == rbac.Unobservable) {
+				t.Errorf("idle %q: patch pods %+v, want %s", preset, p, want)
+			}
+			if got := verdictOf(t, r, "carol", "list", "configmaps"); got != rbac.Unused {
+				t.Errorf("idle %q: list configmaps of carol, whose role got a label, reads %s", preset, got)
+			}
+			line := ""
+			if preset == "" {
+				line = "1 permission reads Unobservable because its role or binding was created or changed inside the 30d window. " +
+					"A report without --idle reads the whole window, where that never ends: pass --idle 168h to judge the last 7 days alone."
+			}
+			if got := strings.Join(youngLines(r), "\n"); got != line {
+				t.Errorf("idle %q: confidence\n%q\nwant\n%q", preset, got, line)
+			}
+		}
+	})
+}
+
+// readsAsThePage compares report and generate with the page at each of its
+// thresholds, and returns the page's reports.
+func readsAsThePage(t *testing.T, args []string) map[string]report.Report {
+	t.Helper()
 	l := &ui.Loader{DB: args[1], Cluster: "fixture", Now: now, Logf: t.Logf,
 		Snapshot: func(ctx context.Context) (rbac.Snapshot, error) { return loadSnapshot(ctx, nil) }}
 	page := (&ui.Server{Config: ui.Config{Auth: auth.None{}, Refresh: time.Hour, MaxRBACAge: 15 * time.Minute, MaxAuditLag: 15 * time.Minute,
@@ -140,11 +201,11 @@ func TestIdleReadsAsThePage(t *testing.T) {
 		return rec.Body.String()
 	}
 	t.Chdir(t.TempDir())
-	unused := map[int]bool{}
+	reports := map[string]report.Report{}
 	for preset, idle := range map[string]string{"": "0", "3d": "72h", "7d": "168h", "30d": "720h"} {
 		got := idleReport(t, args, "--include-system", "--idle", idle)
 		want := decode[ui.View](t, get("/api/v1/view?idle="+preset)).Report
-		unused[got.Summary.Unused] = true
+		reports[preset] = want
 		// the page also marks users and groups it hides until asked
 		for _, r := range []report.Report{got, want} {
 			for i := range r.Subjects {
@@ -164,9 +225,7 @@ func TestIdleReadsAsThePage(t *testing.T) {
 			}
 		}
 	}
-	if len(unused) < 3 {
-		t.Errorf("unused grants %v: the thresholds do not tell apart", unused)
-	}
+	return reports
 }
 
 // A role written 10 days ago is judged again under a threshold of 7 days, and

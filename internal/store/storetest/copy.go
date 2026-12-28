@@ -35,6 +35,7 @@ type clusterState struct {
 	Stored     rbac.Window
 	Cursors    []rbac.Cursor
 	Exceptions []rbac.Exception
+	History    rbac.History
 	Clusters   []string
 }
 
@@ -60,6 +61,9 @@ func stateOfCluster(t *testing.T, target, cluster string) clusterState {
 	if s.Exceptions, err = r.Exceptions(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
+	if s.History, _, _, err = r.History(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
 	if s.Clusters, err = r.Clusters(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -82,9 +86,10 @@ func putExceptions(t *testing.T, target string, es ...rbac.Exception) {
 }
 
 // CopyKeepsEverything fills a database with two clusters from random
-// flushes, 2,500 more rows, cursor moves and exceptions, copies one cluster to another
-// database, and reads back the same usage, window, cursors and exceptions
-// from both, in the same order. The other cluster stays behind.
+// flushes, 2,500 more rows, cursor moves, exceptions and reads of the RBAC,
+// copies one cluster to another database, and reads back the same usage,
+// window, cursors, exceptions and history from both, in the same order. The
+// other cluster stays behind.
 func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 	ctx := context.Background()
 	src, dst := from(t), to(t)
@@ -101,6 +106,10 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 		}
 		for i := range 5 {
 			es = append(es, randomException(rng, pick, cluster, fmt.Sprintf("%s-%d", cluster, i)))
+		}
+		for i := range 10 {
+			began := time.Now().Add(time.Duration(i-10) * time.Minute)
+			observe(t, s, store.RBACRead{Snapshot: randomRBAC(rng, pick, cluster), ClusterUID: fmt.Sprintf("uid-%d", seq), Began: began, Gap: time.Hour})
 		}
 	}
 	// More rows than one statement of an import writes.
@@ -129,19 +138,28 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 		t.Fatalf("too little to copy: %d rows, %d cursors, %d exceptions, identity %q",
 			len(want.Usage), len(want.Cursors), len(want.Exceptions), want.Window.ClusterUID)
 	}
+	dates := map[rbac.Date]bool{}
+	for _, o := range want.History.Objects {
+		for _, g := range o.Dated {
+			dates[g.Since] = true
+		}
+	}
+	if len(dates) < 2 {
+		t.Fatalf("too little history to copy: %+v", want.History)
+	}
 	want.Clusters = []string{"prod"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("copy of %s in %s:\n %+v\nthe source:\n %+v", "prod", dst, got, want)
 	}
-	if other := stateOfCluster(t, dst, "other"); len(other.Usage) != 0 || len(other.Cursors) != 0 || len(other.Exceptions) != 0 {
+	if other := stateOfCluster(t, dst, "other"); len(other.Usage) != 0 || len(other.Cursors) != 0 || len(other.Exceptions) != 0 || !other.History.CheckedAt.IsZero() {
 		t.Fatalf("the other cluster was copied too: %+v", other)
 	}
 }
 
 // CopyRefusesATargetThatHoldsTheCluster copies into a database that holds
-// the cluster's window, into one that holds only an exception of it, and a
-// second time into one it copied to. Each is refused and leaves the target
-// as it was.
+// the cluster's window, into one that holds only an exception of it, into one
+// that holds only its history, and a second time into one it copied to. Each
+// is refused and leaves the target as it was.
 func CopyRefusesATargetThatHoldsTheCluster(t *testing.T, from, to NewDB) {
 	src := from(t)
 	if err := flushAs(t, open(t, src), uid, "1"); err != nil {
@@ -155,12 +173,16 @@ func CopyRefusesATargetThatHoldsTheCluster(t *testing.T, from, to NewDB) {
 	}
 	excepted := to(t)
 	putExceptions(t, excepted, exception("y", rbac.BindingScope(), time.Time{}))
+	// The SQL of 0.3.0's guide for a retired cluster leaves its history.
+	read := to(t)
+	folds(t, open(t, read), unpublished(granting(ownTime, "get"), time.Now()), store.ReadFolded)
+	execSQL(t, read, `DELETE FROM windows`)
 	copied := to(t)
 	if err := copyCluster(src, copied, "kind"); err != nil {
 		t.Fatal(err)
 	}
 
-	for name, dst := range map[string]string{"a window": flushed, "an exception": excepted, "a copy": copied} {
+	for name, dst := range map[string]string{"a window": flushed, "an exception": excepted, "a history": read, "a copy": copied} {
 		before := stateOfCluster(t, dst, "kind")
 		err := copyCluster(src, dst, "kind")
 		if err == nil {
@@ -189,6 +211,7 @@ func CopyThatFailsWritesNothing(t *testing.T, from, to NewDB) {
 		t.Fatal(err)
 	}
 	putExceptions(t, src, exception("x", rbac.BindingScope(), time.Time{}))
+	folds(t, open(t, src), unpublished(granting(ownTime, "get"), time.Now()), store.ReadFolded)
 	taken := exception("x", rbac.BindingScope(), time.Time{})
 	taken.Cluster = "prod"
 	putExceptions(t, dst, taken)
@@ -205,19 +228,79 @@ func CopyThatFailsWritesNothing(t *testing.T, from, to NewDB) {
 	}
 }
 
-// ExportReadsOneMoment exports 200 times while a writer flushes in a loop.
-// Each flush adds one request and one counted event, and saves the cursor at
-// the number of flushes so far, so in every export the cursor, the counts and
-// the window agree.
+// CopiedHistoryGoesOn copies a history and has the cluster's collector read
+// the same RBAC in the target. The read is watched when it began within the
+// gap after the last one in the source. Later, or when the target's clock is
+// an hour behind the source's, it ends an unread stretch: it is not dropped,
+// and no date stays later than its own.
+func CopiedHistoryGoesOn(t *testing.T, from, to NewDB) {
+	for _, c := range []struct {
+		name string
+		last time.Duration // from now to the last read in the source
+		want store.ReadResult
+	}{
+		{"moved in 5 minutes", -5 * time.Minute, store.ReadUnchanged},
+		{"moved in 20 minutes", -20 * time.Minute, store.ReadFolded},
+		{"to a clock an hour behind", time.Hour, store.ReadFolded},
+	} {
+		src, dst := from(t), to(t)
+		last := time.Now().Add(c.last)
+		// A role written just before the last read, by the clock of the source.
+		snap := granting(last.Truncate(time.Second), "get")
+		folds(t, open(t, src), unpublished(snap, last), store.ReadFolded)
+		was, _ := historyOf(t, src, "kind")
+		if err := copyCluster(src, dst, "kind"); err != nil {
+			t.Fatal(err)
+		}
+		folds(t, open(t, dst), unpublished(snap, time.Now()), c.want)
+		h, age := historyOf(t, dst, "kind")
+		if age < 0 || age > time.Minute {
+			t.Errorf("%s: the history was checked %v ago, want the read just made", c.name, age)
+		}
+		if broken := h.Unbroken.At.After(was.Unbroken.At); broken != (c.want == store.ReadFolded) {
+			t.Errorf("%s: unbroken since %v, was %v", c.name, h.Unbroken, was.Unbroken)
+		}
+		get := heldSince(h, "get")
+		if c.last < 0 && get != heldSince(was, "get") {
+			t.Errorf("%s: get is held since %v, was %v", c.name, get, heldSince(was, "get"))
+		}
+		if c.last > 0 && get != h.Unbroken {
+			t.Errorf("%s: get is held since %v, want the read of %v", c.name, get, h.Unbroken)
+		}
+	}
+}
+
+// ExportReadsOneMoment exports 200 times while a collector flushes and folds
+// in a loop. Each flush adds one request and one counted event, and saves the
+// cursor at the number of flushes so far, so in every export the cursor, the
+// counts and the window agree. The fold after it finds a verb of its own. The
+// history of every export, read from a copy, is whole, and the one folded after
+// the last flush in it or after the flush before.
 func ExportReadsOneMoment(t *testing.T, newDB NewDB) {
 	ctx := context.Background()
 	target := newDB(t)
 	w := open(t, target)
-	flush := func(i int) error {
-		return w.Flush(ctx, []rbac.Usage{usage([]string{"get", "list", "watch"}[i%3], 1, t0.Add(time.Duration(i)*time.Second))},
-			rbac.Window{Cluster: "kind", ClusterUID: uid, EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a", Position: []byte(strconv.Itoa(i + 1))})
+	r, err := store.OpenReadOnly(target)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := flush(0); err != nil {
+	defer r.Close()
+	var folded []rbac.History
+	collect := func(i int) error {
+		err := w.Flush(ctx, []rbac.Usage{usage([]string{"get", "list", "watch"}[i%3], 1, t0.Add(time.Duration(i)*time.Second))},
+			rbac.Window{Cluster: "kind", ClusterUID: uid, EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a", Position: []byte(strconv.Itoa(i + 1))})
+		if err != nil {
+			return err
+		}
+		time.Sleep(clockStep)
+		if o := w.Observe(ctx, unpublished(granting(ownTime, "get", strconv.Itoa(i)), time.Now())); o.Result != store.ReadFolded {
+			return fmt.Errorf("fold %d: %s, %w", i, o.Result, o.History)
+		}
+		h, _, _, err := r.History(ctx, "kind")
+		folded = append(folded, h)
+		return err
+	}
+	if err := collect(0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -231,7 +314,7 @@ func ExportReadsOneMoment(t *testing.T, newDB NewDB) {
 				return
 			default:
 			}
-			if err := flush(i); err != nil {
+			if err := collect(i); err != nil {
 				done <- err
 				return
 			}
@@ -240,6 +323,7 @@ func ExportReadsOneMoment(t *testing.T, newDB NewDB) {
 	const exports = 200
 	var torn []string
 	var first, last int64
+	var taken []store.Export
 	for n := range exports {
 		x, err := store.ExportCluster(ctx, target, "kind")
 		if err != nil {
@@ -261,10 +345,23 @@ func ExportReadsOneMoment(t *testing.T, newDB NewDB) {
 			first = requests
 		}
 		last = requests
+		taken = append(taken, x)
 	}
 	close(stop)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	copies := SQLite(t)
+	for n, x := range taken {
+		flushes := x.Window.EventsCounted
+		x.Window.Cluster, x.Usage = fmt.Sprintf("export-%d", n), nil
+		if err := store.ImportCluster(ctx, copies, x); err != nil {
+			t.Fatal(err)
+		}
+		h, _ := historyOf(t, copies, x.Window.Cluster)
+		if !reflect.DeepEqual(h, folded[flushes-1]) && (flushes == 1 || !reflect.DeepEqual(h, folded[flushes-2])) {
+			torn = append(torn, fmt.Sprintf("export %d: after %d flushes, the history %+v", n, flushes, h))
+		}
 	}
 	if len(torn) > 0 {
 		t.Fatalf("%d of %d exports tore across flushes, the first: %s", len(torn), exports, torn[0])

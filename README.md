@@ -241,7 +241,7 @@ kuberbacguard report --cluster prod --db rbac.db --include-system
 kuberbacguard report --cluster prod --db rbac.db --idle 168h
 ```
 
-Without `--idle`, `report` and `generate` read the whole stored window. A role or binding that changed inside it, if only by a label in a Helm upgrade, then reads `Unobservable` for good, and a confidence line counts what that keeps from `Unused`. With `--idle 168h` it is judged again once the change is 7 days old. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
+Without `--idle`, `report` and `generate` read the whole stored window. A permission that is new inside it then reads `Unobservable` for good, and a confidence line counts what that keeps from `Unused`. With `--idle 168h` it is judged once it has been held for 7 days. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
 
 `report` and `generate` propose nothing when the audit log ends more than `--max-audit-lag` (default 15m) before RBAC was read: a grant added or first used since then is not in the log, so it would read `Unused`. The report says so first, and every permission that would read `Unused` reads `Unobservable`. Run `collect` to catch up, or raise the limit to accept the lag; in EKS mode, raise it with `--settle`. `serve` applies the same limit at each read. A snapshot from `--snapshot-file` has no time it was read at, so no lag is checked, and the report's confidence lines name the log's end instead.
 
@@ -454,7 +454,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 | Kubelet endpoints (`nodes/metrics`, `nodes/log`, ...) | A SubjectAccessReview with no body | Unobservable |
 | Non-resource URLs such as `/metrics` behind kube-rbac-proxy, controller-runtime, the scheduler or controller-manager | A SubjectAccessReview from that server, without the path | Unobservable unless the subject requested the URL itself |
 | A binding or role created inside the window | Nothing from before it existed | Unobservable, with how long it existed |
-| A rule or a subject added inside the window to an older role or binding | Nothing from before it was added, and Kubernetes does not date it | Unobservable, by the time of the object's last change. [Some changes are missed](docs/internals/verdicts.md#when-a-grant-last-changed) |
+| A rule or a subject added inside the window to an older role or binding | Nothing from before it was added, and Kubernetes does not date it | Unobservable, by the date of the collector's read that found it. What the role or binding granted before is judged as usual. [What no read shows](docs/internals/verdicts.md#when-a-grant-last-changed) |
 | The log unread for more than half of the window | Nothing from the gaps | Unobservable. A shorter gap is a Confidence line |
 | Controllers and other clients that watch | Only `watch`, if none restarted in the window, though they `list` first at startup | Never calls `list` unused where the same identity watches. Keeps it when narrowing |
 | Rules with `resourceNames` | Object names | Matched by name. Unobservable if names were not recorded all window |
@@ -486,7 +486,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 4.** Dangerous-permission catalogue, so risky and unused grants come first, each with the safe action
 - [x] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button
 - [x] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), a fleet overview as its landing screen (6.15), and the chart for it (6.16), all done ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view))
-- [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done (7.1): a grant whose role or binding changed inside the window, by its `managedFields`, reads `Unobservable`. A later write can set that time back, so still to do: `--idle` on `report` and `generate`, and a history in which the collector records when it first read each rule and subject ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
+- [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done: the collector records when it first read each rule and subject, and one that is new inside the window reads `Unobservable` by itself. `--idle` on `report` and `generate` judges it once it is older than the threshold. Still to do: the dates on the web UI's page ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
 
 &nbsp;
 

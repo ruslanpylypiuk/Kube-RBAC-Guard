@@ -59,6 +59,7 @@ func TestCopyRefusesATargetThatHoldsTheCluster(t *testing.T) {
 	eachPair(t, storetest.CopyRefusesATargetThatHoldsTheCluster)
 }
 func TestCopyThatFailsWritesNothing(t *testing.T) { eachPair(t, storetest.CopyThatFailsWritesNothing) }
+func TestCopiedHistoryGoesOn(t *testing.T)        { eachPair(t, storetest.CopiedHistoryGoesOn) }
 func TestExportReadsOneMoment(t *testing.T)       { each(t, storetest.ExportReadsOneMoment) }
 func TestCopyMakesKeysText(t *testing.T)          { each(t, storetest.CopyMakesKeysText) }
 func TestCopyLeavesTheSnapshotBehind(t *testing.T) {
@@ -95,6 +96,7 @@ func TestHistoryOfAnotherClusterIsRefused(t *testing.T) {
 }
 func TestMisdatedHistoryIsNotFrozen(t *testing.T) { each(t, storetest.MisdatedHistoryIsNotFrozen) }
 func TestLabelAloneIsAFold(t *testing.T)          { each(t, storetest.LabelAloneIsAFold) }
+func TestUsageAfterDatesTheRBAC(t *testing.T)     { each(t, storetest.UsageAfterDatesTheRBAC) }
 
 // The flush keeps its promises beside another collector of the cluster that
 // writes the history in a loop.

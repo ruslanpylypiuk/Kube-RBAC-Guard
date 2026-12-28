@@ -272,16 +272,18 @@ func (f *Fleet) fetch(ctx context.Context, cluster string) (Inputs, error) {
 	}
 	defer st.Close()
 	var stored store.StoredSnapshot
-	in.Usage, in.Window, err = store.UsageAfter(ctx, st, cluster, func(ctx context.Context) (err error) {
+	d, err := store.UsageAfter(ctx, st, cluster, func(ctx context.Context) (store.CurrentRBAC, error) {
 		var found bool
+		var err error
 		if stored, found, err = st.Snapshot(ctx, cluster); err == nil && !found {
 			err = &readError{what: "the cluster's RBAC", err: errors.New(noStoredRBAC)}
 		}
-		return err
+		return store.CurrentRBAC{Snapshot: stored.RBAC, CheckedAt: stored.CheckedAt}, err
 	})
 	if err != nil {
 		return Inputs{}, dbError(f.DB, err)
 	}
+	in.Usage, in.Window, in.Dates = d.Usage, d.Window, d.Dates
 	if in.Window.EventsCounted == 0 {
 		return in, nil
 	}

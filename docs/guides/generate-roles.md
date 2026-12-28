@@ -15,7 +15,7 @@ Name a user as `User:<name>`. A Group has no plan, because only a User or a Serv
 
 To plan for every User and ServiceAccount that would lose a permission, use `--all`. The web UI writes the same plan: select an identity and click **Generate roles**.
 
-To plan by the last days alone, add `--idle`, such as `--idle 168h` for 7 days. The plan then drops what was last used before that, and it can replace a binding whose role changed longer ago than that, as after a chart upgrade. The first comment of the file names the threshold. At the same threshold the web UI writes the same plan. [Judge the last days alone](review-a-report.md#judge-the-last-days-alone) says when to use it.
+To plan by the last days alone, add `--idle`, such as `--idle 168h` for 7 days. The plan then drops what was last used before that, and it can replace a binding that was created inside the window but longer ago than that. The first comment of the file names the threshold. At the same threshold the web UI writes the same plan. [Judge the last days alone](review-a-report.md#judge-the-last-days-alone) says when to use it.
 
 ## Read what it drops
 

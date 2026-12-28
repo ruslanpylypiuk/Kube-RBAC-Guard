@@ -569,6 +569,10 @@ type Permission struct {
 	Verdict        Verdict `json:"verdict"`
 	Count          int64   `json:"count"`
 	Reason         string  `json:"reason,omitempty"`
+	// HeldSince is set when the permission is Unobservable for its date, and
+	// is that date. It can be judged once the window starts after it. A date
+	// with no time is after every start.
+	HeldSince Date `json:"heldSince,omitzero"`
 	// Exception is the ID of the exception that keeps an Excepted permission.
 	Exception string `json:"exception,omitempty"`
 	// Risk is the most dangerous catalogue entry the permission reaches,

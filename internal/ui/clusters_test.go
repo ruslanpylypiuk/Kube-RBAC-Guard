@@ -71,8 +71,11 @@ func (ft *fleetTest) publish(t *testing.T, name string) {
 	ft.publishRBAC(t, name, snapshotYAML)
 }
 
+// publishRBAC stores the RBAC as if the cluster had always had it: with the
+// history it replaces, what is new in it would read Unobservable.
 func (ft *fleetTest) publishRBAC(t *testing.T, name, yaml string) {
 	t.Helper()
+	ft.exec(t, `DELETE FROM history WHERE cluster = ?`, name)
 	snap, err := rbactest.ParseSnapshot([]byte(yaml))
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +93,7 @@ func (ft *fleetTest) pass(t *testing.T, d time.Duration) {
 	t.Helper()
 	ft.c.add(d)
 	ft.exec(t, `UPDATE snapshots SET checked_at = checked_at - ?`, d.Nanoseconds())
+	ft.exec(t, `UPDATE history SET checked_at = checked_at - ?1, from_at = from_at - ?1, unbroken_at = unbroken_at - ?1`, d.Nanoseconds())
 }
 
 func (ft *fleetTest) exec(t *testing.T, query string, args ...any) {
