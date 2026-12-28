@@ -404,6 +404,59 @@ func TestAggregatedRoleIsDatedAsRead(t *testing.T) {
 	}
 }
 
+// numbered is a rule of n atoms, all on pods in n API groups.
+func numbered(n int) rbacv1.PolicyRule {
+	r := pods("get")
+	r.APIGroups = make([]string, n)
+	for i := range r.APIGroups {
+		r.APIGroups[i] = fmt.Sprintf("group-%d", i)
+	}
+	return r
+}
+
+// A role whose lists are long means more atoms than a collector has memory
+// for. One that did not change is not expanded, whatever its size.
+func TestObjectAboveTheBoundIsDatedAsAWhole(t *testing.T) {
+	long := make([]string, 60_000)
+	for i := range long {
+		long[i] = fmt.Sprint(i)
+	}
+	billions := rbacv1.PolicyRule{Verbs: long, APIGroups: long, Resources: long, ResourceNames: long}
+
+	for name, tc := range map[string]struct {
+		was, is rbacv1.PolicyRule
+		kept    bool
+	}{
+		"at the bound":     {numbered(maxAtoms - 1), numbered(maxAtoms), true},
+		"grows past it":    {numbered(maxAtoms), numbered(maxAtoms + 1), false},
+		"shrinks below it": {numbered(maxAtoms + 1), numbered(maxAtoms), false},
+		"billions":         {pods("get"), billions, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			own := ownAt(-600)
+			h := folded(t, History{}, readAt(0, role(own, tc.was)))
+			if got := folded(t, h, readAt(5, role(own, tc.was))).Objects[0].Dated; len(got) != 1 || got[0].Since != dated(ByOwn, -600) {
+				t.Errorf("an unchanged role has %d groups, the first since %v", len(got), got[0].Since)
+			}
+
+			watched := folded(t, h, readAt(5, role(ownAt(4), tc.is))).Objects[0].Dated
+			if tc.kept {
+				if len(watched) != 2 || watched[0].Since != dated(ByOwn, -600) || watched[1].Since != dated(ByRead, 5) {
+					t.Errorf("%d groups, the first since %v; want the old atoms with their date and the new one", len(watched), watched[0].Since)
+				}
+			} else if len(watched) != 1 || watched[0].Since != dated(ByRead, 5) {
+				t.Errorf("%d groups, the first since %v; want one of this read", len(watched), watched[0].Since)
+			}
+
+			// The same own time, or the unread stretch alone would date it anew.
+			unread := folded(t, h, readAt(60, role(own, tc.is))).Objects[0].Dated
+			if len(unread) != 1 || unread[0].Since != dated(ByUnread, 60) {
+				t.Errorf("after an unread stretch %d groups, the first since %v", len(unread), unread[0].Since)
+			}
+		})
+	}
+}
+
 func TestReadOf(t *testing.T) {
 	s := Snapshot{
 		Roles: []rbacv1.Role{{ObjectMeta: metav1.ObjectMeta{Namespace: "b", Name: "r", UID: "1"}}, {ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "r", UID: "2"}},
@@ -570,4 +623,77 @@ func BenchmarkFold(b *testing.B) {
 			list(5)
 		}
 	})
+}
+
+// A reader judges by the history with its own read folded in. The history's
+// last read was at minute 10 and its collector reads every 5 minutes.
+func TestReadBy(t *testing.T) {
+	old := ownAt(-600)
+	snapshot := func(changed int, verbs ...string) Snapshot {
+		m := metav1.ObjectMeta{Namespace: "demo", Name: "grows", UID: "1", ManagedFields: []metav1.ManagedFieldsEntry{entry(minute(changed), `{"f:rules":{}}`)}}
+		return Snapshot{Roles: []rbacv1.Role{{ObjectMeta: m, Rules: []rbacv1.PolicyRule{pods(verbs...)}}}}
+	}
+	stored := folded(t, History{}, readAt(5, role(old, pods("get"))), readAt(10, role(old, pods("get", "list"))))
+	stored.Gap = GapFor(5 * time.Minute)
+	daily := stored
+	daily.Gap = 24 * time.Hour
+	own, second, reader := dated(ByOwn, -600), dated(ByRead, 10), Date{By: ByReader}
+	for _, tc := range []struct {
+		name  string
+		h     History
+		snap  Snapshot
+		began int           // of the read
+		age   time.Duration // of the history
+		want  map[string]Date
+		// broken is set when nobody watched the time before the read.
+		broken bool
+		gap    time.Duration
+	}{
+		{"the snapshot of the history's last read", stored, snapshot(-600, "get", "list"), 10, time.Hour,
+			map[string]Date{"get": own, "list": second}, false, stored.Gap},
+		{"a read right after it", stored, snapshot(-600, "get", "list"), 12, 2 * time.Minute,
+			map[string]Date{"get": own, "list": second}, false, stored.Gap},
+		{"one that finds more and a new time", stored, snapshot(11, "get", "list", "watch"), 12, 2 * time.Minute,
+			map[string]Date{"get": own, "list": second, "watch": reader}, false, stored.Gap},
+		{"an older snapshot, which has what is gone and lacks what is new", stored, snapshot(-600, "get", "watch"), 5, time.Minute,
+			map[string]Date{"get": own, "watch": reader}, false, stored.Gap},
+		{"a collector folded while the reader read", stored, snapshot(-600, "get"), 9, 0,
+			map[string]Date{"get": own}, false, stored.Gap},
+		{"past the gap, and nothing changed", stored, snapshot(-600, "list", "get"), 40, 30 * time.Minute,
+			map[string]Date{"get": own, "list": second}, true, stored.Gap},
+		{"past the gap, and its time moved", stored, snapshot(20, "get", "list"), 40, 30 * time.Minute,
+			map[string]Date{"get": reader, "list": reader}, true, stored.Gap},
+		{"past the gap, and it grew under the same time", stored, snapshot(-600, "get", "list", "watch"), 40, 30 * time.Minute,
+			map[string]Date{"get": reader, "list": reader, "watch": reader}, true, stored.Gap},
+		{"a stored gap of a day counts as an hour", daily, snapshot(20, "get", "list"), 71, 61 * time.Minute,
+			map[string]Date{"get": reader, "list": reader}, true, time.Hour},
+		{"and within the hour", daily, snapshot(20, "get", "list"), 70, time.Hour,
+			map[string]Date{"get": own, "list": second}, false, time.Hour},
+		{"a history dated after the database's time", stored, snapshot(8, "get", "list"), 9, -time.Minute,
+			map[string]Date{"get": reader, "list": reader}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := body(t, tc.h)
+			got := tc.h.ReadBy(tc.snap, minute(tc.began), tc.age)
+			if body(t, tc.h) != before {
+				t.Error("ReadBy changed the history")
+			}
+			for _, v := range []string{"get", "list", "watch"} {
+				want, ok := tc.want[v]
+				if !ok {
+					want = Date{By: ByNone}
+				}
+				if since := got.Held(grows, ResourceAtom{Verb: v, Resource: "pods"}); since != want {
+					t.Errorf("%s is held since %v, want %v", v, since, want)
+				}
+			}
+			unbroken := tc.h.Unbroken
+			if tc.broken {
+				unbroken = reader
+			}
+			if got.From != tc.h.From || got.Unbroken != unbroken || got.Gap != tc.gap {
+				t.Errorf("from %v, unbroken %v, gap %v; want %v, %v, %v", got.From, got.Unbroken, got.Gap, tc.h.From, unbroken, tc.gap)
+			}
+		})
+	}
 }

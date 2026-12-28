@@ -40,6 +40,10 @@ type Options struct {
 	// grant is Unused or Redundant, and nothing is removed, narrowed or
 	// planned. The caller has the clock and sets it.
 	Hold []string
+	// Dates are since when the snapshot grants what it grants: the cluster's
+	// history with the read that gave the snapshot folded in. Without them the
+	// objects date themselves.
+	Dates *rbac.History
 }
 
 // Recent keeps the usage last seen within idle of covered time before the
@@ -93,8 +97,17 @@ type Result struct {
 	// nothing yet, so no finding shows them.
 	Dangling []rbac.DanglingBinding
 	// Untracked is set when no object of the snapshot has managedFields, as
-	// in a file kubectl wrote without them. Nothing reads Unused then.
+	// in a file kubectl wrote without them, and no collector dates them.
+	// Nothing reads Unused then.
 	Untracked bool
+	// Dating is what the dates of the grants rest on.
+	Dating Dating
+	// Idle is Options.Idle.
+	Idle time.Duration
+	// Young counts the permissions of Findings that would read Unused if
+	// they had been held for the whole window, and that a later window can
+	// judge. One that nothing dates is not among them.
+	Young int
 	// Held is Options.Hold: why nothing is proposed.
 	Held []string
 }
@@ -141,6 +154,9 @@ type grantState struct {
 	tuples []tuple
 	// whole are the reasons the log cannot vouch for any tuple of the grant.
 	whole []string
+	// since holds, per tuple, the date for which the log cannot vouch for it,
+	// or the zero Date.
+	since []rbac.Date
 	// undated is set when one of whole is that Kubernetes does not date the
 	// grant, which waiting does not cure.
 	undated bool
@@ -150,6 +166,8 @@ type grantState struct {
 	implied map[concrete]impliedKind
 	// excepted holds, per tuple, the exception that keeps it, or nil.
 	excepted []*rbac.Exception
+	// young counts the tuples that only their date keeps from Unused.
+	young int
 	// dangers holds, per tuple, the catalogue entries it reaches.
 	dangers []danger
 	// hold is why a tuple that would read Unused does not, or "".
@@ -372,11 +390,13 @@ type pass struct {
 	groupsOf   map[string][]string
 	aggregated map[string]bool
 	bootstrap  map[rbac.ObjectRef]bool
-	// untracked is Result.Untracked.
+	// untracked is Result.Untracked, and rests Result.Dating.
 	untracked bool
+	rests     Dating
 	// unread is why the whole window cannot vouch for anything, if it cannot.
 	unread []string
-	// hold is Options.Hold.
+	// idle and hold are those of Options.
+	idle time.Duration
 	hold []string
 }
 
@@ -384,11 +404,11 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	grants := rbac.ExpandGrants(s)
 	aggregated := map[string]bool{}
 	bootstrap := map[rbac.ObjectRef]bool{}
-	lifetimes := map[rbac.ObjectRef]lifetime{}
-	tracked := false
+	dates := newDating(s, w, opts.Dates)
+	untracked := !dates.kept() && len(dates.objects) > 0
 	object := func(ref rbac.ObjectRef, m *metav1.ObjectMeta, part string) {
-		lifetimes[ref] = lifetime{part: part, created: m.CreationTimestamp.Time, tracked: len(m.ManagedFields) > 0}
-		tracked = tracked || lifetimes[ref].tracked
+		dates.object(ref, m, part)
+		untracked = untracked && len(m.ManagedFields) == 0
 		if m.Annotations[autoupdateAnnotation] == "true" || m.Labels[bootstrapLabel] == "rbac-defaults" {
 			bootstrap[ref] = true
 		}
@@ -408,7 +428,6 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	for _, b := range s.RoleBindings {
 		object(rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, &b.ObjectMeta, "subjects")
 	}
-	addDates(lifetimes, s)
 
 	exceptions := map[exceptionKey][]*rbac.Exception{}
 	for i := range opts.Exceptions {
@@ -437,9 +456,32 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
-		young, undated := lifetimeReason(g, lifetimes, w)
-		st := &grantState{grant: g, tuples: expand(g.Rule), whole: slices.Concat(unread, young, nameReason(g.Rule, w), textReason(g)),
-			undated: undated, hold: strings.Join(opts.Hold, "; ")}
+		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
+		always := slices.Concat(nameReason(g.Rule, w), textReason(g))
+		reasons := func(c claim) []string {
+			if c.why == "" {
+				return slices.Concat(unread, always)
+			}
+			return slices.Concat(unread, []string{c.why}, always)
+		}
+		held := dates.subject(g)
+		whole := held.and(dates.role(g))
+		st.whole, st.undated = reasons(whole), whole.undated
+		// A tuple has the reasons of the grant, and in place of the grant's date
+		// its own when that is later.
+		why, age := make([][]string, len(st.tuples)), make([]string, len(st.tuples))
+		st.since = make([]rbac.Date, len(st.tuples))
+		rule := dates.rule(g, st.tuples)
+		for ti := range st.tuples {
+			c := held
+			if rule != nil {
+				c = held.and(rule[ti])
+			}
+			why[ti], age[ti], st.since[ti] = st.whole, c.why, c.since
+			if c.why != whole.why {
+				why[ti] = reasons(c)
+			}
+		}
 		st.uses = make([]tupleUse, len(st.tuples))
 		candidates := byUser[g.Subject.Username()]
 		if g.Subject.Kind == rbac.KindGroup {
@@ -486,15 +528,23 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 				delete(st.implied, c)
 			}
 		}
-		blind := func(t tuple) []spot { return blindSpots(g, t, st.whole, srcPlatforms, silent, wrote) }
+		// A request that t reaches is as old as tuple ti, which grants it.
+		blind := func(ti int, t tuple) []spot { return blindSpots(g, t, why[ti], srcPlatforms, silent, wrote) }
 		for ti := range st.tuples {
-			st.tuples[ti].spots = blind(st.tuples[ti])
+			st.tuples[ti].spots = blind(ti, st.tuples[ti])
 		}
 		// a subject's exceptions are stored under its key with no binding or role
-		st.excepted = except(st, slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}]))
+		keepers := slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}])
+		st.excepted = except(st, keepers)
+		for ti := range st.tuples {
+			if age[ti] != "" && st.since[ti].By != rbac.ByNone && st.hold == "" && st.uses[ti].count == 0 &&
+				slices.Equal(st.reasons(ti), age[ti:ti+1]) && st.keeper(ti, keepers) == nil {
+				st.young++
+			}
+		}
 		st.verdict, st.reason = classify(st)
-		st.dangers = dangers(st, func(t tuple) []string {
-			why := append(whys(blind(t)), st.impliedReasons(t)...)
+		st.dangers = dangers(st, func(ti int, t tuple) []string {
+			why := append(whys(blind(ti, t)), st.impliedReasons(t)...)
 			if len(why) == 0 && st.hold != "" {
 				why = []string{st.hold}
 			}
@@ -504,7 +554,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		states[gi] = st
 	}
 	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
-		untracked: len(lifetimes) > 0 && !tracked, unread: unread, hold: opts.Hold}
+		untracked: untracked, rests: dates.rests(), unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
@@ -518,13 +568,14 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	locations := locate(states, ps.aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap, coveredBy, !held)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Held: opts.Hold}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Dating: ps.rests, Idle: opts.Idle, Held: opts.Hold}
 	unreadNote := unreadNotes(w, usage)
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
 		if system && !opts.IncludeSystem {
 			continue
 		}
+		res.Young += st.young
 		f := rbac.Finding{
 			Grant:         st.grant,
 			Verdict:       st.verdict,
@@ -581,19 +632,26 @@ type exceptionKey struct {
 }
 
 // except finds, for each tuple that is neither used nor unobservable, the
-// exception that keeps it. Of several, the one that lasts longest wins, so
-// the permission shows when it next becomes a removal candidate.
+// exception that keeps it.
 func except(st *grantState, candidates []*rbac.Exception) []*rbac.Exception {
 	out := make([]*rbac.Exception, len(st.tuples))
-	for ti, t := range st.tuples {
-		if st.uses[ti].count > 0 || len(st.reasons(ti)) > 0 {
-			continue
+	for ti := range st.tuples {
+		if st.uses[ti].count == 0 && len(st.reasons(ti)) == 0 {
+			out[ti] = st.keeper(ti, candidates)
 		}
-		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
-		for _, e := range candidates {
-			if e.Covers(st.grant, p) && (out[ti] == nil || lasts(e, out[ti])) {
-				out[ti] = e
-			}
+	}
+	return out
+}
+
+// keeper is the exception among candidates that covers tuple ti, or nil. Of
+// several, the one that lasts longest wins, so the permission shows when it
+// next becomes a removal candidate.
+func (st *grantState) keeper(ti int, candidates []*rbac.Exception) (out *rbac.Exception) {
+	t := st.tuples[ti]
+	p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
+	for _, e := range candidates {
+		if e.Covers(st.grant, p) && (out == nil || lasts(e, out)) {
+			out = e
 		}
 	}
 	return out
@@ -1003,7 +1061,7 @@ func permissions(st *grantState) []rbac.Permission {
 		case p.Count > 0:
 			p.Verdict = rbac.Used
 		case len(st.reasons(ti)) > 0:
-			p.Verdict, p.Reason = rbac.Unobservable, strings.Join(st.reasons(ti), "; ")
+			p.Verdict, p.Reason, p.HeldSince = rbac.Unobservable, strings.Join(st.reasons(ti), "; "), st.since[ti]
 		case st.excepted[ti] != nil:
 			p.Verdict, p.Exception = rbac.Excepted, st.excepted[ti].ID
 		case st.hold != "":

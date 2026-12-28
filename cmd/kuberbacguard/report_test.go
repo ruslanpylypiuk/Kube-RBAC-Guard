@@ -533,7 +533,7 @@ func TestSnapshotFileWithoutManagedFieldsProposesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "generate again once") || !strings.Contains(out, "has no managedFields, so a change of its") {
+	if strings.Contains(out, "--idle") || !strings.Contains(out, "has no managedFields, so a change of its") {
 		t.Errorf("the plan does not say why it keeps the binding: %s", out)
 	}
 }

@@ -62,7 +62,7 @@ func TestExceptionsBeforeTheCollectorMigrates(t *testing.T) {
 		t.Fatalf("delete on an old database: missing %q, %v; want both", missing, err)
 	}
 	var tables int
-	if err := ro.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table'`).Scan(&tables); err != nil || tables != 4 {
+	if err := ro.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table'`).Scan(&tables); err != nil || tables != 5 {
 		t.Fatalf("the writer changed the schema: %d tables (%v)", tables, err)
 	}
 

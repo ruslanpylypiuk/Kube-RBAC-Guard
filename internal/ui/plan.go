@@ -48,7 +48,7 @@ func (s *Server) servePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	usage, _, window := analyze.Recent(in.Usage, in.Window, idle)
-	opts := analyze.Options{Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle}
+	opts := analyze.Options{Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Dates: in.Dates}
 	p := analyze.Generate(in.Snapshot, usage, window, opts, []rbac.Subject{id})[0]
 	if p.Skipped != "" {
 		jsonError(w, http.StatusUnprocessableEntity, id.String()+": no plan: "+p.Skipped)
@@ -59,5 +59,5 @@ func (s *Server) servePlan(w http.ResponseWriter, r *http.Request) {
 	file := p.Name + ".yaml"
 	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+file+`"`)
-	_ = report.WritePlansYAML(w, report.BuildPlans(window, []rbac.Plan{p}, file))
+	_ = report.WritePlansYAML(w, report.BuildPlans(window, idle, []rbac.Plan{p}, file))
 }

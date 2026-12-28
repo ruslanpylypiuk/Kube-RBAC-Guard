@@ -4,13 +4,26 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ## Unreleased
 
+### Upgrade from 0.3.0
+
+- On Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component), a new table needs a grant for each: `SELECT, INSERT, UPDATE` on `history` for `krg_collector`, and `SELECT` for `krg_report` and `krg_ui`. Start a collector with the tables' owner first, which creates the table. Until then a collector works as before, keeps no history, and its log names the grant. `report`, `generate`, `mcp` and the web UI fail without theirs once the table is there, and name it. [Grant the history after an upgrade](docs/deploy.md#grant-the-history-after-an-upgrade)
+- On SQLite, and on Postgres with one login, there is nothing to do.
+
+### Added
+
+- A collector keeps the history of the cluster's RBAC: since when each role holds each rule, and each binding each subject. It stores them in the new table `history`, with or without `--publish-snapshot`. [RBAC history](docs/internals/store.md#rbac-history)
+- In JSON, a permission that is too new for the window has `heldSince`, and a report has `dating` while part of its window is older than the collector's reads of the RBAC. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
+- `kuberbacguard copy` moves that history with the cluster. Use the `copy` of the version that collects: the one in 0.3.0 leaves the history behind. [From SQLite to Postgres](docs/deploy.md#from-sqlite-to-postgres)
+- `kuberbacguard_rbac_reads_total` counts the collector's reads of the RBAC by what they did to the history. [Metrics](docs/deploy.md#metrics)
+- `report --idle` and `generate --idle` judge a permission by the last stretch of the log alone, such as `--idle 168h` for 7 days, with the verdicts of the web UI at the same threshold. A permission granted longer ago than that is judged again. The report and the generated YAML name the threshold, and their JSON has it as `idleSeconds`. Without the flag both commands read the whole window, as before. A report then says how many permissions read `Unobservable` only because they are, or may be, new inside the window, and names the flag. A plan names it for each binding it keeps for such a change. [Judge the last days alone](docs/guides/review-a-report.md#judge-the-last-days-alone)
+
 ### Changed
 
 - `--snapshot-file` needs a file written with `kubectl get ... --show-managed-fields`. From a file without them nothing reads `Unused`, and the report warns first and gives the command. [Run the report another way](docs/guides/review-a-report.md#run-the-report-another-way)
 
 ### Fixed
 
-- A rule added to an existing role, or a subject added to an existing binding, while the collector ran could read `Unused`. Such a grant now reads `Unobservable` until a whole window has passed. So does every grant of a role or binding whose labels changed, as after a Helm upgrade that raises the chart version, or that Kubernetes gives no time for. A report may therefore list fewer `Unused` permissions than 0.3.0 did. Some changes are still missed, and a confidence line in every report says which. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
+- A rule added to an existing role, or a subject added to an existing binding, while the collector ran could read `Unused`. The collector now dates each rule and subject by the read that found it, and a permission that is new inside the window reads `Unobservable` until the window starts after it, which in `report` and `generate` takes `--idle`. What the role or binding granted before is judged as usual, also after a Helm upgrade that writes a new label. Where no collector read the RBAC, before its first start or while it was stopped, a role or binding goes by the time of its last change, all of it at once. A report may therefore list fewer `Unused` permissions than 0.3.0 did. Some changes are still missed, and a confidence line in every report says which. [When a grant last changed](docs/internals/verdicts.md#when-a-grant-last-changed)
 - A narrowed or generated rule could grant more than the original. RBAC takes `verbs: ["get,list"]` for one verb, which no request has, but `report`, `generate` and the web UI split it into `get` and `list`. A resource such as `pods,secrets` was split too, in a rule or in a request made through a wildcard. Such values now stay whole, and the text output quotes them. If you applied a suggested or generated rule for a role with such a value, generate it again.
 
 ## 0.3.0 (2026-12-23)

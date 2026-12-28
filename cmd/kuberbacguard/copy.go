@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
@@ -30,7 +31,11 @@ func runCopy(ctx context.Context, args []string) error {
 	if err := store.ImportCluster(ctx, *to, x, store.PasswordFile(*toPassword)); err != nil {
 		return fmt.Errorf("copy: %w", err)
 	}
-	log.Printf("copied cluster %q from %s to %s: %d usage rows, %d events seen, %d cursors, %d exceptions",
-		*cluster, *from, *to, len(x.Usage), x.Window.EventsSeen, len(x.Cursors), len(x.Exceptions))
+	history := "no RBAC history"
+	if at := x.HistoryFrom(); !at.IsZero() {
+		history = "RBAC history since " + at.Format(time.RFC3339)
+	}
+	log.Printf("copied cluster %q from %s to %s: %d usage rows, %d events seen, %d cursors, %d exceptions, %s",
+		*cluster, *from, *to, len(x.Usage), x.Window.EventsSeen, len(x.Cursors), len(x.Exceptions), history)
 	return nil
 }

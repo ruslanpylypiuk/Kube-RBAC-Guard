@@ -1,7 +1,8 @@
 // Package store persists usage, the observation window, source cursors,
-// exceptions and the RBAC snapshots that collectors publish. Each capability
-// has a handle of its own: the collector's Writer, the Reader of report,
-// generate and serve, and the UI's ExceptionWriter.
+// exceptions, the RBAC snapshots that collectors publish and the history of
+// the RBAC they read. Each capability has a handle of its own: the collector's
+// Writer, the Reader of report, generate and serve, and the UI's
+// ExceptionWriter.
 package store
 
 import (
@@ -33,12 +34,13 @@ type Writer interface {
 	// Window returns the cluster's stored window, one with only its cluster
 	// set when it has none.
 	Window(ctx context.Context, cluster string) (rbac.Window, error)
-	// PutSnapshot stores s for readers with no route to the cluster, whose
-	// identity is clusterUID and whose API was read from readAt on. RBAC
-	// equal to the stored one is not written again, only its CheckedAt moves.
-	// A snapshot read before the stored one changes nothing. One without an
-	// identity is refused, and so is one where a flush with it is refused.
-	PutSnapshot(ctx context.Context, s Snapshot, clusterUID string, readAt time.Time) error
+	// Observe folds a read of the cluster's RBAC into its history, and stores
+	// the snapshot when it is published. RBAC equal to the stored one is not
+	// written again, only its CheckedAt moves. A read that began before the
+	// last one changes nothing. One without an identity is refused, and so is
+	// one where a flush with it is refused. A failure of the history does not
+	// stop the snapshot.
+	Observe(ctx context.Context, r RBACRead) Observed
 	Close() error
 }
 
@@ -62,25 +64,85 @@ type Reader interface {
 	// false when no collector stored one, or the database has no table for
 	// them.
 	Snapshot(ctx context.Context, cluster string) (s StoredSnapshot, found bool, err error)
+	// History returns since when the cluster's objects grant what they grant,
+	// as the reads of its collectors tell. age is the database's time less
+	// CheckedAt, negative when the database's clock was set back since. found
+	// is false when no collector kept a history, or the database has no table
+	// for it.
+	History(ctx context.Context, cluster string) (h rbac.History, age time.Duration, found bool, err error)
 	Close() error
 }
 
-// UsageAfter calls readRBAC and then reads the cluster's usage and window.
-// What compares the two must read them through it: RBAC read after the usage
-// could hold a permission granted, or first used, between the two reads, and
-// that would look unused.
+// CurrentRBAC is a cluster's RBAC as a reader found it.
+type CurrentRBAC struct {
+	rbac.Snapshot
+	// CheckedAt is that of the StoredSnapshot it comes from. Without one it was
+	// read just now, or is from a file.
+	CheckedAt time.Time
+	// FromFile is set for RBAC a file holds. Nothing tells when it was read, so
+	// the cluster's history says nothing of it.
+	FromFile bool
+}
+
+// Dated is what UsageAfter reads beside the RBAC.
+type Dated struct {
+	Usage  []rbac.Usage
+	Window rbac.Window
+	// Dates are since when the RBAC grants what it grants, for
+	// analyze.Options. Nil without usage.
+	Dates *rbac.History
+}
+
+// UsageAfter calls readRBAC and then reads the cluster's usage and window, and
+// last its history. What compares them must read them through it: RBAC read
+// after the usage could hold a permission granted, or first used, between the
+// two reads, and that would look unused. A history read before the RBAC could
+// hold the old date of a permission that was then taken away and given back,
+// while a later one can only date it later, or lack it.
 //
 // Nothing is compared while the window credits no request, so readRBAC is
 // then not called and there is no usage.
-func UsageAfter(ctx context.Context, r Reader, cluster string, readRBAC func(context.Context) error) ([]rbac.Usage, rbac.Window, error) {
-	w, err := r.Window(ctx, cluster)
-	if err != nil || w.EventsCounted == 0 {
-		return nil, w, err
+func UsageAfter(ctx context.Context, r Reader, cluster string, readRBAC func(context.Context) (CurrentRBAC, error)) (Dated, error) {
+	var d Dated
+	var err error
+	if d.Window, err = r.Window(ctx, cluster); err != nil || d.Window.EventsCounted == 0 {
+		return d, err
 	}
-	if err := readRBAC(ctx); err != nil {
-		return nil, w, err
+	began := time.Now()
+	current, err := readRBAC(ctx)
+	if err != nil {
+		return d, err
 	}
-	return r.Usage(ctx, cluster)
+	if d.Usage, d.Window, err = r.Usage(ctx, cluster); err == nil {
+		d.Dates, err = datesOf(ctx, r, cluster, current, began)
+	}
+	if err != nil {
+		return Dated{Window: d.Window}, err
+	}
+	return d, nil
+}
+
+// datesOf folds the read of current, which began then, into the cluster's
+// history.
+func datesOf(ctx context.Context, r Reader, cluster string, current CurrentRBAC, began time.Time) (*rbac.History, error) {
+	if !current.FromFile {
+		h, age, found, err := r.History(ctx, cluster)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			at := current.CheckedAt
+			if at.IsZero() {
+				// The database gives its time, and this machine only how long ago
+				// the read began.
+				at = h.CheckedAt.Add(age - time.Since(began))
+			}
+			h = h.ReadBy(current.Snapshot, at, age)
+			return &h, nil
+		}
+	}
+	h := rbac.OwnDates(current.Snapshot)
+	return &h, nil
 }
 
 // ExceptionWriter writes exceptions and nothing else, so the UI, which holds

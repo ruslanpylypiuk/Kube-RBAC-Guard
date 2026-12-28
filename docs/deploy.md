@@ -29,7 +29,7 @@ make image IMAGE=registry.example.com/kuberbacguard:dev
 docker push registry.example.com/kuberbacguard:dev
 ```
 
-The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (about 11 MB). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
+The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (for 0.3.0 the download is 15.1 MB on amd64 and 13.5 MB on arm64). It has no shell, so commands run as `kubectl exec <pod> -- kuberbacguard ...`.
 
 ## Verify a release
 
@@ -338,7 +338,7 @@ Without the check the second cluster's requests merged into the first cluster's 
 
 `database.url` points the collector at a Postgres database instead of SQLite on the volume. Use it to run webhook mode on [several replicas](#webhook-ha), or to keep the store outside the cluster. The chart then renders no PersistentVolumeClaim, and the [web UI](#web-ui) runs as its own Deployment. File mode cannot write Postgres and is refused: the collector on every control-plane node would share one cursor. Collect such a cluster with webhook mode.
 
-1. Create the collector's login and a database it owns. The collector creates the tables at its first start, and later versions add columns, under a lock, so many collectors may start at once.
+1. Create the collector's login and a database it owns. The collector creates the tables at its first start, and later versions add columns and tables, under a lock, so many collectors may start at once.
 
    ```sql
    CREATE ROLE kuberbacguard LOGIN PASSWORD '...';
@@ -386,13 +386,13 @@ CREATE ROLE krg_report LOGIN PASSWORD '...';
 CREATE ROLE krg_ui LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_report, krg_ui;
 GRANT USAGE ON SCHEMA public TO krg_report, krg_ui;
-GRANT SELECT ON usage, windows, exceptions, snapshots, meta TO krg_report, krg_ui;
+GRANT SELECT ON usage, windows, exceptions, snapshots, history, meta TO krg_report, krg_ui;
 GRANT INSERT, DELETE ON exceptions TO krg_ui;
 ```
 
 | Login | Runs | Can |
 |---|---|---|
-| `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns after an upgrade, and read and write every row |
+| `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns and tables after an upgrade, and read and write every row |
 | `krg_report` | `report`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
 | `krg_ui` | `serve`, and so the [central page](#central-page) | Read, and add and remove exceptions. It cannot change a count or a window |
 
@@ -404,19 +404,57 @@ When several clusters write one database, each collector can have a login that d
 CREATE ROLE krg_collector LOGIN PASSWORD '...';
 GRANT CONNECT ON DATABASE kuberbacguard TO krg_collector;
 GRANT USAGE, CREATE ON SCHEMA public TO krg_collector;
-GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors, snapshots TO krg_collector;
+GRANT SELECT, INSERT, UPDATE ON usage, windows, cursors, snapshots, history TO krg_collector;
 GRANT SELECT, INSERT ON meta TO krg_collector;
 ```
 
 It can still write every cluster's counts, but it can neither write nor read an exception. `report` and the UI read them, so with this login both fail with `permission denied for table exceptions`. [Report as `krg_report`](#report), and in place of `ui.enabled` run the [central page](#central-page) as `krg_ui`.
 
-Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`.
+Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`. The table `history` is created only by the login that owns `windows`, so that one login owns every table. Until it exists the others collect without it.
 
 CI runs this SQL on Postgres 18 and checks what each login can and cannot do. [One role per command](internals/security.md#one-role-per-command) says why the logins are split.
 
+### Grant the history after an upgrade
+
+After 0.3.0 a collector keeps the history of the cluster's RBAC, since when each rule and each subject is there, in a table of its own. A database on which every login is the owner's needs nothing. With the logins above, the ones that do not own the tables need a new grant:
+
+1. Upgrade the collector that logs in as the tables' owner first. Its start creates the table. If no release uses that login, start one by hand with the new version, and stop it once it logs `collecting`. It stores nothing:
+
+   ```bash
+   kuberbacguard collect --mode webhook --insecure-http --listen 127.0.0.1:0 --metrics-listen '' --no-snapshot \
+     --cluster none --cluster-uid none --db postgres://kuberbacguard@db.example.com:5432/kuberbacguard --db-password-file ./password
+   ```
+
+2. Run this as the owner:
+
+   ```sql
+   GRANT SELECT, INSERT, UPDATE ON history TO krg_collector;
+   GRANT SELECT ON history TO krg_report, krg_ui;
+   ```
+
+3. Upgrade the other releases, the central page among them.
+
+In another order no count is lost, but the readers stop once the table is there. `report`, `generate`, `mcp` and the web UI fail without their grant, because a report without the history would propose what is too new to judge:
+
+```
+permission denied for table history: GRANT SELECT ON history TO krg_ui (docs/deploy.md)
+```
+
+A collector without the table or its grant collects and stores its snapshot as before, keeps no history, counts every read as `failed` in [`kuberbacguard_rbac_reads_total`](#metrics), and logs once what is missing:
+
+```
+the history of cluster "prod" is not kept: permission denied for table history: GRANT SELECT, INSERT, UPDATE ON history TO krg_collector (docs/deploy.md)
+```
+
+It needs no restart: its next read of the RBAC finds the grant and starts the history. What changed before that read is dated by each object's own time alone.
+
 ### From SQLite to Postgres
 
-`kuberbacguard copy --from <db> --to <db> --cluster <name>` moves one cluster's usage, window, source cursors and exceptions to another database, SQLite or Postgres, either way. It reads the source in one transaction that sees one moment, so no cursor is ahead of its counts, and writes the target in one transaction. A target that holds anything of the cluster is refused and left unchanged, so a second copy cannot count a request twice, and a copy that fails writes nothing. A database that 0.2.0 or an earlier release wrote may hold a key with bytes Postgres cannot hold: copy writes it escaped (`%FF`), as the collector writes such a key now, and adds together the rows whose keys are then equal. `--from-password-file` and `--to-password-file` give each `postgres://` side its password; without them it comes from `PGPASSWORD`.
+`kuberbacguard copy --from <db> --to <db> --cluster <name>` moves one cluster's usage, window, source cursors, exceptions and [RBAC history](internals/store.md#rbac-history) to another database, SQLite or Postgres, either way. It reads the source in one transaction that sees one moment, so no cursor is ahead of its counts, and writes the target in one transaction. A target that holds anything of the cluster is refused and left unchanged, so a second copy cannot count a request twice, and a copy that fails writes nothing. A database that 0.2.0 or an earlier release wrote may hold a key with bytes Postgres cannot hold: copy writes it escaped (`%FF`), as the collector writes such a key now, and adds together the rows whose keys are then equal. `--from-password-file` and `--to-password-file` give each `postgres://` side its password; without them it comes from `PGPASSWORD`.
+
+The history keeps its dates. If the collector's first read of the RBAC after the move begins within 3.5 `--snapshot-refresh` of its last one before it (17.5 minutes by default, an hour at most), the history goes on as if nothing had moved. A later read cannot know what happened meanwhile, so it dates each role and binding that was written since, or that Kubernetes gives no time for. The new database's clock decides, so keep it right. If it is still before the last read, the first one counts as later too.
+
+A source login that may not read the table `history` fails the copy, and the error names [the grant](#grant-the-history-after-an-upgrade). A source that 0.3.0 wrote has no such table and is copied without a history. Run the `copy` of the version that collects: 0.3.0's leaves the history behind and does not say so.
 
 The steps are for webhook and eks mode, whose collector is a Deployment, with release `kbg`, cluster `prod`, and the database and Secrets of steps 1 and 2 of [Postgres](#postgres). The image has no shell, so a pod of its own runs the copy on the release's volume.
 
@@ -462,7 +500,7 @@ The steps are for webhook and eks mode, whose collector is a Deployment, with re
    kubectl -n kuberbacguard logs kbg-copy
    ```
 
-   The log ends with `copied cluster "prod" from /data/kuberbacguard.db to postgres://...`, and the number of usage rows, events, cursors and exceptions. The volume is mounted writable because SQLite reads a database in WAL mode through a shared-memory file beside it; the copy changes nothing in the database. If the pod fails, its log says why and the database holds nothing of the cluster: `kubectl -n kuberbacguard scale deployment/kbg-kuberbacguard --replicas=1` collects into SQLite again.
+   The log ends with `copied cluster "prod" from /data/kuberbacguard.db to postgres://...`, the number of usage rows, events, cursors and exceptions, and `RBAC history since` its first read, or `no RBAC history`. The volume is mounted writable because SQLite reads a database in WAL mode through a shared-memory file beside it; the copy changes nothing in the database. If the pod fails, its log says why and the database holds nothing of the cluster: `kubectl -n kuberbacguard scale deployment/kbg-kuberbacguard --replicas=1` collects into SQLite again.
 
 3. Upgrade the release to the database, which deletes the volume, and remove the copy's pod:
 
@@ -475,7 +513,7 @@ The steps are for webhook and eks mode, whose collector is a Deployment, with re
 
 The collector reads the cluster's identity at its start, finds it in the copied window, and continues that window. The same command copies a cluster from Postgres back to a SQLite file, which it creates.
 
-Verified on 21 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outside a cluster, three runs. A webhook collector on SQLite received two of four batches, `copy` moved the cluster, a collector on Postgres received the other two, and the report equalled that of one SQLite collector that received all four. A second copy was refused. A cluster of 20,000 usage rows copied from SQLite to Postgres in 1.1s, with a peak of 69 to 70 MiB (`/usr/bin/time`). The chart steps above were not run on a cluster.
+Verified on 24 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outside a cluster, three runs. A webhook collector on SQLite received two of four batches, `copy` moved the cluster, a collector on Postgres received the other two, and the report equalled that of one SQLite collector that received all four. A second copy was refused. A cluster of 20,000 usage rows and a history of 15,400 objects copied from SQLite to Postgres in 1.0 to 1.1s, with a peak of 63 to 77 MiB (`/usr/bin/time`), and the collector's first read on Postgres changed nothing in the history. The chart steps above were not run on a cluster.
 
 ### Webhook HA
 
@@ -539,7 +577,7 @@ Everyone who signs in sees every cluster of the database, and can except in ever
 
 ### Remove a retired cluster
 
-A cluster that is gone stays on the page, held, and after an hour as one that stopped reporting, until its rows are deleted. Uninstall its collector first: one that still runs would start a new window for the cluster at its next flush. Then run this as the tables' owner, with the cluster's name in all five lines:
+A cluster that is gone stays on the page, held, and after an hour as one that stopped reporting, until its rows are deleted. Uninstall its collector first: one that still runs would start a new window for the cluster at its next flush. Then run this as the tables' owner, with the cluster's name in all six lines:
 
 ```sql
 BEGIN;
@@ -547,11 +585,12 @@ DELETE FROM windows WHERE cluster = 'old-prod';
 DELETE FROM usage WHERE cluster = 'old-prod';
 DELETE FROM cursors WHERE cluster = 'old-prod';
 DELETE FROM snapshots WHERE cluster = 'old-prod';
+DELETE FROM history WHERE cluster = 'old-prod';
 DELETE FROM exceptions WHERE cluster = 'old-prod';
 COMMIT;
 ```
 
-Keep it one transaction, with `windows` first. A window whose usage is gone would say that nobody used anything, and every grant of the cluster would read `Unused`. Deleting the window first also takes the lock a flush of that cluster takes.
+Keep it one transaction, with `windows` first. A window whose usage is gone would say that nobody used anything, and every grant of the cluster would read `Unused`. Deleting the window first also takes the lock a flush of that cluster takes. A database that no collector after 0.3.0 has opened has no table `history`: leave that line out there.
 
 > [!CAUTION]
 > This cannot be undone. Take a backup if the cluster's history matters.
@@ -601,7 +640,7 @@ Any signed-in user can add and remove exceptions, and each one records who made 
 
 "Generate roles" in the panel of a User or ServiceAccount shows the plan `kuberbacguard generate --subject` writes for it: roles of its own that grant what it used, and what the log cannot show it does not need, as YAML to apply, with the diff and the steps as comments. Copy it, or download it as `<plan name>.yaml`, the file its steps read. Nothing changes in the cluster until you apply it. It is a read, so `ui.readOnly` keeps it.
 
-The plan follows the page's idle threshold: a permission last used before it is dropped, as the page calls it unused. A threshold longer than the time the log covers gives no plan, as nothing reads unused then. Without `idle` it reads the whole window, as `generate` does.
+The plan follows the page's idle threshold: a permission last used before it is dropped, as the page calls it unused. A threshold longer than the time the log covers gives no plan, as nothing reads unused then. Without `idle` it reads the whole window, as `generate` does without `--idle`.
 
 ```
 GET /api/v1/plan?subject=ServiceAccount:<namespace>/<name>&idle=7d    or subject=User:<name>; idle 3d, 7d, 30d or none
@@ -771,6 +810,7 @@ Every mode serves `/metrics` and `/healthz` on port 9090 (Service `<release>-kub
 | `kuberbacguard_flush_duration_seconds` | commit latency |
 | `kuberbacguard_last_flush_timestamp_seconds` | time of the last successful commit; alert when it stops moving |
 | `kuberbacguard_pending_keys` | accesses held in memory until the next commit |
+| `kuberbacguard_rbac_reads_total{result}` | reads of the cluster's RBAC, one at start and one at every `--snapshot-refresh`, by what they did to its history: `folded` (something changed, or nobody read for longer than 3.5 refreshes), `unchanged`, `dropped` (another collector of the cluster read later), or `failed`: the RBAC could not be listed, or the history could not be stored, as the log says |
 | `kuberbacguard_webhook_batches_total{code}` | webhook answers by HTTP status; `429` means the collector was busy |
 | `kuberbacguard_webhook_tls_handshake_errors_total` | webhook connections whose TLS handshake failed: a caller that does not trust the certificate (wrong CA, or a name the certificate lacks) or speaks plain HTTP. A connection closed before its handshake began is not counted |
 | `kuberbacguard_webhook_certificate_expiry_timestamp_seconds` | webhook with TLS: when the served certificate expires; updated when a renewed one is loaded |

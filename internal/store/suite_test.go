@@ -59,6 +59,7 @@ func TestCopyRefusesATargetThatHoldsTheCluster(t *testing.T) {
 	eachPair(t, storetest.CopyRefusesATargetThatHoldsTheCluster)
 }
 func TestCopyThatFailsWritesNothing(t *testing.T) { eachPair(t, storetest.CopyThatFailsWritesNothing) }
+func TestCopiedHistoryGoesOn(t *testing.T)        { eachPair(t, storetest.CopiedHistoryGoesOn) }
 func TestExportReadsOneMoment(t *testing.T)       { each(t, storetest.ExportReadsOneMoment) }
 func TestCopyMakesKeysText(t *testing.T)          { each(t, storetest.CopyMakesKeysText) }
 func TestCopyLeavesTheSnapshotBehind(t *testing.T) {
@@ -83,6 +84,33 @@ func TestSnapshotOfAnotherClusterIsRefused(t *testing.T) {
 	each(t, storetest.SnapshotOfAnotherClusterIsRefused)
 }
 
+func TestHistoryRoundTrips(t *testing.T)         { each(t, storetest.HistoryRoundTrips) }
+func TestHistoryFollowsTheReads(t *testing.T)    { each(t, storetest.HistoryFollowsTheReads) }
+func TestEarlierReadChangesNothing(t *testing.T) { each(t, storetest.EarlierReadChangesNothing) }
+func TestReadEqualToTheCollectorsOwnLastIsFolded(t *testing.T) {
+	each(t, storetest.ReadEqualToTheCollectorsOwnLastIsFolded)
+}
+func TestWritersFoldInOrder(t *testing.T) { each(t, storetest.WritersFoldInOrder) }
+func TestHistoryOfAnotherClusterIsRefused(t *testing.T) {
+	each(t, storetest.HistoryOfAnotherClusterIsRefused)
+}
+func TestMisdatedHistoryIsNotFrozen(t *testing.T) { each(t, storetest.MisdatedHistoryIsNotFrozen) }
+func TestLabelAloneIsAFold(t *testing.T)          { each(t, storetest.LabelAloneIsAFold) }
+func TestUsageAfterDatesTheRBAC(t *testing.T)     { each(t, storetest.UsageAfterDatesTheRBAC) }
+
+// The flush keeps its promises beside another collector of the cluster that
+// writes the history in a loop.
+func TestFlushesWhileAnotherCollectorFolds(t *testing.T) {
+	for name, test := range map[string]func(*testing.T, storetest.NewDB){
+		"FlushIsOneTransaction":        storetest.FlushIsOneTransaction,
+		"ConcurrentFlushesLoseNothing": storetest.ConcurrentFlushesLoseNothing,
+	} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, newDB storetest.NewDB) { test(t, storetest.WhileFolding(newDB)) })
+		})
+	}
+}
+
 // Random flush sequences give the same rows, in the same order, on SQLite
 // and on Postgres.
 func TestStoresAgree(t *testing.T) { storetest.StoresAgree(t, newSQLite, storetest.Postgres) }
@@ -90,4 +118,16 @@ func TestStoresAgree(t *testing.T) { storetest.StoresAgree(t, newSQLite, storete
 func BenchmarkFlush(b *testing.B) {
 	b.Run("sqlite", func(b *testing.B) { storetest.BenchmarkFlush(b, newSQLite) })
 	b.Run("postgres", func(b *testing.B) { storetest.BenchmarkFlush(b, storetest.Postgres) })
+}
+
+func BenchmarkFlushWhileAnotherCollectorFolds(b *testing.B) {
+	b.Run("sqlite", func(b *testing.B) { storetest.BenchmarkFlush(b, storetest.WhileFoldingALargeCluster(newSQLite)) })
+	b.Run("postgres", func(b *testing.B) {
+		storetest.BenchmarkFlush(b, storetest.WhileFoldingALargeCluster(storetest.Postgres))
+	})
+}
+
+func BenchmarkHistory(b *testing.B) {
+	b.Run("sqlite", func(b *testing.B) { storetest.BenchmarkHistory(b, newSQLite) })
+	b.Run("postgres", func(b *testing.B) { storetest.BenchmarkHistory(b, storetest.Postgres) })
 }

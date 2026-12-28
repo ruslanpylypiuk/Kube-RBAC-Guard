@@ -100,3 +100,16 @@ docs/deploy.md#a-login-for-each-component, and put its password in a file:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if and .Release.IsUpgrade .Values.database.url }}
+
+After 0.3.0 the collectors keep the history of each cluster's RBAC in a new
+table, history. If the logins do not all own the tables, start a collector of
+this version with the login that does, which creates the table, and then run
+as that login:
+
+  GRANT SELECT, INSERT, UPDATE ON history TO krg_collector;
+  GRANT SELECT ON history TO krg_report, krg_ui;
+
+Until then a collector works as before and keeps no history, and its log says
+so. See docs/deploy.md#grant-the-history-after-an-upgrade.
+{{- end }}

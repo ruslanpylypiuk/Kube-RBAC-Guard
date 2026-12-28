@@ -36,7 +36,7 @@ Read the audit log and record which permissions each subject used. [Turn on the 
 | `--max-concurrent-batches int` | `4` | **webhook mode.** Batches read at once; more wait up to 5s, then get 429 |
 | `--metrics-listen string` | `127.0.0.1:9090` | Address for `/metrics` and `/healthz`; empty disables them |
 | `--mode string` | `file` | Event source: file (tail `--audit-log`), webhook (receive the API server audit webhook on `--listen`) or eks (read an EKS cluster's audit log from CloudWatch Logs) |
-| `--no-snapshot` | | Do not read RBAC; object names are not recorded and resourceNames grants report Unobservable |
+| `--no-snapshot` | | Do not read RBAC; object names are not recorded, resourceNames grants report Unobservable, and no history of the RBAC is kept |
 | `--poll-interval duration` | | **file mode.** How often the log is checked for new lines (default 1s); eks mode: how often CloudWatch Logs is searched (default 30s) |
 | `--publish-snapshot` | | At every `--snapshot-refresh` also list pods, ReplicaSets and Jobs, and store the RBAC and the workloads in `--db`, for report and generate `--rbac stored` |
 | `--quiet-gap duration` | `10m` | A silence of the whole log at least this long is recorded as a gap; in file and webhook mode it is time nothing was written, which the log does not cover; 0 turns it off |
@@ -44,7 +44,7 @@ Read the audit log and record which permissions each subject used. [Turn on the 
 | `--reset-cursor` | | **eks mode.** Replace the saved `--settle`, `--late` and `--margin`; both passes restart at the older position, so up to `--late` of records may be counted twice |
 | `--settle duration` | `5m` | **eks mode.** How far behind the log's clock the head pass reads; saved in the cursor |
 | `--since duration` | `168h` | **eks mode.** History read at the first start |
-| `--snapshot-refresh duration` | `5m` | How often the RBAC snapshot is reread |
+| `--snapshot-refresh duration` | `5m` | How often the RBAC is reread, for its object names and its history; at 1h or more, an object that changed between two reads is dated as a whole by the later one |
 | `--start string` | `beginning` | **file mode.** Where to start without a saved cursor: beginning or end |
 | `--tls-cert-file string` | | **webhook mode.** TLS certificate (PEM) |
 | `--tls-key-file string` | | **webhook mode.** TLS private key (PEM) |
@@ -64,6 +64,7 @@ Compare recorded usage with the cluster's RBAC. [Review a report](../guides/revi
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
 | `--db-password-file string` | | File holding the password of a `postgres://` `--db` (default: `PGPASSWORD`) |
 | `--format string` | `markdown` | Output format: json or markdown |
+| `--idle duration` | | Count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window) |
 | `--ignore-exceptions` | | Treat permissions that exceptions keep as Unused, as if no exception existed |
 | `--include-system` | | Report control-plane subjects that are hidden by default |
 | `--kubeconfig string` | | Kubeconfig for the RBAC snapshot (default: standard loading rules) |
@@ -89,6 +90,7 @@ Least-privilege roles and bindings for an identity, and the steps to move it to 
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
 | `--db-password-file string` | | File holding the password of a `postgres://` `--db` (default: `PGPASSWORD`) |
 | `--format string` | `yaml` | Output format: yaml (kubectl applies it; the diff and the steps are comments) or json |
+| `--idle duration` | | Count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window) |
 | `--ignore-exceptions` | | Treat permissions that exceptions keep as Unused, as if no exception existed |
 | `--kubeconfig string` | | Kubeconfig for the RBAC snapshot (default: standard loading rules) |
 | `--max-audit-lag duration` | `15m` | Propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it |
@@ -167,7 +169,7 @@ Answer an AI assistant's questions about the report, over stdin and stdout (MCP)
 
 ## copy
 
-Copy one cluster's usage, window, cursors and exceptions to another database. [From SQLite to Postgres](../deploy.md#from-sqlite-to-postgres) shows it in use.
+Copy one cluster's usage, window, cursors, exceptions and RBAC history to another database. [From SQLite to Postgres](../deploy.md#from-sqlite-to-postgres) shows it in use.
 
 <div class="kbg-flags" markdown>
 
