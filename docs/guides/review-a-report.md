@@ -71,7 +71,7 @@ The flag takes hours, so 7 days is `168h`. At the same threshold the report and 
 
 Use it when the window has grown long, for two reasons.
 
-- **A role or binding that changed is judged again.** A grant reads `Unobservable` while its role or binding was created or changed inside the window, and a chart upgrade that changes a label is such a change. The start of the whole window never moves, so without `--idle` that never ends. With `--idle 168h` it ends once the change is 7 days old. When this keeps a permission from `Unused`, a confidence line says how many and names the flag.
+- **A new permission is judged once it is old enough.** A permission reads `Unobservable` while it, or its role or binding, is new inside the window. The start of the whole window never moves, so without `--idle` that never ends. With `--idle 168h` it ends once the permission has been held for 7 days. When this keeps a permission from `Unused`, a confidence line says how many and names the flag.
 - **An old use stops counting.** A permission last used 10 days ago reads `Used` without the flag and `Unused` with `--idle 168h`. So choose a threshold longer than your slowest cycle.
 
 Only time that the log covers counts. If the log covers less than the threshold, nothing reads `Unused`.
@@ -93,7 +93,7 @@ kuberbacguard report --cluster prod --db rbac.db --format json | jq '.summary'
 > [!NOTE]
 > An exported file does not say when it was read, so the tool cannot check that the audit log reaches that far. A permission first used after the log's end reads `Unused`. Export the file while `collect` is running.
 >
-> Keep `--show-managed-fields`. It writes the times that tell whether a role or a binding changed inside the window. Without them nothing reads `Unused`.
+> Keep `--show-managed-fields`. It writes the times that tell whether a role or a binding changed inside the window. Without them nothing reads `Unused`. The history that the collector keeps does not date the RBAC of a file, so a role that only got a new label in the window reads `Unobservable`.
 
 ## When a permission you expect is not Unused
 
@@ -103,8 +103,9 @@ The tool proposes nothing that its inputs cannot support. The report says which 
 |---|---|
 | The audit log ends more than `--max-audit-lag` (15 minutes) before RBAC was read | Run `collect` to catch up. In EKS mode, raise the limit along with `--settle` |
 | More than half of the log went unread | Keep `collect` running until the gaps are less than half of the window |
-| The binding or the role was created or last changed inside the window | Pass `--idle` with a time shorter than the age of the change, such as `--idle 168h` for a change 10 days ago. A new label counts as a change. [Judge the last days alone](#judge-the-last-days-alone) |
+| The permission was first read in its role, or the subject in its binding, inside the window, or the role or binding was created in it | Pass `--idle` with a time shorter than the permission has been held, such as `--idle 168h` for one granted 10 days ago. In JSON, `heldSince` says since when it is held. [Judge the last days alone](#judge-the-last-days-alone) |
+| The role or the binding changed while no collector read the cluster's RBAC, or since the collector's last read | Keep `collect` running, whose next read dates the change. `--idle` judges it once that is longer ago than the threshold |
 | The log covers less than the `--idle` threshold | Keep `collect` running, or pass a shorter threshold |
-| The role or the binding has no `managedFields`, or no time for its rules or subjects | For a file, export it again with `--show-managed-fields`. For a live cluster, [give the object a date](../internals/verdicts.md#when-a-grant-last-changed) |
+| The role or the binding has no `managedFields`, or no time for its rules or subjects | For a file, export it again with `--show-managed-fields`. For a live cluster, run `collect`, whose first read [dates the object](../internals/verdicts.md#when-a-grant-last-changed) |
 
 [Verdicts](../internals/verdicts.md#rules-about-the-whole-window) explains each rule.

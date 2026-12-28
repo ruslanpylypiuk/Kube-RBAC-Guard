@@ -96,6 +96,7 @@ func TestHistoryOfAnotherClusterIsRefused(t *testing.T) {
 }
 func TestMisdatedHistoryIsNotFrozen(t *testing.T) { each(t, storetest.MisdatedHistoryIsNotFrozen) }
 func TestLabelAloneIsAFold(t *testing.T)          { each(t, storetest.LabelAloneIsAFold) }
+func TestUsageAfterDatesTheRBAC(t *testing.T)     { each(t, storetest.UsageAfterDatesTheRBAC) }
 
 // The flush keeps its promises beside another collector of the cluster that
 // writes the history in a loop.
