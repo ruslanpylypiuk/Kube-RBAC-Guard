@@ -68,7 +68,7 @@ func TestPlanYAMLHoldsAnyNameAsItIs(t *testing.T) {
 	}
 	plans = append(plans, rbac.Plan{Subject: rbac.Subject{Kind: rbac.KindUser, Name: "skipped\nx"}, Skipped: "why\u2028" + strings.Join(breaking, "")})
 	var out bytes.Buffer
-	if err := WritePlansYAML(&out, BuildPlans(rbac.Window{Cluster: "c\nd"}, plans, "plan file\n.yaml")); err != nil {
+	if err := WritePlansYAML(&out, BuildPlans(rbac.Window{Cluster: "c\nd"}, 0, plans, "plan file\n.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	if i := strings.IndexFunc(out.String(), func(r rune) bool { return r != '\n' && unsafeRune(r) }); i >= 0 {
