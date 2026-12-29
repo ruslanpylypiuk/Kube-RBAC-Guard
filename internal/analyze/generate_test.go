@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
@@ -536,5 +537,25 @@ func TestPlansForAServiceAccountBoundByUsername(t *testing.T) {
 	}
 	if res := Analyze(s, usage, w, Options{}); len(res.Findings) != 1 || res.Excluded != 1 {
 		t.Errorf("a control-plane identity bound by username is not hidden: %s", showResult(res))
+	}
+}
+
+// A binding that lists one identity both as a ServiceAccount and by its
+// username is left or kept as a whole: taking the identity out of it takes both
+// entries, and one of them is too new to judge.
+func TestPlanKeepsABindingWithANewEntryOfTheIdentity(t *testing.T) {
+	byName := userSubject("system:serviceaccount:demo:app")
+	for name, added := range map[string][2]rbacv1.Subject{
+		"the username is new":       {saSubject("demo", "app"), byName},
+		"the ServiceAccount is new": {byName, saSubject("demo", "app")},
+	} {
+		was := demo{rules: []rbacv1.PolicyRule{podsRead}, subjects: added[:1]}
+		now := demo{rules: was.rules, subjects: added[:]}.snapshot()
+		stored := collected(map[time.Duration]demo{22 * time.Hour: was})
+		dates := stored.ReadBy(now, stored.CheckedAt.Add(time.Minute), time.Minute)
+		p := Generate(now, nil, window(), Options{Dates: &dates}, []rbac.Subject{sa("demo", "app")})[0]
+		if len(p.Keep) != 1 || p.Keep[0].Subject != sa("demo", "app") || !strings.Contains(p.Keep[0].Why, "too new to judge") || len(p.Leave)+len(p.Roles) > 0 {
+			t.Errorf("%s: want a plan that keeps the binding, got\n%s", name, showPlans([]rbac.Plan{p}))
+		}
 	}
 }
