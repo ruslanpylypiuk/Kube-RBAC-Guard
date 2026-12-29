@@ -3,14 +3,13 @@ package report
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os/exec"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
@@ -108,7 +107,9 @@ func TestStepCommandsKeepEveryNameOneArgument(t *testing.T) {
 	}
 	for _, name := range hostile[:len(hostile)-1] {
 		p := plan(name)
-		p.Leave[0].Entries = []rbac.Entry{{Index: 0, Subject: userBinding(name)}, {Index: 2, Subject: userBinding(name)}}
+		p.Leave[0].Entries, p.Leave[0].Delete = []rbac.Entry{{Index: 0, Subject: userBinding(name)}, {Index: 2, Subject: userBinding(name)}}, false
+		p.Leave = append(p.Leave, rbac.Leave{Binding: rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: name},
+			Entries: []rbac.Entry{{Index: 0, Subject: userBinding(name)}}, Delete: true})
 		subjects := []rbacv1.Subject{userBinding(name), userBinding("other"), userBinding(name), {Kind: rbacv1.GroupKind, Name: name}}
 		steps := steps(p, "my plan.yaml")
 		if len(steps) != 6 {
@@ -118,10 +119,10 @@ func TestStepCommandsKeepEveryNameOneArgument(t *testing.T) {
 		want := [][][]string{
 			{{"apply", "-f", "my plan.yaml", "-l", rbac.PlanLabel + "=" + p.Name}},
 			{{"get", "clusterrolebindings,rolebindings", "-A", "-l", rbac.PlanLabel + "=" + p.Name, "-o", "wide"}},
-			{{"patch", "rolebinding/" + name, "-n", b.Namespace, "--type=json", "-p", ""}},
+			{{"patch", "clusterrolebinding/" + name, "--type=json", "-p", ""}, {"patch", "rolebinding/" + name, "-n", b.Namespace, "--type=json", "-p", ""}},
 			{{"auth", "can-i", "--list", "--as=" + name, "-n", b.Namespace}, {"auth", "can-i", "--list", "--as=" + name, "-n", name}},
-			{{"patch", "rolebinding/" + name, "-n", b.Namespace, "--type=json", "-p", ""}},
-			{{"delete", "rolebinding/" + name, "-n", b.Namespace}},
+			{{"patch", "clusterrolebinding/" + name, "--type=json", "-p", ""}, {"patch", "rolebinding/" + name, "-n", b.Namespace, "--type=json", "-p", ""}},
+			{{"delete", "clusterrolebinding/" + name}},
 		}
 		if name == "" {
 			want[3] = want[3][:1]
@@ -132,12 +133,15 @@ func TestStepCommandsKeepEveryNameOneArgument(t *testing.T) {
 			for _, c := range s.Commands {
 				args := run(t, c)
 				if args[0] == "patch" {
-					if i == 2 {
-						take = []byte(args[6])
-					} else {
-						back = []byte(args[6])
+					last := len(args) - 1
+					switch {
+					case args[1] != "rolebinding/"+name:
+					case i == 2:
+						take = []byte(args[last])
+					default:
+						back = []byte(args[last])
 					}
-					args[6] = ""
+					args[last] = ""
 				}
 				got = append(got, args)
 			}
@@ -186,37 +190,47 @@ func run(t *testing.T, line string) []string {
 	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 }
 
-// jsonPatch applies the test, remove and add operations of patch to a
-// binding's subjects, as the API server would.
+// jsonPatch applies patch to a binding of subjects with the library the API
+// server uses. A binding of no one is served without the field.
 func jsonPatch(subjects []rbacv1.Subject, patch []byte) ([]rbacv1.Subject, error) {
-	var ops []struct {
-		Op    string          `json:"op"`
-		Path  string          `json:"path"`
-		Value *rbacv1.Subject `json:"value"`
-	}
-	if err := json.Unmarshal(patch, &ops); err != nil {
+	p, err := jsonpatch.DecodePatch(patch)
+	if err != nil {
 		return nil, err
 	}
-	out := slices.Clone(subjects)
-	for _, op := range ops {
-		i, err := strconv.Atoi(strings.TrimPrefix(op.Path, "/subjects/"))
-		if err != nil || i < 0 || i > len(out) || i == len(out) && op.Op != "add" {
-			return nil, fmt.Errorf("bad path %q", op.Path)
+	doc, err := json.Marshal(rbacv1.RoleBinding{Subjects: subjects})
+	if err != nil {
+		return nil, err
+	}
+	if doc, err = p.Apply(doc); err != nil {
+		return nil, err
+	}
+	var b rbacv1.RoleBinding
+	err = json.Unmarshal(doc, &b)
+	return b.Subjects, err
+}
+
+// A binding the plan deletes at the end binds no one once the identity is out
+// of it, and is served without subjects. Putting it back then works, and is
+// refused when someone else was bound meanwhile.
+func TestPutsBackTheOnlySubjects(t *testing.T) {
+	bot := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "demo", Name: "bot"}
+	for _, subjects := range [][]rbacv1.Subject{{bot}, {bot, userBinding("system:serviceaccount:demo:bot")}} {
+		l := rbac.Leave{Binding: rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: "bots"}, Delete: true}
+		for i, s := range subjects {
+			l.Entries = append(l.Entries, rbac.Entry{Index: i, Subject: s})
 		}
-		switch op.Op {
-		case "test":
-			if out[i] != *op.Value {
-				return nil, fmt.Errorf("test failed at %d", i)
-			}
-		case "remove":
-			out = slices.Delete(out, i, i+1)
-		case "add":
-			out = slices.Insert(out, i, *op.Value)
-		default:
-			return nil, fmt.Errorf("op %q", op.Op)
+		take, back := patches(l)
+		left, err := jsonPatch(subjects, []byte(take))
+		if err != nil || len(left) != 0 {
+			t.Fatalf("taking out %v left %v, %v", subjects, left, err)
+		}
+		if again, err := jsonPatch(left, []byte(back)); err != nil || !reflect.DeepEqual(again, subjects) {
+			t.Errorf("putting back %v gave %v, %v", subjects, again, err)
+		}
+		if now, err := jsonPatch([]rbacv1.Subject{userBinding("other")}, []byte(back)); err == nil {
+			t.Errorf("putting back %v replaced a subject bound since: %v", subjects, now)
 		}
 	}
-	return out, nil
 }
 
 // The steps follow what the plan holds: no apply when it creates nothing, no
