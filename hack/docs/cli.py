@@ -17,6 +17,7 @@ kuberbacguard <command> [flags]
 ```
 """
 SEE = {
+    "demo": "[See a sample report](../getting-started.md#see-a-sample-report) says what to look for.",
     "collect": "[Turn on the audit log](../getting-started.md#turn-on-the-audit-log) and the [deployment guide](../deploy.md) show it in use.",
     "report": "[Review a report](../guides/review-a-report.md) shows it in use.",
     "generate": "[Generate least-privilege roles](../guides/generate-roles.md) shows it in use.",
