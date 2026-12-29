@@ -329,7 +329,7 @@ func needed(c cluster, current []rbac.Grant, res Result, id rbac.Subject, k rbac
 		}
 	}
 	if k.NonResourceURL != "" || slices.ContainsFunc(c.requests, same) || slices.ContainsFunc(c.requests, watched) ||
-		slices.ContainsFunc(c.requests, upkept("get")) && slices.ContainsFunc(c.requests, upkept("update")) ||
+		slices.ContainsFunc(c.requests, upkept("get")) && slices.ContainsFunc(c.requests, upkept("update")) || slices.ContainsFunc(c.requests, upkept("patch")) ||
 		len(tupleSpots(tuple{verb: k.Verb, apiGroup: k.APIGroup, resource: k.CombinedResource()})) > 0 {
 		return true
 	}
