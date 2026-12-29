@@ -210,7 +210,8 @@ func (f *File) gap(msg string) {
 }
 
 // drain reads complete lines from the current offset to the end of the file.
-// A trailing partial line stays unread until the writer finishes it.
+// A trailing partial line stays unread until the writer finishes it; in a .gz
+// backup, which is written once, it counts as malformed.
 func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Event, rbac.Cursor) error) error {
 	src := io.Reader(cur.file)
 	if cur.zr != nil {
@@ -227,7 +228,12 @@ func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Even
 		before := fills.n
 		line, err := r.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
-			return nil
+			if cur.zr == nil || len(line) == 0 {
+				return nil
+			}
+			// A backup never grows: its unterminated last line is lost.
+			cur.offset += int64(len(line))
+			return emit(nil, f.cursor(cur))
 		}
 		if err != nil && cur.zr != nil {
 			// Written once, it will not get better: read on after it.

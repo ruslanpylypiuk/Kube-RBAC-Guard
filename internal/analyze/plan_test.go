@@ -292,6 +292,30 @@ func TestPlanNotesNamespacesItHasNotSeen(t *testing.T) {
 	}
 }
 
+// The collector counts a create with each get of pods/exec, as an API server
+// since Kubernetes 1.35 checks both. An older one checks the get alone, so a
+// subject may hold no create, and the plan has nothing to say about it.
+func TestPlanDoesNotNoteAnImpliedCreate(t *testing.T) {
+	s := rbac.Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{clusterRole("exec", rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"pods/exec"}})},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("alice", "exec", userSubject("alice"))},
+	}
+	exec := func(verb string, count int64) rbac.Usage {
+		u := use(alice, verb, "", "pods", "app")
+		u.Subresource, u.Count = "exec", count
+		return u
+	}
+	for _, c := range []struct {
+		creates int64
+		noted   bool
+	}{{3, false}, {4, true}} {
+		p := planFor(t, s, []rbac.Usage{exec("get", 3), exec("create", c.creates)}, alice)
+		if noted := strings.Contains(strings.Join(p.Notes, "\n"), "matches no grant"); noted != c.noted {
+			t.Errorf("3 gets and %d creates of pods/exec: notes %q, want one: %v", c.creates, p.Notes, c.noted)
+		}
+	}
+}
+
 // Applying a plan and generating again, while the new objects are younger
 // than the window, changes nothing: the plan's own objects are replaced in
 // place with their rules, not left or kept aside.
