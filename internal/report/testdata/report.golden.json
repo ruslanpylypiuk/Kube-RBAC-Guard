@@ -24,7 +24,21 @@
         "resource": "secrets",
         "since": "2026-12-04T00:00:00Z"
       }
-    ]
+    ],
+    "seen": {
+      "verb:get": {
+        "first": "2026-12-01T00:00:00Z",
+        "last": "2026-12-08T00:00:00Z"
+      },
+      "verb:list": {
+        "first": "2026-12-01T00:00:00Z",
+        "last": "2026-12-08T00:00:00Z"
+      },
+      "verb:watch": {
+        "first": "2026-12-01T00:00:00Z",
+        "last": "2026-12-08T00:00:00Z"
+      }
+    }
   },
   "confidence": [
     "Usage was observed from Dec 1 00:00 to Dec 8 00:00 UTC (7d). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",

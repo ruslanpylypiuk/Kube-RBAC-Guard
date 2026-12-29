@@ -1,6 +1,6 @@
-// Package rbactest dates the RBAC objects that tests write by hand, as the
-// API server dates those it stores. Without managedFields nothing an object
-// grants can read Unused.
+// Package rbactest completes what tests write by hand: it dates RBAC objects
+// as the API server dates those it stores, since without managedFields nothing
+// an object grants can read Unused, and fills in what a window has seen.
 package rbactest
 
 import (
@@ -53,6 +53,17 @@ func Dated(s rbac.Snapshot) rbac.Snapshot {
 		date(&s.ClusterRoleBindings[i].ObjectMeta, "subjects")
 	}
 	return s
+}
+
+// Heard gives w an event of every class of request at its start and at its
+// end, as any cluster that runs has. Without them no permission to get, list
+// or watch can read Unused.
+func Heard(w rbac.Window) rbac.Window {
+	w.Seen = map[string]rbac.Span{}
+	for _, class := range rbac.Classes {
+		w.Seen[class] = rbac.Span{First: w.Start, Last: w.End}
+	}
+	return w
 }
 
 // ParseSnapshot is kube.ParseSnapshot with the objects Dated.

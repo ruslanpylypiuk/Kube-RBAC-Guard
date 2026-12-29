@@ -111,6 +111,12 @@ webhook:
     # A kubernetes.io/tls Secret with tls.crt and tls.key. Its certificate must
     # name the address the API server's webhook kubeconfig uses.
     secretName: ""
+    # The CA that signed the client certificate in that kubeconfig, mounted
+    # from this Secret. The webhook then takes batches from no other caller.
+    # Empty: any caller that reaches the port is accepted.
+    clientCASecret:
+      name: ""
+      key: ca.crt
   # Serve plain HTTP instead of TLS. Audit events then cross the network unencrypted.
   insecureHTTP: false
   service:
@@ -165,6 +171,10 @@ ui:
   # Default: 127.0.0.1:<port> with auth none, :<port> otherwise.
   listen: ""
   refresh: 5m
+  # Propose nothing from RBAC read longer ago than this. Empty: 15m. A longer
+  # refresh needs a longer one here, or the UI does not start. For the central
+  # page the collectors' snapshotRefresh counts, not refresh.
+  maxRBACAge: ""
   # The UI's public origin, such as https://rbac.example.com. Required for oidc.
   externalURL: ""
   auth:

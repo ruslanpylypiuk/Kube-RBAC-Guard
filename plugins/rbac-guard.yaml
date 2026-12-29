@@ -1,0 +1,58 @@
+# The krew plugin, as a template: hack/release-binaries.sh fills in VERSION and
+# the SHA256_ values, and each release has the outcome attached as
+# rbac-guard.yaml. That file is what goes to kubernetes-sigs/krew-index.
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: rbac-guard
+spec:
+  version: vVERSION
+  homepage: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard
+  shortDescription: Find RBAC permissions that nobody uses
+  description: |
+    Reads the API server's audit log, compares what each user and
+    ServiceAccount did with what RBAC lets it do, and reports the permissions
+    that were never used, the most dangerous first. It suggests narrower rules
+    and generates least-privilege roles. It never writes to the cluster.
+
+    Try it on a built-in sample cluster:
+      kubectl rbac-guard demo
+  caveats: |
+    A report on your own cluster needs its audit log. See
+    https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/getting-started/
+  platforms:
+  - selector:
+      matchLabels:
+        os: linux
+        arch: amd64
+    uri: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/vVERSION/kuberbacguard_VERSION_linux_amd64.tar.gz
+    sha256: SHA256_linux_amd64
+    bin: kuberbacguard
+  - selector:
+      matchLabels:
+        os: linux
+        arch: arm64
+    uri: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/vVERSION/kuberbacguard_VERSION_linux_arm64.tar.gz
+    sha256: SHA256_linux_arm64
+    bin: kuberbacguard
+  - selector:
+      matchLabels:
+        os: darwin
+        arch: amd64
+    uri: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/vVERSION/kuberbacguard_VERSION_darwin_amd64.tar.gz
+    sha256: SHA256_darwin_amd64
+    bin: kuberbacguard
+  - selector:
+      matchLabels:
+        os: darwin
+        arch: arm64
+    uri: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/vVERSION/kuberbacguard_VERSION_darwin_arm64.tar.gz
+    sha256: SHA256_darwin_arm64
+    bin: kuberbacguard
+  - selector:
+      matchLabels:
+        os: windows
+        arch: amd64
+    uri: https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/vVERSION/kuberbacguard_VERSION_windows_amd64.zip
+    sha256: SHA256_windows_amd64
+    bin: kuberbacguard.exe

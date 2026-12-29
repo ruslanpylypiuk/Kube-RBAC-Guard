@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -47,6 +48,45 @@ func TestWindowStartsAtTheFirstRecordWritten(t *testing.T) {
 		if u.Verb == "watch" && !u.FirstSeen.Equal(opened) {
 			t.Errorf("watch usage first seen %s, want its request time %s", u.FirstSeen, opened)
 		}
+	}
+}
+
+// A record dated long before the log was read, from a clock that jumped or
+// from a sender that made it up, says nothing about the time between. It adds
+// its usage, and leaves the window where it was, in the first run and in one
+// that resumes.
+func TestOldRecordAddsUsageAndNoCoverage(t *testing.T) {
+	day := 24 * time.Hour
+	start, end := base, base.Add(day)
+	old := record("old", "list", base.Add(-20*day), base.Add(-20*day))
+	late := record("late", "get", base.Add(-5*time.Second), base.Add(-5*time.Second))
+	log := replay{record("a", "get", start, start), late, record("b", "get", end, end)}
+	for _, tc := range []struct {
+		name string
+		runs []replay
+	}{
+		{"in the first run", []replay{append(slices.Clone(log), old)}},
+		{"in a flush of its own", []replay{log, {old}}},
+		{"first after a restart", []replay{log, {old, record("c", "get", end, end)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openStore(t, t.TempDir())
+			for _, run := range tc.runs {
+				if err := collect(t, st, run, "file:x"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			us, w := result(t, st)
+			if want := late.StageTimestamp.Time; !w.Start.Equal(want) || !w.End.Equal(end) {
+				t.Errorf("window %s to %s, want %s to %s", w.Start, w.End, want, end)
+			}
+			if s, ok := w.Seen["verb:list"]; ok {
+				t.Errorf("list requests seen %+v, want none inside the window", s)
+			}
+			if !slices.ContainsFunc(us, func(u rbac.Usage) bool { return u.Verb == "list" && u.Count == 1 }) {
+				t.Errorf("the old request was not counted: %+v", us)
+			}
+		})
 	}
 }
 

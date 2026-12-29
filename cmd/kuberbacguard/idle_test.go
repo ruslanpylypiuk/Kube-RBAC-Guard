@@ -55,6 +55,7 @@ func idleArgsOf(t *testing.T, db string, snap rbac.Snapshot, end time.Time, span
 		t.Fatal(err)
 	}
 	in.Window.Start, in.Window.End, in.Window.ClusterUID = end.Add(-span), end, "uid-a"
+	in.Window = rbactest.Heard(in.Window)
 	for i, u := range in.Usage {
 		in.Usage[i].FirstSeen, in.Usage[i].LastSeen = u.FirstSeen.Add(moved), u.LastSeen.Add(moved)
 		if u.Subject.Name == "excess" && u.Verb == "get" && u.CombinedResource() == "pods" {

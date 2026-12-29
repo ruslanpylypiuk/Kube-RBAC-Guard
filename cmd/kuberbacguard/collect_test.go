@@ -40,6 +40,7 @@ func TestCollectFlags(t *testing.T) {
 		{[]string{"--mode", "webhook", "--tls-cert-file", "tls.crt"}, "--tls-cert-file and --tls-key-file go together"},
 		{[]string{"--mode", "webhook", "--tls-key-file", "tls.key"}, "--tls-cert-file and --tls-key-file go together"},
 		{[]string{"--mode", "webhook", "--insecure-http", "--tls-cert-file", "tls.crt", "--tls-key-file", "tls.key"}, "--insecure-http conflicts with --tls-cert-file"},
+		{[]string{"--mode", "webhook", "--insecure-http", "--tls-client-ca-file", "ca.crt"}, "--tls-client-ca-file needs --tls-cert-file and --tls-key-file"},
 		{[]string{"--mode", "file"}, "--audit-log is required in file mode"},
 		{[]string{"--mode", "file", "--audit-log", filepath.Join(t.TempDir(), "missing.log")}, "--audit-log: stat "},
 		{[]string{"--mode", "file", "--audit-log", auditLog, "--start", "middle"}, "--start must be beginning or end"},

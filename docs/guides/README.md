@@ -36,4 +36,4 @@ The [deployment guide](../deploy.md) is long. These are its main parts.
 | Show every cluster on one page | [Central page](../deploy.md#central-page) |
 | Put sign-in in front of the web UI | [Web UI](../deploy.md#web-ui) |
 | Monitor the collector | [Metrics](../deploy.md#metrics) |
-| Check the image's signature and provenance | [Verify a release](../deploy.md#verify-a-release) |
+| Check the signature and provenance of an image or a binary | [Verify a release](../deploy.md#verify-a-release) |
