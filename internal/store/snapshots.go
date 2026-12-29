@@ -87,14 +87,32 @@ func pack(v any, plain io.Writer) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func (r snapshotRow) decode(s *StoredSnapshot) error {
-	unpack := func(b []byte, v any) error {
-		z, err := gzip.NewReader(bytes.NewReader(b))
-		if err != nil {
-			return err
-		}
-		return json.NewDecoder(z).Decode(v)
+// unpack decodes into v what pack returned.
+func unpack(b []byte, v any) error {
+	z, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return err
 	}
+	dec := json.NewDecoder(z)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	return atEnd(dec)
+}
+
+// atEnd returns nil if nothing is left to read. A gzip reader compares the
+// body with its checksum only there.
+func atEnd(dec *json.Decoder) error {
+	switch _, err := dec.Token(); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return err
+	}
+	return errors.New("more data after the JSON value")
+}
+
+func (r snapshotRow) decode(s *StoredSnapshot) error {
 	var stored storedRBAC
 	if err := unpack(r.rbac, &stored); err != nil {
 		return fmt.Errorf("stored RBAC of cluster %q: %w", r.cluster, err)
