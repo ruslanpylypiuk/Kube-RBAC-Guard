@@ -61,7 +61,7 @@ The API server rotates its log by renaming `audit.log` to `audit-<timestamp>.log
 
 `File.Run` repeats four steps.
 
-1. `drain` reads complete lines from the offset to the end of the file. A trailing line with no newline stays unread until the writer finishes it.
+1. `drain` reads complete lines from the offset to the end of the file. A trailing line with no newline stays unread until the writer finishes it. In a `.gz` backup, which is written once, it is emitted as a malformed line at once.
 2. `next` checks whether the live file is now a different inode. If it is, the log rotated.
 3. After a rotation, `Run` drains the old file once more, because the writer may have added lines between the last read and the rename. If an unterminated line is still left, it can never be completed, so `Run` emits it as a malformed line. Then it opens the next file in order, oldest backup first (`candidates`).
 4. Without a rotation, `Run` waits for the poll interval, 1 second by default, and starts again. With `--follow=false` it stops here instead.
@@ -147,6 +147,8 @@ The API server gives up on a batch about 90 seconds after it first sent it. One 
 ### TLS
 
 The server requires TLS 1.2 or later. It serves plain HTTP only when `--insecure-http` is given. `keyPair.get` checks the certificate and key files on each handshake and loads them again when either changed, so a renewed certificate needs no restart. If a reload fails, for example because the two files were caught halfway through a renewal, the last good pair stays in use.
+
+With `--tls-client-ca-file` a caller must present a certificate that one of the CAs in that file signed (`tls.RequireAndVerifyClientCert`). `clientCAs.get` reads the file again when it changed, in the same way. Each new CA gets a new TLS configuration, so a session a caller resumes cannot outlive the CA that let it in.
 
 ## EKS source
 

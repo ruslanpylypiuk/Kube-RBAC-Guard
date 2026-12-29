@@ -41,6 +41,16 @@
           "minimum": 1
         },
         "maxConcurrentBatches": {"type": "integer", "minimum": 1},
+        "tls": {
+          "type": "object",
+          "properties": {
+            "secretName": {"type": "string"},
+            "clientCASecret": {
+              "type": "object",
+              "properties": {"name": {"type": "string"}, "key": {"type": "string", "minLength": 1}}
+            }
+          }
+        },
         "insecureHTTP": {"type": "boolean"}
       }
     },
@@ -88,6 +98,7 @@
         "healthPort": {"type": "integer", "minimum": 1, "maximum": 65535},
         "listen": {"type": "string"},
         "refresh": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"},
+        "maxRBACAge": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))*$"},
         "externalURL": {"type": "string"},
         "auth": {
           "type": "object",

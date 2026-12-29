@@ -61,6 +61,15 @@ func events(n int, decision string) []string {
 	return out
 }
 
+// reads makes the events of lines get, list and watch in turn, so the log
+// lacks no kind of request.
+func reads(lines []string) []string {
+	for i := range lines {
+		lines[i] = strings.Replace(lines[i], `"verb":"get"`, `"verb":"`+[]string{"get", "list", "watch"}[i%3]+`"`, 1)
+	}
+	return lines
+}
+
 // collectLines collects lines as an audit log, once, and returns the
 // database and what collect logged.
 func collectLines(t *testing.T, lines []string) (string, string) {
@@ -146,7 +155,7 @@ func TestReportRefusesWhenNoRequestWasCounted(t *testing.T) {
 // report says so loudly, in Markdown and JSON, and the counts add up.
 func TestReportWarnsWhenMostRequestsWereNotCredited(t *testing.T) {
 	snapshot := writeFile(t, "rbac.yaml", inputsSnapshot)
-	db, logged := collectLines(t, append(events(2, "allow"), events(8, "")[2:]...))
+	db, logged := collectLines(t, reads(append(events(2, "allow"), events(8, "")[2:]...)))
 	if want := "8 events seen: 2 counted, 0 denied, 6 ignored (6 without an authorizer decision"; !strings.Contains(logged, want) {
 		t.Errorf("collect logged %q, want %q", logged, want)
 	}
@@ -212,7 +221,7 @@ func TestReportRefusesSnapshotWithoutRBAC(t *testing.T) {
 // Requests credited to subjects that no binding of the snapshot names, by
 // name or group, suggest a snapshot of another cluster.
 func TestReportWarnsWhenCountedSubjectsHaveNoBinding(t *testing.T) {
-	db, _ := collectLines(t, events(4, "allow"))
+	db, _ := collectLines(t, reads(events(4, "allow")))
 	other := strings.ReplaceAll(inputsSnapshot, "name: app, namespace: demo}]", "name: web, namespace: shop}]")
 	md, err := reportOn(db, writeFile(t, "rbac.yaml", other))
 	if err != nil {
@@ -251,7 +260,7 @@ func failedAuth(i int) string {
 // broken audit pipeline: collect and report break them out and do not warn.
 func TestFailedAuthenticationIsNotUncredited(t *testing.T) {
 	snapshot := writeFile(t, "rbac.yaml", inputsSnapshot)
-	lines := events(2, "allow")
+	lines := reads(events(2, "allow"))
 	for i := range 8 {
 		lines = append(lines, failedAuth(i))
 	}

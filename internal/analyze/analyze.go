@@ -203,13 +203,18 @@ func expand(rule rbacv1.PolicyRule) []tuple {
 // blindSpots explains why t, a tuple of g's rule or one request it allows,
 // can be exercised through g without the log showing it. whole holds the
 // reasons that apply to every tuple of g, and wrote the writes of g's
-// subject in g's scope.
-func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence, wrote []concrete) []spot {
+// subject in g's scope. granting is set when one of them could grant only
+// what the subject holds (boundByItsGrants).
+func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence, wrote []concrete, granting bool) []spot {
 	var out []spot
 	if t.url != "" {
 		out = []spot{{"non-resource URL " + t.url + " " + delegatedURL, []concrete{t.shape()}}}
 	} else {
 		out = append(tupleSpots(t), carriedSpots(t, wrote)...)
+	}
+	// one reason about all of t is enough
+	if granting && !slices.ContainsFunc(out, func(s spot) bool { return slices.Contains(s.parts, t.shape()) }) {
+		out = append(out, spot{mayGrant(g.Subject), []concrete{t.shape()}})
 	}
 	for _, w := range whole {
 		out = append(out, spot{w, []concrete{t.shape()}})
@@ -224,6 +229,7 @@ type impliedKind int
 const (
 	relist   impliedKind = iota // a watch implies list
 	recreate                    // a get and an update of one object imply create
+	apply                       // a patch implies create, if it is a server-side apply
 	impliedKinds
 )
 
@@ -231,7 +237,9 @@ func (st *grantState) imply(c concrete, k impliedKind) {
 	if st.implied == nil {
 		st.implied = map[concrete]impliedKind{}
 	}
-	st.implied[c] = k
+	if old, ok := st.implied[c]; !ok || k < old {
+		st.implied[c] = k
+	}
 }
 
 // noteWatch records the list request that a watch of u implies. Clients such
@@ -274,6 +282,22 @@ func (st *grantState) noteUpkeep(u rbac.Usage, upkeep map[rbac.AccessKey]uint8) 
 	create := rbac.Request{Verb: "create", APIGroup: u.APIGroup, Resource: u.Resource, ResourceRequest: true}
 	if upkeep[k] == got|updated && rbac.RuleAllows(create, &st.grant.Rule) {
 		st.imply(concrete{verb: "create", apiGroup: u.APIGroup, resource: u.Resource}, recreate)
+	}
+}
+
+// noteApply records the create request that a patch may be. A server-side
+// apply creates the object when it is missing, after a second check for
+// create that has the object's name. A usage row does not tell an apply from
+// another patch, and the 201 of one that created shows only in a window in
+// which the object was missing (createdObject in package audit).
+func (st *grantState) noteApply(u rbac.Usage) {
+	req := u.Request()
+	if req.Verb != "patch" || !req.ResourceRequest || req.Subresource != "" {
+		return
+	}
+	req.Verb = "create"
+	if rbac.RuleAllows(req, &st.grant.Rule) {
+		st.imply(concrete{verb: "create", apiGroup: u.APIGroup, resource: u.Resource}, apply)
 	}
 }
 
@@ -327,6 +351,9 @@ func impliedText(k impliedKind, list []concrete) string {
 	const shown = 3
 	if n := len(names) - shown; n > 0 {
 		names = append(names[:shown], strconv.Itoa(n)+" more")
+	}
+	if k == apply {
+		return "patch of " + strings.Join(names, ", ") + " was seen, and a server-side apply is a patch that creates the object when it is missing, so create may be needed when the object is next deleted or the cluster is rebuilt"
 	}
 	if k == recreate {
 		return "get and update of " + strings.Join(names, ", ") + " were seen, and a client that gets and updates an object creates it only when it is missing, so create is needed when the object is next deleted or the cluster is rebuilt"
@@ -452,10 +479,14 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	}
 
 	srcPlatforms := platforms(w)
-	silent := silences(w, srcPlatforms)
+	silent := silences(w)
 	unread := slices.Concat(unreadReason(w), shortReason(w, opts.Idle))
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
+	bounded := make([]bool, len(usage))
+	for i, u := range usage {
+		bounded[i] = boundByItsGrants(u, grants)
+	}
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
 		unmatched := textReason(g)
@@ -491,13 +522,16 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		}
 		upkeep := map[rbac.AccessKey]uint8{}
 		var wrote []concrete
+		granting := false
 		for _, ui := range candidates {
 			u := usage[ui]
 			if !g.InScope(u.AccessKey) {
 				continue
 			}
+			granting = granting || bounded[ui]
 			st.noteWatch(u)
 			st.noteUpkeep(u, upkeep)
+			st.noteApply(u)
 			// a write may carry a check of carriedResources; events carry none
 			if u.NonResourceURL == "" && u.Resource != "events" && slices.Contains(writeVerbs, u.Verb) {
 				wrote = append(wrote, concrete{verb: u.Verb, apiGroup: u.APIGroup, resource: u.CombinedResource()})
@@ -531,7 +565,9 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			}
 		}
 		// A request that t reaches is as old as tuple ti, which grants it.
-		blind := func(ti int, t tuple) []spot { return blindSpots(g, t, why[ti], srcPlatforms, silent, wrote) }
+		blind := func(ti int, t tuple) []spot {
+			return blindSpots(g, t, why[ti], srcPlatforms, silent, wrote, granting)
+		}
 		for ti := range st.tuples {
 			st.tuples[ti].spots = blind(ti, st.tuples[ti])
 		}

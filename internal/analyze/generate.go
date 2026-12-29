@@ -8,6 +8,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -171,9 +172,9 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 
 	p := rbac.Plan{Subject: id, Name: name}
 	if n := pl.used(id); n == 1 {
-		p.Notes = append(p.Notes, "1 recorded kind of request matches no grant it holds now, so the new roles do not copy it: RBAC changed since, or its object name was not recorded")
+		p.Notes = append(p.Notes, "1 recorded kind of request matches no grant it holds now, so the new roles do not copy it: RBAC changed since, another authorizer such as the cloud provider's IAM allowed it, or its object name was not recorded")
 	} else if n > 1 {
-		p.Notes = append(p.Notes, fmt.Sprintf("%d recorded kinds of request match no grant it holds now, so the new roles do not copy them: RBAC changed since, or their object names were not recorded", n))
+		p.Notes = append(p.Notes, fmt.Sprintf("%d recorded kinds of request match no grant it holds now, so the new roles do not copy them: RBAC changed since, another authorizer such as the cloud provider's IAM allowed them, or their object names were not recorded", n))
 	}
 	if !requested {
 		p.Notes = append(p.Notes, "no request of it was recorded in the window, so its roles hold only what the log cannot show and what exceptions keep")
@@ -214,7 +215,9 @@ func (pl *planner) used(id rbac.Subject) int {
 			continue
 		}
 		if len(ps.applying[ui]) == 0 {
-			unallowed++
+			if !ps.onlyImplied(u) {
+				unallowed++
+			}
 			continue
 		}
 		from, covered := -1, false
@@ -239,6 +242,13 @@ func (pl *planner) used(id rbac.Subject) int {
 		pl.add(ns, shape, ps.states[from].grant.Rule.ResourceNames, rbac.Used, "")
 	}
 	return unallowed
+}
+
+// onlyImplied reports whether each request of u was counted with another one
+// that it is the second check of. An older API server makes no such check.
+func (ps *pass) onlyImplied(u rbac.Usage) bool {
+	first, ok := audit.ImpliedBy(u.AccessKey)
+	return ok && slices.ContainsFunc(ps.usage, func(o rbac.Usage) bool { return o.AccessKey == first && o.Count >= u.Count })
 }
 
 // blind keeps, in the scope of each grant the identity leaves, what the

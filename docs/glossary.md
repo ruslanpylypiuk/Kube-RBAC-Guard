@@ -12,7 +12,7 @@ One record the API server writes about one stage of one request. KubeRBACGuard r
 
 ## Class
 
-A kind of request whose absence the window tracks separately: `get`, `list`, or `watch`. A platform can leave one class out of its log while the rest arrives. See [Classes of request](internals/window.md#classes-of-request).
+A kind of request whose absence the window tracks separately: `get`, `list`, or `watch`. An audit policy or a platform can leave one class out of the log while the rest arrives. See [Classes of request](internals/window.md#classes-of-request).
 
 ## Cluster identity
 

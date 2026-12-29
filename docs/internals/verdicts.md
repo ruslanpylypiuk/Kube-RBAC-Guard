@@ -94,19 +94,34 @@ Some permissions are checked without leaving an audit record credited to the sub
 | `nodes/proxy` | `unobservableResources` | Access through the API server is logged. Direct access to the kubelet is not |
 | Every non-resource URL | `delegatedURL` in `blindSpots` | A server that delegates authorization to the API server, such as kube-rbac-proxy or a controller's metrics endpoint, checks its own paths with a SubjectAccessReview. The log credits that review to the server, without the path |
 | `update` on `*/finalizers`, `create` on `endpoints/restricted`, and three CertificateSigningRequest subresources | `carriedResources` | Admission or a controller checks them inside another write by the same subject |
+| `update` and `patch` on `resourceclaims/binding`, and what `*` allows on `resourceclaims/driver` | `carriedResources` | Since Kubernetes 1.36 the API server checks them inside an update or patch of `resourceclaims/status`, with the verb of that request. A scheduler or a driver of dynamic resource allocation needs them |
 | On EKS: the requests the EKS audit policy does not log | `platformRows` | The platform's policy logs them at level `None`. The rows apply only when the window has an `eks:` source |
+| Every permission of a subject that wrote a role or a binding without `escalate` or `bind`, where it wrote it | `boundByItsGrants` | The API server lets it grant only what it holds, and does not log that check ([Granting what one holds](#granting-what-one-holds)) |
 
 Two details show how the tables stay narrow, so that they do not turn everything `Unobservable`.
 
 - A non-resource URL that was requested still reads `Used`. The rule only stops an unseen URL from reading `Unused`.
 - A carried check runs only inside its carrier request, and the carrier is logged. So `carriedSpots` marks the permission only once the subject made a carrier write in the grant's scope. With no such write in the window, the check never ran, and `Unused` stands. A rule for every resource (`*`) includes these subresources. If it was used, it is still narrowed, to what was seen and to the subresources a carrier may need (`includesCarried`). If it was not, it is `Unobservable`.
 
+### Granting what one holds
+
+Kubernetes stops a subject from raising its own rights through RBAC. A create, update or patch of a Role or ClusterRole passes only if the subject holds every permission the role grants, or the verb `escalate` on it. A write of a RoleBinding or ClusterRoleBinding passes only if it holds every permission of the role it names, or the verb `bind` on that role. The check runs inside the write. The log shows the write and none of the permissions it rested on.
+
+An operator that creates a Role with `get secrets` for its workload therefore needs `get secrets` itself, though it never reads a Secret. Without that permission its next write fails.
+
+`boundByItsGrants` finds such writes in the window. Every permission the subject has where it wrote is then `Unobservable` if unused, and a used one is not narrowed, because the log does not say what the role contained:
+
+- A write in namespace `a` concerns the subject's RoleBindings in `a` and its ClusterRoleBindings. A write of a ClusterRole or a ClusterRoleBinding concerns its ClusterRoleBindings alone.
+- Permissions the subject has through a group concern the group's grants too.
+- With `escalate` on the kind of role it wrote, or `bind` on every kind of role the binding can name, the subject needs none of the rest, and `Unused` stands. The log does not tell which role a write was about, so a rule with `resourceNames` does not count. Members of `system:masters` are not checked.
+- With no such write in the window, `Unused` stands.
+
 ### Classes of request that went missing
 
 `silences` in `tables.go` handles a log that delivers most requests and silently lacks one kind.
 
 - A class gap that a source recorded inside the window makes every permission with that verb `Unobservable`, with the gap's times in the reason.
-- On a platform that can drop a class (`classTracked`, today EKS), a class with no event at all in the window does the same.
+- A class with no event at all in the window, from anyone, does the same, whatever the source. An audit policy can log writes alone, or leave out watches, and a managed platform can drop a kind of request. The report then also warns first (`unseenWarning` in [`internal/report/report.go`](../../internal/report/report.go)). In a quiet cluster with a short window it can be that nobody made such a request. The log cannot tell the two apart.
 
 A `*` verb is marked for the missing verb only (`silenceSpots`).
 
@@ -171,12 +186,13 @@ The second is a log that covers less than the idle threshold. `shortReason` make
 
 ### Requests that seen requests imply
 
-Some requests happen rarely by design, and a healthy workload can go a whole window without making them. `noteWatch` and `noteUpkeep` recognize two such patterns from the requests that were seen.
+Some requests happen rarely by design, and a healthy workload can go a whole window without making them. `noteWatch`, `noteUpkeep` and `noteApply` recognize three such patterns from the requests that were seen.
 
 | Seen in the window | Implied | Why |
 |---|---|---|
 | A `watch` on a resource | `list` on the same resource | Clients list before they watch, at startup and when a watch expires. A window with no restart shows the watch alone. Remove `list`, and the workload fails at its next restart |
 | A `get` and an `update` of the same object by the same subject | `create` on that resource | Leader election and create-or-update logic get an object, update it, and create it only when it is missing. Remove `create`, and the workload fails the next time the object is deleted or the cluster is rebuilt |
+| A `patch` of an object | `create` on that resource, under the object's name | A server-side apply is a `patch` that creates the object when it is missing, after a second check for `create`. `kubectl apply`, Helm and `CreateOrPatch` get the object and then create or patch it. The recorded usage does not tell an apply from another patch, so any patch counts |
 
 An implied permission reads `Unobservable` with that explanation (`impliedReasons`), and a narrowed rule keeps it.
 

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,6 +314,118 @@ func TestWebhookServesARenewedCertificate(t *testing.T) {
 	if err := handshake(renew("..2026_12_19_11_00_00.2")); err != nil {
 		t.Fatalf("after renewal: %v; the API server's deliveries fail once the old certificate expires", err)
 	}
+}
+
+// With a client CA a caller without a certificate it signed posts nothing,
+// and a CA that replaces it in the file takes over without a restart.
+func TestWebhookAcceptsOnlyCallersOfItsClientCA(t *testing.T) {
+	server, ours, other := t.TempDir(), newClientCA(t), newClientCA(t)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(writeSelfSigned(t, server))
+	caFile := filepath.Join(server, "ca.crt")
+	step := 0
+	write := func(data []byte) {
+		t.Helper()
+		if err := os.WriteFile(caFile, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		step++
+		if err := os.Chtimes(caFile, time.Now(), time.Now().Add(time.Duration(step)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(ours.pem)
+	var failed atomic.Int32
+	rec := &hookRecorder{}
+	url := serve(t, &Webhook{CertFile: filepath.Join(server, "tls.crt"), KeyFile: filepath.Join(server, "tls.key"), ClientCAFile: caFile,
+		HandshakeFailed: func() { failed.Add(1) }}, rec, "https")
+	caller := func(certs ...tls.Certificate) *http.Client {
+		return &http.Client{Transport: &http.Transport{ForceAttemptHTTP2: true, DisableKeepAlives: true,
+			TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: certs, MinVersion: tls.VersionTLS12}}}
+	}
+	n := 0
+	check := func(when string, c *http.Client, accepted bool) {
+		t.Helper()
+		n++
+		resp, err := c.Post(url, "application/json", bytes.NewReader(eventList(item(fmt.Sprint(n), "ResponseComplete"))))
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.ProtoMajor != 2 {
+				t.Errorf("%s: served over %s, want HTTP/2 as without a client CA", when, resp.Proto)
+			}
+		}
+		if ok := err == nil && resp.StatusCode == http.StatusOK; ok != accepted {
+			t.Errorf("%s: accepted %v (%v), want %v", when, ok, err, accepted)
+		}
+	}
+	mine, theirs := caller(ours.issue(t, x509.ExtKeyUsageClientAuth)), caller(other.issue(t, x509.ExtKeyUsageClientAuth))
+	check("signed by the CA", mine, true)
+	check("no certificate", caller(), false)
+	check("signed by another CA", theirs, false)
+	check("a server certificate of the CA", caller(ours.issue(t, x509.ExtKeyUsageServerAuth)), false)
+	write([]byte("half-written\n"))
+	check("while the file is broken", mine, true)
+	check("no certificate, while the file is broken", caller(), false)
+	write(slices.Concat(ours.pem, other.pem))
+	check("the old CA while both are trusted", mine, true)
+	check("the new CA while both are trusted", theirs, true)
+	write(other.pem)
+	check("the old CA once it is gone", mine, false)
+	check("the new CA alone", theirs, true)
+	if got := rec.delivered(); len(got) != 5 {
+		t.Errorf("counted %v, want the five accepted batches", got)
+	}
+	for deadline := time.Now().Add(5 * time.Second); failed.Load() < 5 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if failed.Load() != 5 {
+		t.Errorf("%d failed handshakes counted, want 5", failed.Load())
+	}
+}
+
+type clientCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pem  []byte
+}
+
+func newClientCA(t *testing.T) clientCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "client-ca"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clientCA{cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+func (ca clientCA) issue(t *testing.T, usage x509.ExtKeyUsage) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "kube-apiserver"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage},
+	}, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func writeSelfSigned(t *testing.T, dir string) []byte {

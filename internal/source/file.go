@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 // Package source reads audit events from log backends.
 package source
@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
@@ -210,7 +209,8 @@ func (f *File) gap(msg string) {
 }
 
 // drain reads complete lines from the current offset to the end of the file.
-// A trailing partial line stays unread until the writer finishes it.
+// A trailing partial line stays unread until the writer finishes it; in a .gz
+// backup, which is written once, it counts as malformed.
 func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Event, rbac.Cursor) error) error {
 	src := io.Reader(cur.file)
 	if cur.zr != nil {
@@ -227,7 +227,12 @@ func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Even
 		before := fills.n
 		line, err := r.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
-			return nil
+			if cur.zr == nil || len(line) == 0 {
+				return nil
+			}
+			// A backup never grows: its unterminated last line is lost.
+			cur.offset += int64(len(line))
+			return emit(nil, f.cursor(cur))
 		}
 		if err != nil && cur.zr != nil {
 			// Written once, it will not get better: read on after it.
@@ -312,7 +317,7 @@ func (f *File) candidates() ([]candidate, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, candidate{path: p, inode: inode(fi), mod: fi.ModTime(), gz: strings.HasSuffix(n, ".gz")})
+		out = append(out, candidate{path: p, inode: inode(p, fi), mod: fi.ModTime(), gz: strings.HasSuffix(n, ".gz")})
 	}
 	return out, nil
 }
@@ -327,7 +332,7 @@ func (f *File) open(path string, offset int64) (*openFile, error) {
 		file.Close()
 		return nil, err
 	}
-	of := &openFile{file: file, name: filepath.Base(path), inode: inode(fi), offset: offset}
+	of := &openFile{file: file, name: filepath.Base(path), inode: inode(path, fi), offset: offset}
 	if strings.HasSuffix(path, ".gz") {
 		of.zr = gunzip(file)
 		// A backup that breaks off before offset says so when it is read.
@@ -531,13 +536,6 @@ func lastLineEnd(file *os.File) int64 {
 			return start + int64(i) + 1
 		}
 		end = start
-	}
-	return 0
-}
-
-func inode(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return uint64(st.Ino)
 	}
 	return 0
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -126,6 +127,25 @@ func (t Target) Covers(g Grant, p Permission) bool {
 		return false
 	}
 	return t.Scope.kind == scopeSubject || t.Binding == g.Binding && t.Role == g.Role && t.Scope.covers(g.RuleIndex, p)
+}
+
+// Granted reports whether g grants something the target covers: for a
+// permission scope, the permission as g's rule spells it.
+func (t Target) Granted(g Grant) bool {
+	p := t.Scope.perm
+	if !t.Covers(g, Permission{Verb: p.verb, APIGroup: p.apiGroup, Resource: p.resource, NonResourceURL: p.url}) {
+		return false
+	}
+	if t.Scope.kind != scopePermission {
+		return true
+	}
+	if !slices.Contains(g.Rule.Verbs, p.verb) {
+		return false
+	}
+	if p.url != "" {
+		return slices.Contains(g.Rule.NonResourceURLs, p.url)
+	}
+	return slices.Contains(g.Rule.APIGroups, p.apiGroup) && slices.Contains(g.Rule.Resources, p.resource)
 }
 
 // ValidReason refuses a reason longer than MaxReasonLen characters or with

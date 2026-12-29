@@ -15,6 +15,7 @@ import (
 const (
 	authnGroup = "authentication.k8s.io"
 	certsGroup = "certificates.k8s.io"
+	draGroup   = "resource.k8s.io"
 )
 
 type groupResource struct{ APIGroup, Resource string }
@@ -106,7 +107,22 @@ var carriedResources = []carriedCheck{
 		"checked by the CSR approver through a SubjectAccessReview after the subject creates a CertificateSigningRequest", "created one"},
 	{"create", certsGroup, "certificatesigningrequests/selfnodeserver", []string{"create"}, groupResource{certsGroup, "certificatesigningrequests"},
 		"checked by the EKS CSR approver through a SubjectAccessReview after the subject creates a CertificateSigningRequest", "created one"},
+	// pkg/registry/resource/utils.go, since Kubernetes 1.36 by default (DRAResourceClaimGranularStatusAuthorization)
+	{"update", draGroup, "resourceclaims/binding", []string{"update"}, claimStatus, claimBinding, wroteClaim},
+	{"patch", draGroup, "resourceclaims/binding", []string{"patch"}, claimStatus, claimBinding, wroteClaim},
+	{"associated-node:update", draGroup, "resourceclaims/driver", []string{"update"}, claimStatus, claimDriver, wroteClaim},
+	{"arbitrary-node:update", draGroup, "resourceclaims/driver", []string{"update"}, claimStatus, claimDriver, wroteClaim},
+	{"associated-node:patch", draGroup, "resourceclaims/driver", []string{"patch"}, claimStatus, claimDriver, wroteClaim},
+	{"arbitrary-node:patch", draGroup, "resourceclaims/driver", []string{"patch"}, claimStatus, claimDriver, wroteClaim},
 }
+
+var claimStatus = groupResource{draGroup, "resourceclaims/status"}
+
+const (
+	claimBinding = "checked by the API server when the subject changes status.allocation or status.reservedFor of a ResourceClaim"
+	claimDriver  = "checked by the API server when the subject changes status.devices of a ResourceClaim"
+	wroteClaim   = "wrote the status of one"
+)
 
 // carriedSpots explains why t can be exercised unlogged inside wrote, the
 // writes the grant's subject made in its scope.
@@ -140,6 +156,48 @@ func carriedSpots(t tuple, wrote []concrete) []spot {
 	return out
 }
 
+// mayGrant is why s may need any permission it has where it wrote a role or a
+// binding as boundByItsGrants says.
+func mayGrant(s rbac.Subject) string {
+	who := "the subject"
+	if s.Kind == rbac.KindGroup {
+		who = "a member"
+	}
+	return "may be needed to grant it to others: " + who + " wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged"
+}
+
+const rbacGroup = "rbac.authorization.k8s.io"
+
+// boundByItsGrants reports whether u writes a role or a binding as a
+// requester that may put into it only what it holds itself
+// (pkg/registry/rbac/escalation_check.go). escalate lifts that for a role,
+// bind for a binding, on the kinds of role it can refer to. The log does not
+// tell which role was meant, so a rule with resourceNames counts as neither.
+func boundByItsGrants(u rbac.Usage, grants []rbac.Grant) bool {
+	if u.APIGroup != rbacGroup || u.Subresource != "" || !slices.Contains(writeVerbs, u.Verb) || slices.Contains(u.CommonGroups, "system:masters") {
+		return false
+	}
+	verb, resources := "bind", []string{"roles", "clusterroles"}
+	switch u.Resource {
+	case "roles", "clusterroles":
+		verb, resources = "escalate", []string{u.Resource}
+	case "clusterrolebindings":
+		resources = []string{"clusterroles"}
+	case "rolebindings":
+	default:
+		return false
+	}
+	for _, resource := range resources {
+		req := rbac.Request{Verb: verb, APIGroup: rbacGroup, Resource: resource, ResourceRequest: true}
+		if !slices.ContainsFunc(grants, func(g rbac.Grant) bool {
+			return g.Subject.Covers(u.Subject, u.CommonGroups) && g.InScope(u.AccessKey) && rbac.RuleAllows(req, &g.Rule)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // platformRows are requests a managed provider's audit policy never logs
 // (level None), so their absence proves nothing. A row applies to a window
 // with a source of its platform, the source ID's prefix. The EKS rows are the
@@ -168,11 +226,6 @@ var platformRows = []struct {
 }
 
 var platformNames = map[string]string{"eks:": "EKS"}
-
-// classTracked are the platforms whose policy or settings can leave a class
-// of request (rbac.Classes) out of the log while the rest arrives, so a class
-// never seen in the window is Unobservable there.
-var classTracked = []string{"eks:"}
 
 // platformSpots explains why the window's platforms never log some requests
 // of t, a tuple of g, and which.
@@ -285,9 +338,10 @@ func urlsMeet(rule, row string) bool {
 type silence struct{ verb, why string }
 
 // silences lists the classes the window cannot vouch for: a class gap a
-// source recorded inside the window, or, on a platform that can drop a
-// class, a class with no event inside it.
-func silences(w rbac.Window, platforms []string) []silence {
+// source recorded inside the window, and a class with no event inside it. A
+// running cluster reads all the time, so a log that shows none of a class
+// more likely leaves it out, by its audit policy or on the way.
+func silences(w rbac.Window) []silence {
 	var out []silence
 	for _, g := range w.Gaps {
 		if g.Class != "" && g.Overlaps(w.Start, w.End) {
@@ -296,14 +350,8 @@ func silences(w rbac.Window, platforms []string) []silence {
 				" to " + g.To.UTC().Format(time.RFC3339) + " while other requests were"})
 		}
 	}
-	if !slices.ContainsFunc(platforms, func(p string) bool { return slices.Contains(classTracked, p) }) {
-		return out
-	}
-	for _, class := range rbac.Classes {
-		if s, ok := w.Seen[class]; !ok || s.Last.Before(w.Start) {
-			verb := strings.TrimPrefix(class, "verb:")
-			out = append(out, silence{verb, "no " + verb + " request was recorded in the window, so the log may not deliver them"})
-		}
+	for _, verb := range w.Unseen() {
+		out = append(out, silence{verb, "no " + verb + " request was recorded in the window from anyone, so the audit policy or the log's delivery may leave them out"})
 	}
 	return out
 }

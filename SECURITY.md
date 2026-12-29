@@ -12,4 +12,4 @@ Fixes go into a new release. Earlier releases get no backports.
 
 ## Verifying a release
 
-Release images are signed and carry build provenance and SBOM attestations. [Verify a release](docs/deploy.md#verify-a-release) shows how to check them.
+Release images are signed and carry build provenance and SBOM attestations. The checksums of the release binaries are signed, and each binary's archive has a build provenance attestation. [Verify a release](docs/deploy.md#verify-a-release) shows how to check them.
