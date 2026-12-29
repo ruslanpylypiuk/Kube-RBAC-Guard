@@ -101,18 +101,11 @@ type panelText struct {
 // returns its copies and text by node id.
 func panelCopies(t *testing.T, view View) map[string]panelText {
 	t.Helper()
-	panel, err := filepath.Abs("web/panel.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src, _ := json.Marshal("file://" + filepath.ToSlash(panel))
 	got := map[string]panelText{}
-	runModel(t, view, `globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
-globalThis.window = { isSecureContext: true };
+	runModel(t, view, panelJS(t)+`globalThis.window = { isSecureContext: true };
 globalThis.setTimeout = () => {};
 let clip;
 Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async s => { clip = s; } } } });
-const P = await import(`+string(src)+`);
 const text = h => h.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
 const m = M.buildModel(view, '');
 const res = {};
@@ -132,6 +125,19 @@ for (const node of m.nodes) {
 }
 out(res);`, &got)
 	return got
+}
+
+// panelJS imports panel.js as P, for runModel.
+func panelJS(t *testing.T) string {
+	t.Helper()
+	panel, err := filepath.Abs("web/panel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := json.Marshal("file://" + filepath.ToSlash(panel))
+	return `globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
+const P = await import(` + string(src) + `);
+`
 }
 
 // A wildcard rule is one permission, so an identity bound to cluster-admin

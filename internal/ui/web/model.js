@@ -38,12 +38,14 @@ export function coveredOf(view) {
   return new Date(w.end) - new Date(w.start);
 }
 
+/* "2h 14m ago" */
+export function agoText(iso, now = Date.now()) {
+  const ms = now - new Date(iso);
+  return `${ms < 60000 ? 'under a minute' : lengthOf(ms)} ago`;
+}
 /* The head of the warnings of a view that proposes nothing, the first of which say why: how long ago RBAC was read.
    The server names only times, so that a held view keeps its bytes while it ages. */
-export function heldHead(held, now = Date.now()) {
-  const ms = now - new Date(held.rbacReadAt);
-  return `Nothing is proposed. RBAC was read ${ms < 60000 ? 'under a minute' : lengthOf(ms)} ago.`;
-}
+export const heldHead = (held, now = Date.now()) => `Nothing is proposed. RBAC was read ${agoText(held.rbacReadAt, now)}.`;
 
 /* A length in words, for a threshold: { label: '1 week', last: 'the last week' }. */
 export function lengthText(ms) {
@@ -69,6 +71,38 @@ export const MANAGED_TIP = 'Managed by Kubernetes: a built-in role (label kubern
 export const verdictClass = (verdict, managed = false) => verdict === 'Used' ? 'used' : verdict === 'Unused' ? (managed ? 'managed' : 'unused')
   : verdict === 'Excepted' ? 'excepted' : 'unobs';
 
+/* The heldSince, { by, at }, of a permission that waiting lets the log judge, else null: a second reason would stay. A log
+   shorter than the threshold grows in the same wait. */
+export function newOf(p) {
+  const since = p.verdict === 'Unobservable' && p.heldSince;
+  return since && since.by !== 'none' && (p.reason || '').split('; ').filter(why => !why.endsWith(' idle threshold')).length < 2 ? since : null;
+}
+/* Latest first; no time is later than any. */
+export const byLatest = (a, b) => (a.at || '~') < (b.at || '~') ? 1 : -1;
+
+/* When the log covers ms after at, so that a threshold of ms can judge what is held since: the stretches it lacks do not count. */
+export function judgedFrom(at, ms, window) {
+  const time = (iso, none) => iso ? +new Date(iso) : none, since = time(at), end = time(window.end);
+  let day = since + ms, upTo = since;
+  const holes = (window.gaps || []).filter(g => !g.class).map(g => [time(g.from, since), Math.min(time(g.to, end), end)]);
+  for (const [from, to] of holes.sort((a, b) => a[0] - b[0])) if (to > upTo) { day += to - Math.max(from, upTo); upTo = to; }
+  return day;
+}
+
+const SINCE = {
+  read: 'First read',
+  unread: 'Changed, or may have, while no collector ran, and read again',
+  own: 'Its role or binding was created or changed',
+};
+/* "First read 2h ago. Can be judged from 30 Dec at the earliest." The whole window never judges what was added in it, so
+   there the default threshold is named. */
+export function newText({ by, at }, model, when, now = Date.now()) {
+  if (!at) return 'Added or changed after the collector\'s last read, so not dated yet.';
+  const judge = model.preset || model.idlePresets.find(p => p.name === '7d');
+  const day = dateText(Math.max(judgedFrom(at, judge.ms, model.report.window), now));
+  return `${SINCE[by]} ${when(at)}. Can be judged from ${day} at the earliest${model.preset ? '' : `, with the ${judge.label} threshold`}.`;
+}
+
 /* What marks a permission as dangerous: its High or Critical risk, when nobody uses it and the operator can remove it. */
 export const dangerOf = (p, managed = false, names = null) => p.risk && p.risk.level !== 'Medium' && verdictClass(p.verdict, managed) === 'unused'
   ? (names ? { ...p.risk, names } : p.risk) : null;
@@ -81,13 +115,14 @@ export function dangerText(id, catalogue, names) {
 export const dangerTip = (risk, catalogue) => `${risk.level}: ${dangerText(risk.id, catalogue, risk.names)}`;
 
 /* unused counts only the unused permissions the operator can remove; managed and excepted count the rest. danger counts
-   the unused ones marked as dangerous. */
+   the unused ones marked as dangerous, and fresh those too new to judge. */
 export function countPerms(subject) {
-  const c = { used: 0, unused: 0, managed: 0, excepted: 0, unobs: 0, total: 0, danger: 0 };
+  const c = { used: 0, unused: 0, managed: 0, excepted: 0, unobs: 0, total: 0, danger: 0, fresh: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) for (const p of r.permissions || []) {
     c.total++;
     c[verdictClass(p.verdict, managedBinding(b))]++;
     if (dangerOf(p, managedBinding(b))) c.danger++;
+    if (newOf(p)) c.fresh++;
   }
   return c;
 }
@@ -189,7 +224,7 @@ export function permissionsText(permissions, max = 3) {
 
 /* One row per set of resources that share an API group and the same verdict and danger for every verb. A verb granted by
    several rules reads used if any used it, else never used if any left it unexcepted. Each verb keeps refs, [rule, permission]
-   indexes into the binding of its never-used permissions, which are what excepting it covers. */
+   indexes into the binding of its never-used permissions, which are what excepting it covers, and its newOf. */
 export function groupRows(binding) {
   const managed = managedBinding(binding);
   const resources = new Map();
@@ -198,12 +233,13 @@ export function groupRows(binding) {
     const key = JSON.stringify([group, name]);
     if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
     const verbs = resources.get(key).verbs, seen = verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
-    const danger = dangerOf(p, managed, namesOf(rule));
-    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger });
+    const danger = dangerOf(p, managed, namesOf(rule)), fresh = newOf(p);
+    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger, fresh });
     else {
       seen.count += p.count || 0;
       seen.refs = seen.refs.concat(refs);
       if (p.verdict === 'Used' || (p.verdict === 'Unused' && seen.verdict === 'Excepted')) seen.verdict = p.verdict;
+      if (p.verdict === 'Used' || p.verdict === 'Unobservable') seen.fresh = seen.fresh && fresh && [seen.fresh, fresh].sort(byLatest)[0];
       // a rule that names its objects is less dangerous than one that does not
       if (danger && (!seen.danger || danger.level === 'Critical')) seen.danger = danger;
     }
@@ -211,7 +247,7 @@ export function groupRows(binding) {
   const rows = new Map();
   for (const res of resources.values()) {
     const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
-    const signature = JSON.stringify([res.group, ...verbs.map(v => [v.verb, v.verdict, v.danger && v.danger.level, v.danger && v.danger.id])]);
+    const signature = JSON.stringify([res.group, ...verbs.map(v => [v.verb, v.verdict, v.danger && v.danger.level, v.danger && v.danger.id, v.fresh])]);
     const row = rows.get(signature);
     if (!row) rows.set(signature, { group: res.group, names: [res.name], managed, verbs: verbs.map(v => ({ ...v })) });
     else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); }); }
@@ -275,6 +311,8 @@ export function dateText(iso) {
   if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
   return d.toLocaleDateString('en-GB', opts);
 }
+/* "21 Dec, 09:14" */
+export const timeText = iso => `${dateText(iso)}, ${new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
 /* "until 21 Dec"; "with no end date" for an exception that never lapses. */
 export const untilText = e => e.until ? 'until ' + dateText(e.until) : 'with no end date';
 /* "Excepted until 21 Dec by ruslan: monthly backup" */
@@ -288,6 +326,14 @@ export function scopeText(scope) {
   if (scope.kind === 'rule') return `rule ${scope.ruleIndex}`;
   const what = scope.nonResourceURL || scope.resource + (scope.apiGroup ? '.' + scope.apiGroup : '');
   return `${scope.verb} ${what}, rule ${scope.ruleIndex}`;
+}
+
+/* What the RBAC history lacks of the window, while anything unused goes by it, else null. key names the latest gap. */
+export function datingText({ dating: d, window }) {
+  if (!d || !d.weak) return null;
+  const { at, by } = d.unbroken, parts = new Date(d.from.at) < new Date(window.start) ? [] : [`starts ${timeText(d.from.at)}`];
+  if (at !== d.from.at) parts.push(at ? `has a gap that ended ${timeText(at)}` : 'ends at the collector\'s last read');
+  return { key: at || by, text: `The RBAC history of this cluster ${parts.join(' and ')}` };
 }
 
 /* Nothing to draw until the collector has stored events and the report has subjects. */

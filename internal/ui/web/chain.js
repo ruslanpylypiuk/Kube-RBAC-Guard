@@ -67,9 +67,10 @@ function chipsFor(row, max) {
   let x = 0;
   const chips = shown.map(v => {
     const cls = verdictClass(v.verdict, row.managed);
-    const count = cls === 'used' && v.count ? fmt(v.count) : '';
+    const fresh = cls === 'unobs' ? v.fresh : null;
+    const count = cls === 'used' && v.count ? fmt(v.count) : fresh ? 'new' : '';
     const verb = v.verb === '*' ? 'any verb' : v.verb;
-    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls, exception: v.exception, refs: v.refs, danger: cls === 'unused' ? v.danger : null };
+    const chip = { x, w: DOT + tw(verb, F_CHIP) + (count ? 4 + tw(count, F_COUNT) : 0), verb, count, cls, exception: v.exception, refs: v.refs, danger: cls === 'unused' ? v.danger : null, fresh };
     x += chip.w + CHIP_GAP;
     return chip;
   });
@@ -220,10 +221,10 @@ function keepHover(chainEl) {
    A pinned chain shares the screen with the panel, so unless slide is off the map slides to keep node and chain in view.
    quiet draws it without the entrance animation; prefer keeps it on the left when it was there and still fits.
    exceptions maps an exception's id to it, for the tooltips of excepted verbs, and catalogue a danger's id to what it
-   gives, for those of dangerous ones. offerExcept makes a pinned chain's never-used verbs lead to the panel, where they
+   gives, for those of dangerous ones; tellNew writes that of a new one. offerExcept makes a pinned chain's never-used verbs lead to the panel, where they
    can be excepted. Returns the side it took. */
 export function drawChain({ mapEl, chainEl }, node, L, pinned,
-  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), catalogue = {}, offerExcept = false, hold = () => {} } = {}) {
+  { unusedLabel = 'never used', quiet = false, prefer = '', slide = true, exceptions = new Map(), catalogue = {}, tellNew = () => '', offerExcept = false, hold = () => {} } = {}) {
   chainEl.classList.toggle('quiet', quiet);
   chainEl.classList.toggle('pinned', pinned);
   const p = L.pos.get(node.id);
@@ -386,10 +387,11 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
         // never used: a marker highlight behind the dot and the verb, as wide on both sides. In a pinned chain it is a
         // button: hovered or focused it shows an Except tag on its top edge, and either opens the except form.
         const offer = chip.cls === 'unused' && pinned && offerExcept && chip.refs.length;
-        const tip = chip.cls === 'excepted' ? exceptedTip(exceptions.get(chip.exception)) : chip.danger ? dangerTip(chip.danger, catalogue) : '';
+        const tip = chip.cls === 'excepted' ? exceptedTip(exceptions.get(chip.exception)) : chip.danger ? dangerTip(chip.danger, catalogue)
+          : chip.fresh ? tellNew(chip.fresh) : '';
         const attrs = offer ? ` data-b="${ri}" data-refs="${chip.refs.map(ref => ref.join('.')).join(' ')}" tabindex="0" role="button"`
           + ` aria-label="${esc(`${chip.verb} ${row.what}: ${unusedLabel}. ${tip ? tip + ' ' : ''}Except it`)}"` : '';
-        s += `<g class="c ${chip.cls}${chip.danger ? ' danger' : ''}"${attrs}>${tip ? `<title>${esc(tip)}</title>` : ''}`
+        s += `<g class="c ${chip.cls}${chip.danger ? ' danger' : chip.fresh ? ' fresh' : ''}"${attrs}>${tip ? `<title>${esc(tip)}</title>` : ''}`
           + (chip.cls === 'unused' || chip.cls === 'managed' ? `<rect class="hl" x="${f1(x - HL_PAD)}" y="${f1(ry - 8.5)}" width="${f1(chip.w + HL_PAD * 2)}" height="18" rx="4"/>` : '')
           + markSvg(chip.danger ? 'danger' : chip.cls, x + 3, ry, chip.danger ? 3.6 : 3)
           + `<text x="${f1(x + DOT)}" y="${f1(ry + 4.5)}"><tspan class="v">${esc(chip.verb)}</tspan>${chip.count ? `<tspan class="n" dx="4">${chip.count}</tspan>` : ''}</text>`

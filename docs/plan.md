@@ -2123,11 +2123,11 @@ The rules for every box are phase 6's: the baseline first, what trunk does in ev
 
 - [ ] Depends on: 7.6.
 - [ ] Files: `internal/ui/` (the view, the web files and their tests), `hack/e2e-ui.sh`.
-- [ ] The change: `View.dating`, the strip, and the day a new permission can first be judged, on its chip and in the panel. No new control.
+- [ ] The change: `View.dating`, the strip, and the day a new permission can first be judged, on its chip and in the panel. No new control. Built without `View.dating`: the view already carries the report with its `dating` from 7.6, and the page reads that.
 - [ ] You see: "First read 2h ago. It can read unused from 30 Dec at the earliest." on a new permission, and, while dates rest on `managedFields`, one quiet line that says for which part of the window.
 - [ ] Unit: a view with no `dating` has the merge base's bytes. The front-end model, run with node: the day is `heldSince` plus the threshold, a permission `by: reader` or `by: none` shows no day, the strip follows `dating`, and a new permission offers no Except action, as no `Unobservable` one does.
 - [ ] Live, in headless Chrome on the store of 7.6's live check: the chip, the panel and the strip, in both themes. Dismissing the strip is remembered per cluster and `unbroken`. `ALL_CLUSTERS=1 hack/e2e-ui.sh` passes, and each cluster's view equals `report --rbac stored --idle` of its preset.
-- [ ] Perf: page weight, fails above 2 KB gzipped more than 7.6. First request for a preset: the step of 6.5.
+- [ ] Perf: page weight, fails above 2 KB gzipped more than 7.6. First request for a preset: the step of 6.5. Measured: the files under `internal/ui/web` without the icons are 89,609 bytes gzipped in 7.6 and 91,645 in 7.7, 2,036 more. First request on the VM of 6.15, medians of 40 starts in turn: 37 to 43 ms in 7.6 and 39 to 42 ms in 7.7. No server code changed.
 - [ ] Waits for the operator's review: new text on the page.
 
 ### Review gates of phase 7

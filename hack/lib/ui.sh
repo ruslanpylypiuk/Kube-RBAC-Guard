@@ -35,6 +35,9 @@ ui_check() {
 	expect "demo/excess reads as in the report" \
 		"$(jq -c ".report | $excess | .bindings" "$dir/view.json" | shasum | cut -c1-12)" \
 		"$(jq -c "$excess | .bindings" "$report" | shasum | cut -c1-12)"
+	# weak is left out: the view counts system identities too
+	expect "its dates rest on what the report's do" \
+		"$(jq -c '.report.dating | del(.weak)?' "$dir/view.json")" "$(jq -c '.dating | del(.weak)?' "$report")"
 	jq '.report' "$dir/view.json" >"$dir/view-report.json"
 	demo_check "$dir/view-report.json" || failures=$((failures + $?))
 	echo "  view: $(jq -c '{workloads: (.workloads | length), subjects: (.report.subjects | length),
