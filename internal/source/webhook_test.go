@@ -39,8 +39,9 @@ type hookRecorder struct {
 	mu      sync.Mutex
 	events  []*auditv1.Event
 	commits int
-	batches []bool
-	codes   []int
+	// rejected counts the calls of Webhook.Rejected.
+	rejected int
+	codes    []int
 }
 
 func (r *hookRecorder) emit(ev *auditv1.Event, _ rbac.Cursor) error {
@@ -80,7 +81,7 @@ func serve(t *testing.T, w *Webhook, rec *hookRecorder, scheme string) string {
 			return nil
 		}
 	}
-	w.Batch = func(accepted bool) { rec.mu.Lock(); rec.batches = append(rec.batches, accepted); rec.mu.Unlock() }
+	w.Rejected = func() { rec.mu.Lock(); rec.rejected++; rec.mu.Unlock() }
 	w.Answered = func(code int) { rec.mu.Lock(); rec.codes = append(rec.codes, code); rec.mu.Unlock() }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -128,8 +129,8 @@ func TestWebhookAcceptsAndDedupesRedeliveries(t *testing.T) {
 	if got := strings.Join(rec.delivered(), " "); got != want {
 		t.Fatalf("emitted %s, want %s", got, want)
 	}
-	if rec.commits != 3 || fmt.Sprint(rec.batches) != "[true true true]" || redelivered != 4 {
-		t.Fatalf("commits %d, batches %v, redelivered %d", rec.commits, rec.batches, redelivered)
+	if rec.commits != 3 || rec.rejected != 0 || redelivered != 4 {
+		t.Fatalf("commits %d, rejected %d, redelivered %d", rec.commits, rec.rejected, redelivered)
 	}
 }
 
@@ -172,8 +173,8 @@ func TestWebhookRejectsBadRequests(t *testing.T) {
 	if len(rec.events) != 0 || rec.commits != 0 {
 		t.Fatalf("rejected requests emitted %d events, %d commits", len(rec.events), rec.commits)
 	}
-	if fmt.Sprint(rec.batches) != "[false false false false false false]" || fmt.Sprint(rec.codes) != "[413 400 400 400 400 400 405]" {
-		t.Fatalf("batches %v, codes %v", rec.batches, rec.codes)
+	if rec.rejected != 6 || fmt.Sprint(rec.codes) != "[413 400 400 400 400 400 405]" {
+		t.Fatalf("rejected %d, codes %v", rec.rejected, rec.codes)
 	}
 }
 
@@ -210,8 +211,8 @@ func TestWebhookServesTLS(t *testing.T) {
 	if code := post(t, client, url, eventList(item("a", "ResponseComplete"))); code != http.StatusOK {
 		t.Fatalf("POST over TLS = %d", code)
 	}
-	if code := post(t, http.DefaultClient, strings.Replace(url, "https", "http", 1), eventList()); code != http.StatusBadRequest || len(rec.batches) != 1 {
-		t.Fatalf("plain HTTP on the TLS port = %d, batches %v", code, rec.batches)
+	if code := post(t, http.DefaultClient, strings.Replace(url, "https", "http", 1), eventList()); code != http.StatusBadRequest || rec.commits != 1 || rec.rejected != 0 {
+		t.Fatalf("plain HTTP on the TLS port = %d, commits %d, rejected %d", code, rec.commits, rec.rejected)
 	}
 }
 
@@ -457,7 +458,7 @@ func TestWebhookAcknowledgesAnEmptyBatch(t *testing.T) {
 			t.Errorf("%s: %d", body, code)
 		}
 	}
-	if len(rec.events) != 0 || fmt.Sprint(rec.batches) != "[true true]" {
-		t.Errorf("events %d, batches %v", len(rec.events), rec.batches)
+	if len(rec.events) != 0 || rec.commits != 2 || rec.rejected != 0 {
+		t.Errorf("events %d, commits %d, rejected %d", len(rec.events), rec.commits, rec.rejected)
 	}
 }
