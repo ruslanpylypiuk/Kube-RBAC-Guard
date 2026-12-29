@@ -80,7 +80,7 @@ The planning is `analyze.Generate` and `pass.plan` in [`internal/analyze/generat
 
 ### What the new roles hold
 
-`plan` builds a ClusterRole for cluster-wide needs and a Role per namespace. Each holds three kinds of rule.
+`plan` builds a ClusterRole for cluster-wide needs and a Role per namespace. A request in a namespace goes in that namespace's Role, whatever bound it before, so a namespace the window did not show gets nothing. `planner.unseen` adds a note for each ClusterRoleBinding this narrows. Each role holds three kinds of rule.
 
 | Kind | From | Code |
 |---|---|---|
