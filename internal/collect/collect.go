@@ -98,16 +98,16 @@ const quietMsg = "no audit record was written: the API server was stopped or was
 // after the store waited for the lock, before the collector stops.
 const maxBusyFlushes = 3
 
+// readTimeout bounds one read of the cluster's RBAC, and one of its
+// workloads. The source starts only after the first.
+const readTimeout = 2 * time.Minute
+
 // While the database takes no births, they are offered again once in
 // birthsRetry, and no more than maxBirths of them are kept meanwhile.
 const (
 	birthsRetry = time.Minute
 	maxBirths   = 20_000
 )
-
-// readTimeout bounds one read of the cluster's RBAC, and one of its
-// workloads. The source starts only after the first.
-const readTimeout = 2 * time.Minute
 
 type Collector struct {
 	cfg   Config
@@ -116,6 +116,18 @@ type Collector struct {
 	mu         sync.Mutex
 	normalizer *audit.Normalizer
 	usage      map[rbac.AccessKey]*rbac.Usage
+	delta      rbac.Window
+	cursor     rbac.Cursor
+	dirty      bool
+	named      map[[2]string]time.Time
+	patterns   []rbac.NamedResource
+	lastEvent  time.Time
+	clusterUID string
+	// noHistory is the last error of the history that was logged. Only
+	// refreshSnapshot uses it, without the lock.
+	noHistory string
+	// busy counts the flushes in a row that found the store busy.
+	busy int
 	// births are the ServiceAccounts seen created and not stored yet, each at
 	// the latest time.
 	births map[rbac.Subject]time.Time
@@ -123,18 +135,6 @@ type Collector struct {
 	// birthsTried. It is empty while the database takes them.
 	noBirths    string
 	birthsTried time.Time
-	delta       rbac.Window
-	cursor      rbac.Cursor
-	dirty       bool
-	named       map[[2]string]time.Time
-	patterns    []rbac.NamedResource
-	lastEvent   time.Time
-	clusterUID  string
-	// noHistory is the last error of the history that was logged. Only
-	// refreshSnapshot uses it, without the lock.
-	noHistory string
-	// busy counts the flushes in a row that found the store busy.
-	busy int
 	// failed is the first store error. After it nothing is committed again,
 	// so no event emitted before it can be acknowledged by a later flush. It
 	// is atomic so that Err, which /healthz calls, never waits for a flush.
@@ -376,12 +376,6 @@ func (c *Collector) emit(ctx context.Context, ev *auditv1.Event, cursor rbac.Cur
 			}
 			c.delta.Seen[class] = rbac.Span{First: earliest(s.First, at), Last: latest(s.Last, at)}
 		}
-		if sa, ok := audit.Born(ev); ok {
-			was, kept := c.births[sa]
-			if kept || c.noBirths == "" || len(c.births) < maxBirths {
-				c.births[sa] = latest(was, at)
-			}
-		}
 	}
 	if ev.Annotations[audit.TruncatedAnnotation] != "" {
 		c.delta.EventsTruncated++
@@ -421,6 +415,12 @@ func (c *Collector) emit(ctx context.Context, ev *auditv1.Event, cursor rbac.Cur
 			if !slices.Contains(u.Groups, g) {
 				u.Groups = append(u.Groups, g)
 			}
+		}
+	}
+	if sa, ok := audit.Born(ev); ok && !at.IsZero() {
+		was, kept := c.births[sa]
+		if kept || c.noBirths == "" || len(c.births) < maxBirths {
+			c.births[sa] = latest(was, at)
 		}
 	}
 	c.cfg.Observer.PendingKeys(len(c.usage))
