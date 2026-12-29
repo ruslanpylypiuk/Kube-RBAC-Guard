@@ -129,7 +129,7 @@ func (p *pipeline) collect(c cluster) ([]rbac.Usage, rbac.Window) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	return usage, w
+	return usage, rbactest.Heard(w) // the rest of the cluster makes requests too
 }
 
 // denied returns the requests that the RBAC left after following res no

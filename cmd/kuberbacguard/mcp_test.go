@@ -25,6 +25,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/mcpserver"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/ui"
@@ -384,7 +385,7 @@ func addCluster(t *testing.T, db, name string, readAt time.Time) {
 	}
 	defer w.Close()
 	end := time.Now()
-	if err := w.Flush(context.Background(), nil, rbac.Window{Cluster: name, ClusterUID: "uid-" + name, Start: end.Add(-time.Hour), End: end, EventsSeen: 1, EventsCounted: 1},
+	if err := w.Flush(context.Background(), nil, rbactest.Heard(rbac.Window{Cluster: name, ClusterUID: "uid-" + name, Start: end.Add(-time.Hour), End: end, EventsSeen: 1, EventsCounted: 1}),
 		rbac.Cursor{Source: "webhook"}); err != nil {
 		t.Fatal(err)
 	}

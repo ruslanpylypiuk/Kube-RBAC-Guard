@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,10 @@ type Webhook struct {
 	// webhook serves plain HTTP, which the caller must have been asked for
 	// explicitly.
 	CertFile, KeyFile string
+	// ClientCAFile holds the CAs (PEM) one of which must have signed the
+	// client certificate of a caller; it is read again when it changes. Empty
+	// accepts any caller. It needs CertFile.
+	ClientCAFile string
 	// MaxBodyBytes caps a request body; a larger one gets 413. Default 2 MiB:
 	// the API server's default batch of 400 events at Metadata level is
 	// about 0.5 MiB.
@@ -69,8 +74,8 @@ type Webhook struct {
 	// delivered before and dropped.
 	Redelivered func(n int)
 	// HandshakeFailed, when set, is told about every failed TLS handshake,
-	// such as a caller that does not trust the certificate or speaks plain
-	// HTTP. A connection closed before its handshake began is not one.
+	// such as a caller that does not trust the certificate, has none that
+	// ClientCAFile signed or speaks plain HTTP. A connection closed before its handshake began is not one.
 	HandshakeFailed func()
 	// CertificateLoaded, when set, is told when the served certificate
 	// expires, each time one is loaded.
@@ -116,6 +121,20 @@ func (w *Webhook) Run(ctx context.Context, _ rbac.Cursor, emit func(ev *auditv1.
 		}
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: pair.get}
 		scheme = "https"
+	}
+	if w.ClientCAFile != "" {
+		if srv.TLSConfig == nil {
+			return errors.New("webhook: a client CA needs a TLS certificate")
+		}
+		// ServeTLS adds these to its own config, which a client's replaces.
+		srv.TLSConfig.NextProtos = []string{"h2", "http/1.1"}
+		cas := &clientCAs{file: w.ClientCAFile, base: srv.TLSConfig, logf: w.logf}
+		conf, err := cas.get(nil)
+		if err != nil {
+			return fmt.Errorf("webhook: load client CA: %w", err)
+		}
+		srv.TLSConfig = conf.Clone()
+		srv.TLSConfig.GetConfigForClient = cas.get
 	}
 	ln := w.Listener
 	if ln == nil {
@@ -199,6 +218,45 @@ func (k *keyPair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		k.loaded(cert.Leaf.NotAfter)
 	}
 	return k.cert, nil
+}
+
+// clientCAs is base with the CAs in file, which a caller's certificate must
+// chain to, loaded again when the file is replaced or modified.
+type clientCAs struct {
+	file string
+	base *tls.Config
+	logf func(format string, args ...any)
+
+	mu   sync.Mutex
+	conf *tls.Config
+	stat os.FileInfo
+}
+
+// get serves each TLS handshake. A file that fails to load after one has
+// loaded keeps the last good CAs until the next handshake tries again.
+func (c *clientCAs) get(*tls.ClientHelloInfo) (*tls.Config, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	stat, err := os.Stat(c.file)
+	if err == nil && c.conf != nil && unchanged(c.stat, stat) {
+		return c.conf, nil
+	}
+	pem, err := os.ReadFile(c.file)
+	pool := x509.NewCertPool()
+	if err == nil && !pool.AppendCertsFromPEM(pem) {
+		err = fmt.Errorf("%s holds no PEM certificate", c.file)
+	}
+	if err != nil {
+		if c.conf == nil {
+			return nil, err
+		}
+		c.logf("could not reload the client CA, keeping the previous one: %v", err)
+		return c.conf, nil
+	}
+	// A new config has new session ticket keys, so no session outlives its CA.
+	c.conf, c.stat = c.base.Clone(), stat
+	c.conf.ClientAuth, c.conf.ClientCAs = tls.RequireAndVerifyClientCert, pool
+	return c.conf, nil
 }
 
 func unchanged(was, is os.FileInfo) bool {

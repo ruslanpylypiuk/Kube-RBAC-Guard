@@ -324,9 +324,7 @@ func (s *Server) granted(ctx context.Context, list []rbac.Exception) (int, strin
 	grants := rbac.ExpandGrants(cur.in.Snapshot)
 	for i, e := range list {
 		t := e.Target
-		if slices.ContainsFunc(grants, func(g rbac.Grant) bool {
-			return g.Subject == t.Subject && (t.Scope.IsSubject() || g.Binding == t.Binding && g.Role == t.Role)
-		}) {
+		if slices.ContainsFunc(grants, t.Granted) {
 			continue
 		}
 		which := ""
@@ -335,6 +333,10 @@ func (s *Server) granted(ctx context.Context, list []rbac.Exception) (int, strin
 		}
 		if t.Scope.IsSubject() {
 			return http.StatusBadRequest, which + t.Subject.String() + " has no binding in the cluster: except only access it has"
+		}
+		whole := rbac.Target{Subject: t.Subject, Binding: t.Binding, Role: t.Role, Scope: rbac.BindingScope()}
+		if slices.ContainsFunc(grants, whole.Granted) {
+			return http.StatusBadRequest, fmt.Sprintf("%s%s does not grant %s now: reload the page and except only access it has", which, t.Role, t.Scope)
 		}
 		return http.StatusBadRequest, fmt.Sprintf("%s%s is not bound through %s to %s", which, t.Subject, t.Binding, t.Role)
 	}

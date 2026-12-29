@@ -67,7 +67,7 @@ items:
 	}
 	app := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app"}
 	app2 := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app2"}
-	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}
+	w := rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2})
 	view := View{Report: report.Build(analyze.Analyze(snap, []rbac.Usage{use(app, "get", "pods", "demo"), use(app2, "get", "pods", "demo")},
 		w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0}
 	got := panelCopies(t, view)
@@ -185,7 +185,7 @@ items:
 	old := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "old"}
 	in := Inputs{Cluster: "kind", Snapshot: snap, Workloads: []kube.Workload{}, At: t0,
 		Usage:  []rbac.Usage{use(runner, "patch", "deployments.apps", "ci"), use(old, "get", "pods", "demo")},
-		Window: rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}}
+		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2})}
 	got := panelCopies(t, in.View(0))
 
 	p := got["ci/runner"]

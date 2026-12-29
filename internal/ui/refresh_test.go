@@ -156,9 +156,10 @@ func TestFailedRefreshKeepsTheGoodView(t *testing.T) {
 	}
 
 	failing.Store(false)
-	c.add(retry)
-	within(t, h, "/api/v1/view")
-	eventually(t, h, "dropped the warning", func(v View) bool { return len(v.Report.Warnings) == 0 && v.Report.Window.EventsSeen == 2 })
+	eventually(t, h, "dropped the warning", func(v View) bool {
+		c.add(retry) // each time: the last failed read may still be under way, and then no new one starts
+		return len(v.Report.Warnings) == 0 && v.Report.Window.EventsSeen == 2
+	})
 }
 
 // Without a good view a failed read is answered in words, with the raw
@@ -417,6 +418,7 @@ func TestViewThatIsNotHeldIsUnchanged(t *testing.T) {
 	body := get(r.h, "/api/v1/view").Body.Bytes()
 	then := bytes.Replace(body, []byte(`"defaultIdle":"",`), nil, 1)
 	then = regexp.MustCompile(`"A grant whose role or binding last changed inside the window[^"]*",`).ReplaceAll(then, nil)
+	then = regexp.MustCompile(`,"seen":\{.*?\}\}`).ReplaceAll(then, nil)
 	if tag := etag(then); tag != before {
 		t.Errorf("hash %s, want %s: %s", tag, before, body)
 	}

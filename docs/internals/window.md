@@ -14,6 +14,10 @@ The time used is the event's `stageTimestamp`, the time the record was written. 
 
 The reason is the long-running request. A watch that opened an hour before audit logging was turned on is written into the log when it ends, with a request time an hour before the log began. If that request time dated the window, the window would start an hour before anything was recorded, and the tool would vouch for an hour it never saw. Usage rows keep the request time. The window keeps the time of writing.
 
+One record far out of date must not move the start either. A machine whose clock was wrong at boot, or anyone who can post to the webhook, can produce a record dated weeks before the log began, and nothing was read of the weeks between. So the run remembers where the window opened: at the stored window's start, or at its first record when nothing is stored. A record dated more than 10 minutes before that (`maxBackdate`) adds its usage and leaves `Start`, `End` and `Seen` as they are. The collector logs the first one. The 10 minutes are for records that arrive out of order.
+
+Two limits follow. The very first record of a new database opens the window whatever its date; in file and webhook mode the silence after it is then a [quiet gap](#how-a-quiet-gap-is-found), which does not count as covered. And a second log that reaches further back than the stored window, such as that of another API server, does not extend it: the days before were read from one server alone.
+
 ## Counters
 
 The window counts what the collector read, and what each event turned into. `emit` maps the normalizer's outcome to a counter.
@@ -75,7 +79,7 @@ A file source that finds its log replaced knows that lines were lost and not whe
 
 The window keeps, in `Seen`, the first and last event time of each tracked class: `get`, `list`, and `watch` requests (`rbac.ClassOf`).
 
-A managed platform can leave a whole kind of request out of the log. If the window never saw a single `list` from anyone, then "no `list` on secrets was recorded" proves nothing about secrets. On a platform where this can happen, the analysis makes every permission of an unseen class `Unobservable` (`silences` in [`internal/analyze/tables.go`](../../internal/analyze/tables.go)). Today that platform list holds EKS only.
+An audit policy, or a managed platform, can leave a whole kind of request out of the log. If the window never saw a single `list` from anyone, then "no `list` on secrets was recorded" proves nothing about secrets. So the analysis makes every permission of an unseen class `Unobservable`, whatever the source (`silences` in [`internal/analyze/tables.go`](../../internal/analyze/tables.go)). A silence of a class inside the window is a class gap, which only the EKS source records.
 
 ## Settled time
 

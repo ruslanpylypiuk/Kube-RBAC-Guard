@@ -39,8 +39,8 @@ func watched(t *testing.T) (*Loader, func(rbac.Snapshot, time.Time)) {
 	early, late := use(excess, "list", "pods", "demo"), use(excess, "get", "pods", "demo")
 	early.FirstSeen, early.LastSeen = now.AddDate(0, 0, -40), now.AddDate(0, 0, -40)
 	late.FirstSeen, late.LastSeen = now, now
-	if err := st.Flush(t.Context(), []rbac.Usage{early, late}, rbac.Window{Cluster: "kind", ClusterUID: "uid", Start: early.FirstSeen, End: now,
-		EventsSeen: 4, EventsCounted: 4}, rbac.Cursor{Source: "a"}); err != nil {
+	if err := st.Flush(t.Context(), []rbac.Usage{early, late}, rbactest.Heard(rbac.Window{Cluster: "kind", ClusterUID: "uid", Start: early.FirstSeen, End: now,
+		EventsSeen: 4, EventsCounted: 4}), rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	observe := func(s rbac.Snapshot, began time.Time) {

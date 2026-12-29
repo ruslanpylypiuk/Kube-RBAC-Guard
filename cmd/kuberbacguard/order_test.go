@@ -9,6 +9,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
@@ -66,7 +67,7 @@ func TestGrantUsedWhileRBACIsReadIsUsed(t *testing.T) {
 					at := time.Now()
 					list := rbac.Usage{AccessKey: rbac.AccessKey{Cluster: "fixture", Subject: excess, Verb: "list", Resource: "configmaps", Namespace: "demo"},
 						Count: 1, FirstSeen: at, LastSeen: at}
-					if err := w.Flush(ctx, []rbac.Usage{list}, rbac.Window{Cluster: "fixture", ClusterUID: "uid-a", Start: at, End: at, EventsSeen: 1, EventsCounted: 1},
+					if err := w.Flush(ctx, []rbac.Usage{list}, rbactest.Heard(rbac.Window{Cluster: "fixture", ClusterUID: "uid-a", Start: at, End: at, EventsSeen: 1, EventsCounted: 1}),
 						rbac.Cursor{Source: "webhook"}); err != nil {
 						return rbac.Snapshot{}, err
 					}

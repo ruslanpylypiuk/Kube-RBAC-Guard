@@ -1,22 +1,96 @@
 # Quick start
 
-This page takes you from an audit log to a list of permissions you can remove. You record what a cluster does, read the report, and generate the roles that keep only what was used.
-
-You need a cluster whose API server flags you control, such as kind, k3s, or kubeadm, and permission to `list` RBAC objects. On EKS, AWS writes the audit log for you. Follow the [EKS part of the deployment guide](deploy.md#eks) instead.
-
-To try it on your own machine first, start with [a local cluster](#try-it-on-a-local-cluster).
+This page takes you from an install to a list of permissions you can remove. You look at a sample report first, which needs no cluster. Then you record what your own cluster does, read its report, and generate the roles that keep only what was used.
 
 ## Install
+
+> [!NOTE]
+> The release binaries and `kuberbacguard demo` come with the first release after 0.3.0. Until then, use `go install` with `@main` in place of `@latest`.
+
+<!-- tabs -->
+
+#### Release binary
+
+Linux and macOS, on amd64 and arm64. Set `VERSION` to one from the [releases page](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
+
+```bash
+VERSION=0.4.0
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz
+URL=https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/v$VERSION
+curl -fsSLO "$URL/$FILE" -O "$URL/checksums.txt" -O "$URL/checksums.txt.sigstore.json"
+
+# The archive is the one in the release (on macOS: shasum -a 256 -c)
+grep " $FILE\$" checksums.txt | sha256sum -c
+
+# The checksums come from the release workflow at that tag. Needs cosign 3 or later
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+tar -xzf "$FILE" kuberbacguard
+sudo install kuberbacguard /usr/local/bin/
+```
+
+On Windows, download `kuberbacguard_<version>_windows_amd64.zip` from the releases page and compare the output of `Get-FileHash` with its line in `checksums.txt`.
+
+[Verify a release](deploy.md#verify-a-release) also shows how to check the build provenance.
+
+#### kubectl plugin
+
+After the plugin is accepted into the [krew](https://krew.sigs.k8s.io/) index:
+
+```bash
+kubectl krew install rbac-guard
+kubectl rbac-guard demo
+```
+
+Every command on this page then starts with `kubectl rbac-guard` in place of `kuberbacguard`. The index does not have the plugin yet. Until it does, install it from the manifest of a release:
+
+```bash
+kubectl krew install --manifest-url https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/latest/download/rbac-guard.yaml
+```
+
+#### Go
+
+You need Go 1.27.
 
 ```bash
 go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest
 ```
 
-You need Go 1.27.
+<!-- /tabs -->
 
 If you do not want a local binary, [run the collector in the cluster](#run-it-in-the-cluster) with the Helm chart.
 
+## See a sample report
+
+```bash
+kuberbacguard demo
+```
+
+The command reports on a small made-up cluster that is built into the binary. It needs no cluster and no network, and it leaves nothing behind. Look for these in the output:
+
+| In the report | What it shows |
+|---|---|
+| `ServiceAccount:ci/deployer` under "Remove first" | A CI account that can read every Secret in the cluster and never did |
+| `ServiceAccount:shop/storefront` | A `Used` rule with nothing to remove |
+| `ServiceAccount:platform/cert-operator`, rule 2 | `bind` and `escalate`, which read `Unobservable` because the audit log never shows them |
+| `ServiceAccount:payments/refund-report`, rule 1 | A grant from two days ago, which is too new to judge |
+| `old-backup` under "Removable bindings" | A binding that nothing uses any more |
+
+To see the same cluster in the [web UI](#open-the-web-ui), run this and open the address it prints:
+
+```bash
+kuberbacguard demo --serve
+```
+
+Try a generated role or an exception there. Everything is deleted when you stop it with Ctrl-C.
+
 ## Turn on the audit log
+
+The rest of this page is about your own cluster. You need one whose API server flags you control, such as kind, k3s, or kubeadm, and permission to `list` RBAC objects. On EKS, AWS writes the audit log for you. Follow the [EKS part of the deployment guide](deploy.md#eks) instead. To practise on your own machine, start with [a local cluster](#try-it-on-a-local-cluster).
 
 The API server needs a policy that logs every request at `Metadata` level. That level records who did what. It never records request bodies, so no Secret ends up in the log.
 

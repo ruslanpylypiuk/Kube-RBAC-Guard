@@ -72,8 +72,8 @@ func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorde
 // object names recorded, in which every event counted.
 func inputsWith(eventsSeen int64) Inputs {
 	return Inputs{Cluster: "kind", Workloads: []kube.Workload{}, At: t0,
-		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen, EventsCounted: eventsSeen,
-			NamedResources: []rbac.NamedResource{{Resource: "secrets"}}}}
+		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen, EventsCounted: eventsSeen,
+			NamedResources: []rbac.NamedResource{{Resource: "secrets"}}})}
 }
 
 func static(in Inputs) func(context.Context) (Inputs, error) {
@@ -489,7 +489,7 @@ func TestLoaderSeesWhatIsUsedWhileRBACIsRead(t *testing.T) {
 		defer st.Close()
 		excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
 		if err := st.Flush(ctx, []rbac.Usage{use(excess, "list", "pods", "demo")},
-			rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(73 * time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
+			rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(73 * time.Hour), EventsSeen: 2, EventsCounted: 2}), rbac.Cursor{Source: "a"}); err != nil {
 			return rbac.Snapshot{}, err
 		}
 		return read(ctx)
@@ -513,7 +513,7 @@ func TestLoaderBuildsTheView(t *testing.T) {
 	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
 	coredns := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "kube-system", Name: "coredns"}
 	if err := st.Flush(ctx, []rbac.Usage{use(excess, "get", "pods", "demo"), use(coredns, "list", "services", "")},
-		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 4, EventsCounted: 4}, rbac.Cursor{Source: "a"}); err != nil {
+		rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 4, EventsCounted: 4}), rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
@@ -575,7 +575,7 @@ func TestLoaderIdleThreshold(t *testing.T) {
 		at(use(excess, "get", "pods", "demo"), t0.Add(10*time.Hour)),
 		at(use(excess, "list", "pods", "demo"), end.Add(-time.Hour)),
 		at(use(coredns, "list", "services", ""), t0.Add(time.Hour)),
-	}, rbac.Window{Cluster: "kind", Start: t0, End: end, EventsSeen: 6, EventsCounted: 6}, rbac.Cursor{Source: "a"}); err != nil {
+	}, rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: end, EventsSeen: 6, EventsCounted: 6}), rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -807,7 +807,7 @@ func TestLoaderNamesOtherClusters(t *testing.T) {
 		u := use(excess, "get", "pods", "demo")
 		u.Cluster = cluster
 		if err := st.Flush(context.Background(), []rbac.Usage{u},
-			rbac.Window{Cluster: cluster, Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1}, rbac.Cursor{Source: "a"}); err != nil {
+			rbactest.Heard(rbac.Window{Cluster: cluster, Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1}), rbac.Cursor{Source: "a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -837,7 +837,7 @@ func TestLoaderNamesOtherClusters(t *testing.T) {
 // aside, and on the whole window before.
 func TestDefaultIdle(t *testing.T) {
 	day := 24 * time.Hour
-	w := rbac.Window{Start: t0.Add(-7 * day), End: t0}
+	w := rbactest.Heard(rbac.Window{Start: t0.Add(-7 * day), End: t0})
 	short, lost := w, w
 	short.Start = short.Start.Add(time.Second)
 	lost.Gaps = []rbac.Gap{{From: t0.Add(-2 * day), To: t0.Add(-day), Msg: "lost"}}
