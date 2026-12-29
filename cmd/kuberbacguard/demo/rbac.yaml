@@ -1,0 +1,375 @@
+# The RBAC of the cluster that `kuberbacguard demo` reports on, in the form of
+# kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields.
+# Everything in it is made up. What each identity did is in audit.log.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cluster-admin
+  uid: 00000000-0000-4000-8000-000000000001
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: ["*"]
+  resources: ["*"]
+  verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cluster-admin
+  uid: 00000000-0000-4000-8000-000000000002
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects:
+- {apiGroup: rbac.authorization.k8s.io, kind: Group, name: system:masters}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: storefront
+  namespace: shop
+  uid: 00000000-0000-4000-8000-000000000003
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: storefront
+  namespace: shop
+  uid: 00000000-0000-4000-8000-000000000004
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: storefront}
+subjects:
+- {kind: ServiceAccount, namespace: shop, name: storefront}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cart
+  namespace: shop
+  uid: 00000000-0000-4000-8000-000000000005
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get, list, watch]
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cart
+  namespace: shop
+  uid: 00000000-0000-4000-8000-000000000006
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cart}
+subjects:
+- {kind: ServiceAccount, namespace: shop, name: cart}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: checkout-api
+  namespace: payments
+  uid: 00000000-0000-4000-8000-000000000007
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [payment-provider-key]
+  verbs: [get]
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [list]
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: checkout-api
+  namespace: payments
+  uid: 00000000-0000-4000-8000-000000000008
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: checkout-api}
+subjects:
+- {kind: ServiceAccount, namespace: payments, name: checkout-api}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: refund-report
+  namespace: payments
+  uid: 00000000-0000-4000-8000-000000000009
+  creationTimestamp: "2026-12-13T12:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-12-13T12:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get]
+- apiGroups: [batch]
+  resources: [jobs]
+  verbs: [create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: refund-report
+  namespace: payments
+  uid: 00000000-0000-4000-8000-000000000010
+  creationTimestamp: "2026-12-13T12:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-12-13T12:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: refund-report}
+subjects:
+- {kind: ServiceAccount, namespace: payments, name: refund-report}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oncall
+  namespace: payments
+  uid: 00000000-0000-4000-8000-000000000011
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [pods, pods/log]
+  verbs: [get, list]
+- apiGroups: [""]
+  resources: [pods/exec]
+  verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oncall
+  namespace: payments
+  uid: 00000000-0000-4000-8000-000000000012
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: oncall}
+subjects:
+- {apiGroup: rbac.authorization.k8s.io, kind: User, name: alice@example.com}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: deployer
+  uid: 00000000-0000-4000-8000-000000000013
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [apps]
+  resources: [deployments]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [pods/exec]
+  verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: deployer
+  uid: 00000000-0000-4000-8000-000000000014
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: deployer}
+subjects:
+- {kind: ServiceAccount, namespace: ci, name: deployer}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus
+  uid: 00000000-0000-4000-8000-000000000015
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [pods, services, nodes]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [nodes/metrics]
+  verbs: [get]
+- nonResourceURLs: ["/metrics"]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus
+  uid: 00000000-0000-4000-8000-000000000016
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: prometheus}
+subjects:
+- {kind: ServiceAccount, namespace: monitoring, name: prometheus}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: grafana
+  namespace: monitoring
+  uid: 00000000-0000-4000-8000-000000000017
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: grafana
+  namespace: monitoring
+  uid: 00000000-0000-4000-8000-000000000018
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: grafana}
+subjects:
+- {kind: ServiceAccount, namespace: monitoring, name: grafana}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: grafana-dashboards
+  namespace: monitoring
+  uid: 00000000-0000-4000-8000-000000000019
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: grafana-dashboards
+  namespace: monitoring
+  uid: 00000000-0000-4000-8000-000000000020
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: grafana-dashboards}
+subjects:
+- {kind: ServiceAccount, namespace: monitoring, name: grafana}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cert-operator
+  uid: 00000000-0000-4000-8000-000000000021
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [certs.example.com]
+  resources: [certificates, certificates/status]
+  verbs: [get, list, watch, update]
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, create, update]
+- apiGroups: [rbac.authorization.k8s.io]
+  resources: [clusterroles]
+  verbs: [bind, escalate]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cert-operator
+  uid: 00000000-0000-4000-8000-000000000022
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cert-operator}
+subjects:
+- {kind: ServiceAccount, namespace: platform, name: cert-operator}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cleanup
+  uid: 00000000-0000-4000-8000-000000000023
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cleanup
+  uid: 00000000-0000-4000-8000-000000000024
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cleanup}
+subjects:
+- {kind: ServiceAccount, namespace: platform, name: cleanup}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: old-backup
+  uid: 00000000-0000-4000-8000-000000000025
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:rules": {}}}
+rules:
+- apiGroups: [""]
+  resources: [secrets, configmaps]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: old-backup
+  uid: 00000000-0000-4000-8000-000000000026
+  creationTimestamp: "2026-09-01T09:00:00Z"
+  managedFields:
+  - {manager: kubectl, operation: Update, apiVersion: rbac.authorization.k8s.io/v1, time: "2026-09-01T09:00:00Z", fieldsType: FieldsV1, fieldsV1: {"f:subjects": {}}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: old-backup}
+subjects:
+- {kind: ServiceAccount, namespace: platform, name: old-backup}

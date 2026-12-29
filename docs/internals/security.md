@@ -2,7 +2,7 @@
 
 KubeRBACGuard exists to reduce privilege, so it should hold little of its own. This page states what the tool can read, what it stores, how it handles credentials, and what the Helm chart exposes. It also states what the tool does not protect against, so that you can decide what to put around it.
 
-To report a vulnerability, follow [SECURITY.md](../../SECURITY.md). To verify a release image, follow [Verify a release](../deploy.md#verify-a-release).
+To report a vulnerability, follow [SECURITY.md](../../SECURITY.md). To verify a release image or binary, follow [Verify a release](../deploy.md#verify-a-release).
 
 ## What the tool can do in your cluster
 
@@ -51,7 +51,7 @@ A verdict rests on two inputs: the audit log and the RBAC snapshot. Anyone who c
 
 | An attacker who can | Can make the tool | Cannot |
 |---|---|---|
-| Send events to the webhook port | Add counts, so that an unused permission reads `Used` and stays | Remove a count. No event lowers one |
+| Send events to the webhook port, with a client certificate where the webhook asks for one | Add counts, so that an unused permission reads `Used` and stays | Remove a count. No event lowers one |
 | Send malformed or oversized batches | Raise the rejected and throttled counters, which the report shows | Exhaust memory. The body size and the number of concurrent batches are capped |
 | Write to the database with the collector's access | Change any count, window, cursor, stored RBAC snapshot, or RBAC history | n/a |
 | Write exceptions through the UI | Keep an unused permission from being proposed, under their own name | Change a count, hide a dangerous permission from the report, or except access nobody holds yet |
@@ -59,7 +59,7 @@ A verdict rests on two inputs: the audit log and the RBAC snapshot. Anyone who c
 
 Two consequences are worth stating plainly.
 
-The webhook does not authenticate its sender. It serves TLS, which protects the events in transit and lets the API server verify the collector. It does not ask for a client certificate. Anyone who can reach the port can post events. A forged event can only add usage, which can make a permission look needed when it is not. Restrict the port with the chart's NetworkPolicy, described below.
+The webhook does not authenticate its sender by default. It serves TLS, which protects the events in transit and lets the API server verify the collector. Anyone who can reach the port can post events. A forged event can add usage, which makes a permission look needed when it is not. It can also stand in for records the log lacks, which hides a hole in it. One with an old date does not make the log cover the time since ([Start and end](window.md#start-and-end)). Two settings close that: `--tls-client-ca-file` (`webhook.tls.clientCASecret` in the chart) has the collector refuse a caller without a client certificate of that CA, and the chart's NetworkPolicy, described below, restricts who reaches the port.
 
 The collector's database access is the trust anchor. Whoever can write usage rows decides the verdicts. That is why only `collect` holds that access, and why the UI does not.
 
