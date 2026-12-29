@@ -115,8 +115,9 @@ type Result struct {
 type Removal struct {
 	Binding rbac.ObjectRef `json:"binding"`
 	Role    rbac.ObjectRef `json:"role"`
-	// WholeBinding is true when every subject of the binding is unused, so the
-	// binding itself can be deleted. Otherwise remove only Subjects from it.
+	// WholeBinding is true when every subject of the binding is unused, and
+	// none is hidden, so the binding itself can be deleted. Otherwise remove
+	// only Subjects from it.
 	WholeBinding bool           `json:"wholeBinding"`
 	Subjects     []rbac.Subject `json:"subjects"`
 }
@@ -1109,6 +1110,7 @@ func removals(states []*grantState, groupsOf map[string][]string, bootstrap map[
 			hidden := !opts.IncludeSystem && excluded(s, groupsOf[s.Username()])
 			if hidden {
 				excludedSubjects[s] = true
+				whole = false
 			}
 			if !b.unused[s] {
 				whole = false
