@@ -165,6 +165,10 @@ ui:
   # Default: 127.0.0.1:<port> with auth none, :<port> otherwise.
   listen: ""
   refresh: 5m
+  # Propose nothing from RBAC read longer ago than this. Empty: 15m. A longer
+  # refresh needs a longer one here, or the UI does not start. For the central
+  # page the collectors' snapshotRefresh counts, not refresh.
+  maxRBACAge: ""
   # The UI's public origin, such as https://rbac.example.com. Required for oidc.
   externalURL: ""
   auth:
