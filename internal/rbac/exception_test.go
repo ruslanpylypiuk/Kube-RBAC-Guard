@@ -121,6 +121,7 @@ func TestScopeCovers(t *testing.T) {
 	rule1, _ := RuleScope(1)
 	rule0, _ := RuleScope(0)
 	getSecrets, _ := PermissionScope(1, "get", "", "secrets", "")
+	movedSecrets, _ := PermissionScope(2, "get", "", "secrets", "")
 	target := func(s Scope) Target { return Target{Subject: g.Subject, Binding: g.Binding, Role: g.Role, Scope: s} }
 	for _, c := range []struct {
 		target Target
@@ -132,6 +133,8 @@ func TestScopeCovers(t *testing.T) {
 		{target(rule0), pods, false},
 		{target(getSecrets), secrets, true},
 		{target(getSecrets), pods, false},
+		{target(movedSecrets), secrets, true},
+		{target(movedSecrets), pods, false},
 		{target(Scope{}), pods, false},
 		{func() Target { x := target(BindingScope()); x.Binding.Name = "other"; return x }(), pods, false},
 		{func() Target { x := target(BindingScope()); x.Subject.Name = "other"; return x }(), pods, false},
@@ -168,7 +171,7 @@ func TestScopeString(t *testing.T) {
 	healthz, _ := PermissionScope(0, "get", "", "", "/healthz")
 	for s, want := range map[Scope]string{
 		SubjectScope(): "all findings of the subject", BindingScope(): "the whole binding", rule: "rule 1",
-		deploys: "get deployments.apps in rule 2", secrets: "get secrets in rule 0", healthz: "get /healthz in rule 0",
+		deploys: "get deployments.apps", secrets: "get secrets", healthz: "get /healthz",
 	} {
 		if got := s.String(); got != want {
 			t.Errorf("%q, want %q", got, want)

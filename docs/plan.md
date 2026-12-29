@@ -296,7 +296,8 @@ Exception   id          random text (crypto/rand), portable to another store
                                                                                 binding, now and later; no binding or role
                         {kind: binding}                                         every rule through this binding
                         {kind: rule, ruleIndex}                                 one rule
-                        {kind: permission, ruleIndex, verb, apiGroup, resource} one permission
+                        {kind: permission, ruleIndex, verb, apiGroup, resource} one permission, in any rule of
+                                                                                the role: ruleIndex is where it was
                         {kind: permission, ruleIndex, verb, nonResourceURL}
                         closed: unexported fields and constructors; the JSON refuses unknown fields
                         and impossible combinations (resource and URL, neither, an apiGroup with a URL)

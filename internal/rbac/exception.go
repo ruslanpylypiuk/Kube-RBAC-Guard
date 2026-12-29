@@ -153,7 +153,7 @@ const (
 var scopeNames = [...]string{"", "binding", "rule", "permission", "subject"}
 
 // Scope narrows a Target to everything granted through the binding, one rule
-// of the role, or one permission of a rule; or widens it to every grant of
+// of the role, or one permission of the role; or widens it to every grant of
 // the subject, whatever binds it, now or later. Its fields are unexported,
 // so a Scope comes only from BindingScope, RuleScope, PermissionScope,
 // SubjectScope or valid JSON; the zero Scope covers nothing and refuses to
@@ -183,7 +183,8 @@ func RuleScope(ruleIndex int) (Scope, error) {
 }
 
 // PermissionScope covers one (verb, apiGroup, resource) or (verb,
-// nonResourceURL) tuple of a rule, exactly as Permission spells it.
+// nonResourceURL) tuple, exactly as Permission spells it, in every rule of the
+// role. ruleIndex is the rule it was excepted in.
 func PermissionScope(ruleIndex int, verb, apiGroup, resource, nonResourceURL string) (Scope, error) {
 	switch {
 	case ruleIndex < 0:
@@ -205,13 +206,14 @@ func (s Scope) covers(ruleIndex int, p Permission) bool {
 	case scopeRule:
 		return s.ruleIndex == ruleIndex
 	case scopePermission:
-		return s.ruleIndex == ruleIndex && s.perm == permKey{p.Verb, p.APIGroup, p.Resource, p.NonResourceURL}
+		// in any rule: removing or splitting one shifts those after it
+		return s.perm == permKey{p.Verb, p.APIGroup, p.Resource, p.NonResourceURL}
 	}
 	return false
 }
 
 // String describes the scope for a report: "the whole binding", "rule 2",
-// "get secrets in rule 2" or "all findings of the subject".
+// "get secrets" or "all findings of the subject".
 func (s Scope) String() string {
 	switch s.kind {
 	case scopeSubject:
@@ -228,7 +230,7 @@ func (s Scope) String() string {
 				what += "." + s.perm.apiGroup
 			}
 		}
-		return fmt.Sprintf("%s %s in rule %d", s.perm.verb, what, s.ruleIndex)
+		return s.perm.verb + " " + what
 	}
 	return ""
 }

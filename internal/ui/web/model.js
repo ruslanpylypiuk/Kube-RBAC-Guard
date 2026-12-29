@@ -318,14 +318,13 @@ export const untilText = e => e.until ? 'until ' + dateText(e.until) : 'with no 
 /* "Excepted until 21 Dec by ruslan: monthly backup" */
 export const exceptedTip = e => e ? `Excepted ${untilText(e)}${e.createdBy ? ' by ' + e.createdBy : ''}${e.reason ? ': ' + e.reason : ''}` : 'Excepted';
 
-/* What an exception covers, in words: "get secrets, rule 1", "rule 2", "everything this binding grants" or
-   "all findings". */
+/* What an exception covers, in words: "get secrets", "rule 2", "everything this binding grants" or "all findings". */
 export function scopeText(scope) {
   if (scope.kind === 'subject') return 'all findings';
   if (scope.kind === 'binding') return 'everything this binding grants';
   if (scope.kind === 'rule') return `rule ${scope.ruleIndex}`;
   const what = scope.nonResourceURL || scope.resource + (scope.apiGroup ? '.' + scope.apiGroup : '');
-  return `${scope.verb} ${what}, rule ${scope.ruleIndex}`;
+  return `${scope.verb} ${what}`;
 }
 
 /* What the RBAC history lacks of the window, while anything unused goes by it, else null. key names the latest gap. */

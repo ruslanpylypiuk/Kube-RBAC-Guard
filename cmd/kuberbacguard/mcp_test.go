@@ -609,7 +609,7 @@ func TestMCPWritesExceptions(t *testing.T) {
 		if n := len(ask[exceptions](a, "list_exceptions", nil).Exceptions); n != 0 || excepted() != 0 {
 			t.Errorf("%d exceptions after the removal", n)
 		}
-		for _, want := range []string{"exception " + added.ID + ` added by "alice (via MCP)" in cluster "fixture": "ServiceAccount:demo/excess, RoleBinding demo/excess to Role demo/excess, delete pods in rule 0", lapses at `,
+		for _, want := range []string{"exception " + added.ID + ` added by "alice (via MCP)" in cluster "fixture": "ServiceAccount:demo/excess, RoleBinding demo/excess to Role demo/excess, delete pods", lapses at `,
 			`exception "` + added.ID + `" removed by "bob" (via MCP) in cluster "fixture"`} {
 			if !strings.Contains(logged.String(), want) {
 				t.Errorf("the log lacks %q:\n%s", want, logged.String())
