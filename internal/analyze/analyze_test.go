@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,28 @@ func TestSharedRoleIsNeverRemovedForOneBinding(t *testing.T) {
 	}
 	if len(res.Removals) != 1 || res.Removals[0].Binding.Name != "rb" || !res.Removals[0].WholeBinding {
 		t.Fatalf("removals %+v", res.Removals)
+	}
+}
+
+// Deleting a binding takes it from the control-plane identities in it too, which
+// the report leaves out. It then proposes to remove the subjects it shows.
+func TestBindingOfAHiddenSubjectIsNotDeleted(t *testing.T) {
+	hidden := saSubject("kube-system", "coredns")
+	s := rbac.Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{clusterRole("pod-reader", podsRead)},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("both", "pod-reader", saSubject("a", "x"), hidden), crb("system", "pod-reader", hidden)},
+	}
+	for _, all := range []bool{false, true} {
+		res := Analyze(s, nil, window(), Options{IncludeSystem: all})
+		want := []Removal{{Binding: rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: "both"}, Role: rbac.ObjectRef{Kind: rbac.KindClusterRole, Name: "pod-reader"},
+			WholeBinding: all, Subjects: []rbac.Subject{sa("a", "x")}}}
+		if all {
+			want[0].Subjects = append(want[0].Subjects, sa("kube-system", "coredns"))
+			want = append(want, Removal{Binding: rbac.ObjectRef{Kind: rbac.KindClusterRoleBinding, Name: "system"}, Role: want[0].Role, WholeBinding: true, Subjects: want[0].Subjects[1:]})
+		}
+		if !reflect.DeepEqual(res.Removals, want) {
+			t.Errorf("include system %t: removals %+v, want %+v", all, res.Removals, want)
+		}
 	}
 }
 
