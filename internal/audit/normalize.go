@@ -83,18 +83,6 @@ func createdObject(ev *auditv1.Event) bool {
 	return ev.ResponseStatus == nil || ev.ResponseStatus.Code == 0 || ev.ResponseStatus.Code == http.StatusCreated
 }
 
-// ParseUser maps an authenticated username to a subject:
-// system:serviceaccount:<ns>:<name> is a ServiceAccount, anything else a User.
-func ParseUser(username string) rbac.Subject {
-	if rest, ok := strings.CutPrefix(username, "system:serviceaccount:"); ok {
-		ns, name, ok := strings.Cut(rest, ":")
-		if ok && ns != "" && name != "" && !strings.Contains(name, ":") {
-			return rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: ns, Name: name}
-		}
-	}
-	return rbac.Subject{Kind: rbac.KindUser, Name: username}
-}
-
 // Text returns s when it is valid UTF-8 and holds no NUL. Otherwise each NUL
 // and each byte that is not valid UTF-8 becomes %XX. A key is text, so every
 // store can hold it and every report prints it as it was stored. A key that
@@ -235,7 +223,7 @@ func accesses(cluster string, ev *auditv1.Event, keepName KeepNameFunc) []Access
 	if ev.ImpersonatedUser != nil {
 		requester, groups = *ev.ImpersonatedUser, ev.ImpersonatedUser.Groups
 	}
-	subject := ParseUser(requester.Username)
+	subject := rbac.ParseUser(requester.Username)
 	request := requestKey(cluster, subject, ev, keepName)
 
 	var out []Access
@@ -282,7 +270,7 @@ func requestKey(cluster string, subject rbac.Subject, ev *auditv1.Event, keepNam
 // it also credits the constraint verb on the same attributes and
 // impersonate-on:<mode>:<verb> on the request itself.
 func impersonation(cluster string, ev *auditv1.Event, request rbac.AccessKey, keepName KeepNameFunc, at time.Time) []Access {
-	impersonator := ParseUser(ev.User.Username)
+	impersonator := rbac.ParseUser(ev.User.Username)
 	target := ev.ImpersonatedUser
 	constraint := ""
 	if ev.AuthenticationMetadata != nil && strings.HasPrefix(ev.AuthenticationMetadata.ImpersonationConstraint, "impersonate:") {
@@ -306,7 +294,7 @@ func impersonation(cluster string, ev *auditv1.Event, request rbac.AccessKey, ke
 			check(constraint, authnGroup, resource, subresource, namespace, name)
 		}
 	}
-	if s := ParseUser(target.Username); s.Kind == rbac.KindServiceAccount {
+	if s := rbac.ParseUser(target.Username); s.Kind == rbac.KindServiceAccount {
 		attr("", "serviceaccounts", "", s.Namespace, s.Name)
 	} else if node, ok := strings.CutPrefix(target.Username, "system:node:"); ok && constraint != "" {
 		check("impersonate", "", "users", "", "", target.Username)

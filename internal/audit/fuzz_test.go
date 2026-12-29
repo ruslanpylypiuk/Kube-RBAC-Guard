@@ -151,7 +151,7 @@ func FuzzNormalize(f *testing.F) {
 			t.Fatalf("Normalize is not deterministic: %v %+v then %v %+v", outcome, accesses, outcome2, accesses2)
 		}
 
-		impersonator := ParseUser(ev.User.Username)
+		impersonator := rbac.ParseUser(ev.User.Username)
 		impersonator.Namespace, impersonator.Name = Text(impersonator.Namespace), Text(impersonator.Name)
 		impersonated := false
 		for _, a := range accesses {

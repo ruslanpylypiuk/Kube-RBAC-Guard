@@ -342,23 +342,6 @@ func TestNonResourceQueryStripped(t *testing.T) {
 	}
 }
 
-func TestParseUser(t *testing.T) {
-	tests := map[string]rbac.Subject{
-		"system:serviceaccount:kube-system:coredns": {Kind: rbac.KindServiceAccount, Namespace: "kube-system", Name: "coredns"},
-		"system:serviceaccount:a:b:c":               {Kind: rbac.KindUser, Name: "system:serviceaccount:a:b:c"},
-		"system:serviceaccount:a":                   {Kind: rbac.KindUser, Name: "system:serviceaccount:a"},
-		"system:serviceaccount::b":                  {Kind: rbac.KindUser, Name: "system:serviceaccount::b"},
-		"system:serviceaccounts:a":                  {Kind: rbac.KindUser, Name: "system:serviceaccounts:a"},
-		"system:node:worker-1":                      {Kind: rbac.KindUser, Name: "system:node:worker-1"},
-		"alice@example.com":                         {Kind: rbac.KindUser, Name: "alice@example.com"},
-	}
-	for in, want := range tests {
-		if got := ParseUser(in); got != want {
-			t.Errorf("ParseUser(%q) = %+v, want %+v", in, got, want)
-		}
-	}
-}
-
 func TestFixtureRun(t *testing.T) {
 	n := NewNormalizer("kind", nil, nil, 0)
 	counts := map[string]int{}

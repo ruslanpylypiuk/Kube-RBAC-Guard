@@ -48,7 +48,7 @@ func nonNil[T any](list []T) []T {
 func (ps *pass) identities(opts Options) []rbac.Subject {
 	var out []rbac.Subject
 	for _, st := range ps.states {
-		s := st.grant.Subject
+		s := st.grant.Subject.Requester()
 		if s.Kind != rbac.KindGroup && !slices.Contains(out, s) && (opts.IncludeSystem || !excluded(s, ps.groupsOf[s.Username()])) {
 			out = append(out, s)
 		}
@@ -111,6 +111,7 @@ func scope(g rbac.Grant) string {
 }
 
 func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
+	id = id.Requester()
 	skip := func(why string) rbac.Plan { return rbac.Plan{Subject: id, Skipped: why} }
 	groups := ps.groupsOf[id.Username()]
 	var mine []int

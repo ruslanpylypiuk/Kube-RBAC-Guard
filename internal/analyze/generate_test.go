@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math/rand"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -87,21 +88,21 @@ func someExceptions(rng *rand.Rand, res Result) []rbac.Exception {
 	return out
 }
 
-// generated is a plan for every requester, and the analysis with the same
-// exceptions.
+// generated is a plan for every requester, one for every identity that
+// bindings name, and the analysis with the same exceptions.
 type generated struct {
-	plans []rbac.Plan
-	res   Result
+	plans, all []rbac.Plan
+	res        Result
 }
 
-// plans collects c's requests and generates a plan for every requester, with
-// some Unused permissions excepted.
+// plans collects c's requests and generates the plans, with some Unused
+// permissions excepted.
 func (p *pipeline) plans(c cluster) generated {
 	p.t.Helper()
 	usage, w := p.collect(c)
 	opts := Options{IncludeSystem: true, Dates: c.dates()}
 	opts.Exceptions = someExceptions(rand.New(rand.NewSource(1)), Analyze(c.snap, usage, w, opts))
-	return generated{Generate(c.snap, usage, w, opts, requesters), Analyze(c.snap, usage, w, opts)}
+	return generated{Generate(c.snap, usage, w, opts, requesters), Generate(c.snap, usage, w, opts, nil), Analyze(c.snap, usage, w, opts)}
 }
 
 func wildcard(p rbac.Permission) bool {
@@ -336,7 +337,7 @@ func needed(c cluster, current []rbac.Grant, res Result, id rbac.Subject, k rbac
 		for _, t := range expand(h.Rule) {
 			rule := t.rule(h.Rule.ResourceNames)
 			p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
-			if h.Subject == id && h.InScope(k) && rbac.RuleAllows(k.Request(), &rule) &&
+			if h.Subject.Requester() == id && h.InScope(k) && rbac.RuleAllows(k.Request(), &rule) &&
 				(slices.ContainsFunc(res.Exceptions, func(e rbac.Exception) bool { return e.Covers(h, p) }) ||
 					dates != nil && tooNew(newest(c, dates, h, p), res.Window)) {
 				return true
@@ -350,10 +351,19 @@ func needed(c cluster, current []rbac.Grant, res Result, id rbac.Subject, k rbac
 // property: a recorded request it denies, a permission the analysis keeps
 // (Excepted, too new, or Unobservable without a wildcard) that it takes away, a
 // created permission the identity does not hold now or does not need, or an
-// old binding of the identity it neither leaves nor keeps.
+// old binding of the identity it neither leaves nor keeps. However a binding
+// spells an identity, it has one plan, that of its requests.
 func planProblems(c cluster, gen generated) []string {
 	var out []string
 	current := rbac.ExpandGrants(c.snap)
+	seen := map[string]bool{}
+	for _, plan := range gen.all {
+		i := slices.IndexFunc(gen.plans, func(p rbac.Plan) bool { return p.Subject.Username() == plan.Subject.Username() })
+		if seen[plan.Subject.Username()] || !reflect.DeepEqual(plan, gen.plans[i]) {
+			out = append(out, fmt.Sprintf("%s: a plan for every identity has another one for it", plan.Subject))
+		}
+		seen[plan.Subject.Username()] = true
+	}
 	for _, plan := range gen.plans {
 		id := plan.Subject
 		end, err := operate(c.snap, plan)
@@ -493,4 +503,38 @@ func TestFollowingAPlanKeepsUseAndGrantsNothingNew(t *testing.T) {
 	gen := p.plans(smallest)
 	t.Errorf("%d of %d generated clusters break a plan property; first at seed %d, shrunk:\ncluster:\n%splans:\n%sproblems:\n  %s",
 		failed, cases, firstSeed, smallest, showPlans(gen.plans), strings.Join(planProblems(smallest, gen), "\n  "))
+}
+
+// RBAC takes a ServiceAccount by its username, as a User. Its requests are the
+// ServiceAccount's, and so is its plan, whichever way it is asked for.
+func TestPlansForAServiceAccountBoundByUsername(t *testing.T) {
+	bound := func(username string) (rbac.Snapshot, []rbac.Usage, rbac.Window) {
+		s := rbac.Snapshot{
+			ClusterRoles: []rbacv1.ClusterRole{clusterRole("pods", rbacv1.PolicyRule{Verbs: []string{"get", "delete"}, APIGroups: []string{""}, Resources: []string{"pods"}})},
+			ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("readers", "pods", rbacv1.Subject{Kind: rbacv1.UserKind, Name: username}),
+				crb("again", "pods", saSubject("a", "bot"))},
+		}
+		return s, []rbac.Usage{use(sa("a", "bot"), "get", "", "pods", "a")}, window()
+	}
+	s, usage, w := bound("system:serviceaccount:a:bot")
+	asked, err := rbac.ParseSubject("User:system:serviceaccount:a:bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, subjects := range map[string][]rbac.Subject{"all": nil, "by username": {asked}} {
+		plans := Generate(s, usage, w, Options{}, subjects)
+		if len(plans) != 1 || plans[0].Subject != sa("a", "bot") || len(plans[0].Leave) != 2 || len(plans[0].Roles) != 1 ||
+			len(plans[0].Roles[0].Rules) != 1 || !slices.Equal(plans[0].Roles[0].Rules[0].Rule.Verbs, []string{"get"}) {
+			t.Errorf("%s: want one plan for ServiceAccount:a/bot that keeps get pods, got\n%s", name, showPlans(plans))
+		}
+	}
+	s, usage, w = bound("system:serviceaccount:kube-system:coredns")
+	for _, p := range Generate(s, usage, w, Options{}, nil) {
+		if p.Subject != sa("a", "bot") {
+			t.Errorf("a plan for a control-plane identity bound by username: %s", p.Subject)
+		}
+	}
+	if res := Analyze(s, usage, w, Options{}); len(res.Findings) != 1 || res.Excluded != 1 {
+		t.Errorf("a control-plane identity bound by username is not hidden: %s", showResult(res))
+	}
 }

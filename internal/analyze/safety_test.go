@@ -213,6 +213,7 @@ var (
 		{Kind: rbacv1.UserKind, Name: "alice"}, {Kind: rbacv1.UserKind, Name: "bob"},
 		{Kind: rbacv1.GroupKind, Name: "devs"}, {Kind: rbacv1.GroupKind, Name: "ops"},
 		saSubject("a", "bot"), saSubject("b", "bot"), saSubject("", "bot"),
+		{Kind: rbacv1.UserKind, Name: "system:serviceaccount:a:bot"},
 	}
 )
 
