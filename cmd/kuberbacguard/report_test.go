@@ -430,8 +430,9 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 func TestLogWithinTheLimitHasTheMergeBaseReport(t *testing.T) {
 	snapshot := lagSnapshot(t)
 	// sums of the merge base's report of the same inputs and clock, taken again
-	// since what erin may grant with its RoleBinding reads Unobservable
-	const fiveMinutes, aDay, before = "9ab0b8d57da4e48490fab236", "1abd0489217b827bda822793", "e11d4df87126ff9a5e852f49"
+	// since what erin may grant with its RoleBinding reads Unobservable, and the
+	// rule of ci/deployer keeps update on */finalizers
+	const fiveMinutes, aDay, before = "bc8b12288c9ea27d79ee279f", "2491e7cf6115aa9b697dd156", "bcaa8446c1a5d2c1fe8960e4"
 	if got := lagSum(t, snapshot, fixtureEnd.Add(5*time.Minute)); got != fiveMinutes {
 		t.Errorf("5m after the end: %s, want the merge base's %s", got, fiveMinutes)
 	}

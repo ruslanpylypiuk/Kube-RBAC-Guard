@@ -76,22 +76,24 @@ var unobservableResources = []struct {
 // writeVerbs are the requests that can carry a check of carriedResources.
 var writeVerbs = []string{"create", "update", "patch"}
 
+type carriedCheck struct {
+	Verb, APIGroup, Resource string
+	CarrierVerbs             []string
+	Carrier                  groupResource
+	Why                      string
+	Carried                  string // what the subject did, in the past tense
+}
+
 // carriedResources are checked inside another request of the subject, the
 // carrier, by admission or by a controller's SubjectAccessReview, and never
 // logged as a request of their own. The check runs only inside the carrier,
 // which is logged, so a tuple reads Unobservable only once the subject made a
 // carrier request in the grant's scope: with none, the check did not run and
 // Unused stands. APIGroup "*" is any group and Resource "*/finalizers" that
-// subresource of any resource; a rule resource of "*" gets no reason, or
-// every used wildcard rule would stop narrowing. A Carrier of "*" is any
-// group or resource; events carry no check.
-var carriedResources = []struct {
-	Verb, APIGroup, Resource string
-	CarrierVerbs             []string
-	Carrier                  groupResource
-	Why                      string
-	Carried                  string // what the subject did, in the past tense
-}{
+// subresource of any resource. A rule resource of "*" includes them all
+// (includesCarried). A Carrier of "*" is any group or resource; events carry
+// no check.
+var carriedResources = []carriedCheck{
 	// gc_admission.go checks only update, only on the owner's finalizers.
 	{"update", "*", "*/finalizers", writeVerbs, groupResource{"*", "*"},
 		"checked by admission (OwnerReferencesPermissionEnforcement) when an object the subject writes sets blockOwnerDeletion on its owner", "wrote objects"},
@@ -126,11 +128,12 @@ const (
 // writes the grant's subject made in its scope.
 func carriedSpots(t tuple, wrote []concrete) []spot {
 	var out []spot
+	wildcard := t.resource == rbacv1.ResourceAll
 	for _, row := range carriedResources {
 		suffix, anyResource := strings.CutPrefix(row.Resource, "*")
 		if t.verb != row.Verb && t.verb != rbacv1.VerbAll ||
 			row.APIGroup != "*" && t.apiGroup != row.APIGroup && t.apiGroup != rbacv1.APIGroupAll ||
-			anyResource && !strings.HasSuffix(t.resource, suffix) || !anyResource && t.resource != row.Resource {
+			!wildcard && (anyResource && !strings.HasSuffix(t.resource, suffix) || !anyResource && t.resource != row.Resource) {
 			continue
 		}
 		if !slices.ContainsFunc(wrote, func(w concrete) bool {
@@ -143,8 +146,12 @@ func carriedSpots(t tuple, wrote []concrete) []spot {
 		if group == "*" {
 			group = t.apiGroup
 		}
-		out = append(out, spot{"resource " + t.resource + ": " + row.Verb + " is " + row.Why + ", never logged as a request; the subject " + row.Carried + " in the window",
-			[]concrete{{verb: row.Verb, apiGroup: group, resource: t.resource}}})
+		name, resource := t.resource, t.resource
+		if wildcard {
+			name, resource = "* includes "+row.Resource, row.Resource
+		}
+		out = append(out, spot{"resource " + name + ": " + row.Verb + " is " + row.Why + ", never logged as a request; the subject " + row.Carried + " in the window",
+			[]concrete{{verb: row.Verb, apiGroup: group, resource: resource}}})
 	}
 	return out
 }

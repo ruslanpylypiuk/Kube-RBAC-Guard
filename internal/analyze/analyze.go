@@ -902,8 +902,11 @@ func suggest(states []*grantState, locations []location, bootstrap map[rbac.Obje
 		if len(targets) > 0 && !managed && propose {
 			if allUnused {
 				sug = &rbac.Suggestion{Action: rbac.RemoveRule, Targets: targets, Note: note}
-			} else if rules, implied, changed := narrow(states, gis); changed {
+			} else if rules, implied, carried, changed := narrow(states, gis); changed {
 				note := note
+				for _, why := range carried {
+					note = strings.TrimPrefix(note+"; ", "; ") + why
+				}
 				for k, list := range byKind(implied) {
 					if len(list) > 0 {
 						note = strings.TrimPrefix(note+"; ", "; ") + list[0].verb + " is kept: " + impliedText(impliedKind(k), list)
@@ -988,23 +991,52 @@ func coverText(covers []rbac.GrantRef) string {
 	return "every request this grant allowed was also allowed by " + strings.Join(names, " and ") + "; it can go only while " + stays
 }
 
-// narrow keeps every tuple that is unobservable or excepted (for any grant
-// at the location) verbatim, replaces each used, observable tuple by the
-// request shapes actually seen (dropping its wildcards), keeps the requests
-// that seen requests imply, which it also returns, and drops the rest.
-func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, map[concrete]impliedKind, bool) {
+// includesCarried reports whether sp, a spot of t, is about a check of
+// carriedResources that t includes among all resources. Such a spot does not
+// keep a used wildcard as it is: the rule is narrowed to what was seen and
+// the spot's parts.
+func includesCarried(t tuple, sp spot) bool {
+	return t.resource == rbacv1.ResourceAll && slices.ContainsFunc(carriedResources, func(row carriedCheck) bool {
+		return slices.ContainsFunc(sp.parts, func(c concrete) bool { return c.resource == row.Resource })
+	})
+}
+
+// verbatim reports whether narrow keeps tuple ti as it is written: it is
+// unobservable or excepted, or was used and hides more than includesCarried
+// can name.
+func (st *grantState) verbatim(ti int) bool {
+	t := st.tuples[ti]
+	return st.excepted[ti] != nil || len(t.spots) > 0 && st.uses[ti].count == 0 ||
+		slices.ContainsFunc(t.spots, func(sp spot) bool { return !includesCarried(t, sp) })
+}
+
+// narrow keeps every tuple that is verbatim for any grant at the location,
+// replaces each other used tuple by the request shapes actually seen
+// (dropping its wildcards), keeps the requests that seen requests imply and
+// the carried checks it includes, which it returns too, the latter as notes,
+// and drops the rest.
+func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, map[concrete]impliedKind, []string, bool) {
 	first := states[gis[0]]
 	original := map[concrete]bool{}
 	keep := map[concrete]bool{}
 	implied := map[concrete]impliedKind{}
+	var carried []string
 	for ti, t := range first.tuples {
 		literal := concrete{verb: t.verb, apiGroup: t.apiGroup, resource: t.resource, url: t.url}
 		original[literal] = true
-		if slices.ContainsFunc(gis, func(gi int) bool { return len(states[gi].tuples[ti].spots) > 0 || states[gi].excepted[ti] != nil }) {
+		if slices.ContainsFunc(gis, func(gi int) bool { return states[gi].verbatim(ti) }) {
 			keep[literal] = true
 			continue
 		}
 		for _, gi := range gis {
+			for _, sp := range states[gi].tuples[ti].spots {
+				for _, part := range sp.parts {
+					keep[part] = true
+					if note := part.verb + " on " + part.resource + " is kept: " + sp.why; !slices.Contains(carried, note) {
+						carried = append(carried, note)
+					}
+				}
+			}
 			for c := range states[gi].uses[ti].seen {
 				keep[c] = true
 			}
@@ -1023,10 +1055,10 @@ func narrow(states []*grantState, gis []int) ([]rbacv1.PolicyRule, map[concrete]
 			}
 		}
 		if same {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 	}
-	return compress(keep, first.grant.Rule.ResourceNames), implied, true
+	return compress(keep, first.grant.Rule.ResourceNames), implied, carried, true
 }
 
 // compress writes request shapes as few rules, each with resourceNames names,

@@ -110,7 +110,9 @@ These bindings name a role that does not exist, so they grant nothing now. Whoev
 
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
-| 0 | `get,update on *.apps` | Used | 5 | get, update | Replace ClusterRole deployer rule 0 with `update on deployments.apps` + `get on deployments/scale.apps` |
+| 0 | `get,update on *.apps` | Used | 5 | get, update | Replace ClusterRole deployer rule 0 with `update on */finalizers.apps, deployments.apps` + `get on deployments/scale.apps` |
+
+- Rule 0: update on */finalizers is kept: resource * includes */finalizers: update is checked by admission (OwnerReferencesPermissionEnforcement) when an object the subject writes sets blockOwnerDeletion on its owner, never logged as a request; the subject wrote objects in the window.
 
 ### ServiceAccount:demo/excess
 

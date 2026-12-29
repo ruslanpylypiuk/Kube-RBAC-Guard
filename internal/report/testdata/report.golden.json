@@ -696,6 +696,7 @@
                       "apps"
                     ],
                     "resources": [
+                      "*/finalizers",
                       "deployments"
                     ]
                   },
@@ -710,7 +711,8 @@
                       "deployments/scale"
                     ]
                   }
-                ]
+                ],
+                "note": "update on */finalizers is kept: resource * includes */finalizers: update is checked by admission (OwnerReferencesPermissionEnforcement) when an object the subject writes sets blockOwnerDeletion on its owner, never logged as a request; the subject wrote objects in the window"
               }
             }
           ]
