@@ -29,8 +29,8 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 - The step of a generated plan that puts the identity back into its old binding failed when the identity was the only subject there: `The request is invalid`. The API server serves such a binding without `subjects`, so the patch had no list to add to. It now adds the whole list, and only while the binding has none. If you kept a plan from an older version, generate it again.
 - In the web UI, the `RESOURCE` header of the access chain ran into the first verb when all the resource names were short, such as `pods`.
 - With `--audit-log-compress`, a collector that reads the log files could fail to start until the API server pruned a backup: when a compressed backup was empty or cut, as after a power loss, and when a newer file had the inode of the one it was reading. It now records what it cannot read as a gap, reads the files after it, and finds the file it was reading by its first line. A backup pruned or compressed in the moment it is opened no longer stops the collector.
-- A generated plan told you to generate again later for a binding that it keeps because a name or a rule holds a NUL or bytes that are not UTF-8. No request can match such a grant, so waiting never helped. The plan now gives the reason alone.
 - In the access chain of the web UI, a verb that two rules of a role grant, one unused and one unobservable, read as whichever came first. A permission to remove could be missing there, though the panel and the report had it. The verb now reads as unused.
+- A generated plan told you to generate again later for a binding that it keeps because a name or a rule holds a NUL or bytes that are not UTF-8. No request can match such a grant, so waiting never helped. The plan now gives the reason alone.
 
 ## 0.3.0 (2026-12-23)
 
