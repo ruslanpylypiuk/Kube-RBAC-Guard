@@ -15,6 +15,8 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
+
+	rbacv1 "k8s.io/api/rbac/v1"
 )
 
 // The map's rings, the panel's meter and its "Uses X of Y" come from the
@@ -112,6 +114,58 @@ func modelNodes(t *testing.T, res analyze.Result) []modelNode {
 	runModel(t, view, `const m = M.buildModel(view, '');
 out(m.nodes.map(n => ({ id: n.id, stats: n.stats, actions: n.actions })));`, &nodes)
 	return nodes
+}
+
+// The page tells when a never-used permission was last used by matching old
+// requests to it, as RBAC does: pods/* matches nothing.
+func TestModelCoversWhatRBACMatches(t *testing.T) {
+	type request struct {
+		Verb           string `json:"verb"`
+		APIGroup       string `json:"apiGroup"`
+		Resource       string `json:"resource,omitempty"`
+		NonResourceURL string `json:"nonResourceURL,omitempty"`
+	}
+	var granted, asked []request
+	for _, verb := range []string{"get", "*"} {
+		for _, group := range []string{"", "apps", "*"} {
+			for _, resource := range []string{"pods", "pods/log", "pods/*", "*/log", "*/*", "*"} {
+				granted = append(granted, request{Verb: verb, APIGroup: group, Resource: resource})
+			}
+		}
+		for _, url := range []string{"/metrics", "/api*", "/api**", "*"} {
+			granted = append(granted, request{Verb: verb, NonResourceURL: url})
+		}
+	}
+	for _, verb := range []string{"get", "list"} {
+		for _, group := range []string{"", "apps"} {
+			for _, resource := range []string{"pods", "pods/log", "pods/exec", "nodes/log"} {
+				asked = append(asked, request{Verb: verb, APIGroup: group, Resource: resource})
+			}
+		}
+		for _, url := range []string{"/metrics", "/metrics/cadvisor", "/api", "/apis"} {
+			asked = append(asked, request{Verb: verb, NonResourceURL: url})
+		}
+	}
+	var got [][]bool
+	runModel(t, map[string]any{"granted": granted, "asked": asked}, `out(view.granted.map(p => view.asked.map(o => M.covers(p, o))));`, &got)
+	for i, p := range granted {
+		rule := rbacv1.PolicyRule{Verbs: []string{p.Verb}, APIGroups: []string{p.APIGroup}, Resources: []string{p.Resource}}
+		if p.NonResourceURL != "" {
+			rule = rbacv1.PolicyRule{Verbs: []string{p.Verb}, NonResourceURLs: []string{p.NonResourceURL}}
+		}
+		for j, o := range asked {
+			want := rbac.VerbMatches(&rule, o.Verb)
+			if o.NonResourceURL != "" {
+				want = want && rbac.NonResourceURLMatches(&rule, o.NonResourceURL)
+			} else {
+				_, sub, _ := strings.Cut(o.Resource, "/")
+				want = want && rbac.APIGroupMatches(&rule, o.APIGroup) && rbac.ResourceMatches(&rule, o.Resource, sub)
+			}
+			if got[i][j] != want {
+				t.Errorf("%+v covers %+v: %v, want %v", p, o, got[i][j], want)
+			}
+		}
+	}
 }
 
 // runModel runs js with node, with web/model.js imported as M and view as

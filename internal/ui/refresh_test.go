@@ -156,9 +156,10 @@ func TestFailedRefreshKeepsTheGoodView(t *testing.T) {
 	}
 
 	failing.Store(false)
-	c.add(retry)
-	within(t, h, "/api/v1/view")
-	eventually(t, h, "dropped the warning", func(v View) bool { return len(v.Report.Warnings) == 0 && v.Report.Window.EventsSeen == 2 })
+	eventually(t, h, "dropped the warning", func(v View) bool {
+		c.add(retry) // each time: the last failed read may still be under way, and then no new one starts
+		return len(v.Report.Warnings) == 0 && v.Report.Window.EventsSeen == 2
+	})
 }
 
 // Without a good view a failed read is answered in words, with the raw

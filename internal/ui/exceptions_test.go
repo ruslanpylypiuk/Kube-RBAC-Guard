@@ -467,6 +467,10 @@ func TestExceptionNeedsAGrantAndAnEnd(t *testing.T) {
 		"a binding the identity is not in": {strings.Replace(deletePods, `"binding":{"kind":"RoleBinding","namespace":"demo","name":"excess"}`,
 			`"binding":{"kind":"RoleBinding","namespace":"demo","name":"later"}`, 1),
 			"ServiceAccount:demo/excess is not bound through RoleBinding demo/later to Role demo/excess"},
+		"a permission the role does not grant": {strings.Replace(deletePods, `"resource":"pods"`, `"resource":"secrets"`, 1),
+			"Role demo/excess does not grant delete secrets now"},
+		"a rule the role does not have": {`{"subject":{"kind":"ServiceAccount","namespace":"demo","name":"excess"},"binding":{"kind":"RoleBinding","namespace":"demo","name":"excess"},"role":{"kind":"Role","namespace":"demo","name":"excess"},"scope":{"kind":"rule","ruleIndex":7},"duration":"never"}`,
+			"Role demo/excess does not grant rule 7 now"},
 		"all findings of an identity, never": {strings.Replace(allExcess, `"30d"`, `"never"`, 1),
 			"all findings of an identity can be excepted for 7d or 30d, not never"},
 	} {
