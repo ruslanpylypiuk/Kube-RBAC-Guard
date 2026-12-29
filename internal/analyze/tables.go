@@ -15,6 +15,7 @@ import (
 const (
 	authnGroup = "authentication.k8s.io"
 	certsGroup = "certificates.k8s.io"
+	draGroup   = "resource.k8s.io"
 )
 
 type groupResource struct{ APIGroup, Resource string }
@@ -104,7 +105,22 @@ var carriedResources = []struct {
 		"checked by the CSR approver through a SubjectAccessReview after the subject creates a CertificateSigningRequest", "created one"},
 	{"create", certsGroup, "certificatesigningrequests/selfnodeserver", []string{"create"}, groupResource{certsGroup, "certificatesigningrequests"},
 		"checked by the EKS CSR approver through a SubjectAccessReview after the subject creates a CertificateSigningRequest", "created one"},
+	// pkg/registry/resource/utils.go, since Kubernetes 1.36 by default (DRAResourceClaimGranularStatusAuthorization)
+	{"update", draGroup, "resourceclaims/binding", []string{"update"}, claimStatus, claimBinding, wroteClaim},
+	{"patch", draGroup, "resourceclaims/binding", []string{"patch"}, claimStatus, claimBinding, wroteClaim},
+	{"associated-node:update", draGroup, "resourceclaims/driver", []string{"update"}, claimStatus, claimDriver, wroteClaim},
+	{"arbitrary-node:update", draGroup, "resourceclaims/driver", []string{"update"}, claimStatus, claimDriver, wroteClaim},
+	{"associated-node:patch", draGroup, "resourceclaims/driver", []string{"patch"}, claimStatus, claimDriver, wroteClaim},
+	{"arbitrary-node:patch", draGroup, "resourceclaims/driver", []string{"patch"}, claimStatus, claimDriver, wroteClaim},
 }
+
+var claimStatus = groupResource{draGroup, "resourceclaims/status"}
+
+const (
+	claimBinding = "checked by the API server when the subject changes status.allocation or status.reservedFor of a ResourceClaim"
+	claimDriver  = "checked by the API server when the subject changes status.devices of a ResourceClaim"
+	wroteClaim   = "wrote the status of one"
+)
 
 // carriedSpots explains why t can be exercised unlogged inside wrote, the
 // writes the grant's subject made in its scope.
