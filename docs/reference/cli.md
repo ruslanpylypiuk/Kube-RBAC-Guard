@@ -47,6 +47,7 @@ Read the audit log and record which permissions each subject used. [Turn on the 
 | `--snapshot-refresh duration` | `5m` | How often the RBAC is reread, for its object names and its history; at 1h or more, an object that changed between two reads is dated as a whole by the later one |
 | `--start string` | `beginning` | **file mode.** Where to start without a saved cursor: beginning or end |
 | `--tls-cert-file string` | | **webhook mode.** TLS certificate (PEM) |
+| `--tls-client-ca-file string` | | **webhook mode.** Accept batches only from a caller whose client certificate this CA (PEM) signed; empty accepts any caller |
 | `--tls-key-file string` | | **webhook mode.** TLS private key (PEM) |
 
 </div>
