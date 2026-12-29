@@ -426,8 +426,9 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 // that ends after the read, the report has the merge base's bytes.
 func TestLogWithinTheLimitHasTheMergeBaseReport(t *testing.T) {
 	snapshot := lagSnapshot(t)
-	// sums of the merge base's report of the same inputs and clock
-	const fiveMinutes, aDay, before = "fbeb117a09b199e9800e5e07", "bb9d4e5d741b07b9211d2925", "1fa65a3c4bc6d8ba74c6557d"
+	// sums of the merge base's report of the same inputs and clock, taken again
+	// since the rule of ci/deployer keeps update on */finalizers
+	const fiveMinutes, aDay, before = "4d04850207c087a044e327cf", "be4201d1ee59fb927d9548cd", "219f7d3d82902051180c2057"
 	if got := lagSum(t, snapshot, fixtureEnd.Add(5*time.Minute)); got != fiveMinutes {
 		t.Errorf("5m after the end: %s, want the merge base's %s", got, fiveMinutes)
 	}

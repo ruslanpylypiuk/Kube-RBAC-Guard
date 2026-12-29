@@ -310,9 +310,9 @@ func observedGroups(c cluster, id rbac.Subject) []string {
 func showKey(k rbac.AccessKey) string { return showRequest(request{key: k, logged: k.Name}) }
 
 // needed reports whether id needs request k by the analysis' own account:
-// it made a request of that kind, the log could not show one, a watch it
-// made implies the list, a get and an update it made imply the create, an
-// exception keeps it, or it is too new to judge.
+// it made a request of that kind, the log could not show one, a write it made
+// may carry the check, a watch it made implies the list, a get and an update
+// it made imply the create, an exception keeps it, or it is too new to judge.
 func needed(c cluster, current []rbac.Grant, res Result, id rbac.Subject, k rbac.AccessKey) bool {
 	same := func(r request) bool {
 		o := r.key
@@ -327,6 +327,15 @@ func needed(c cluster, current []rbac.Grant, res Result, id rbac.Subject, k rbac
 			o := r.key
 			return o.Subject == id && o.Verb == verb && k.Verb == "create" && o.Subresource == "" && o.APIGroup == k.APIGroup && o.CombinedResource() == k.CombinedResource()
 		}
+	}
+	var wrote []concrete
+	for _, r := range c.requests {
+		if r.key.Subject == id && r.key.NonResourceURL == "" && slices.Contains(writeVerbs, r.key.Verb) {
+			wrote = append(wrote, concrete{verb: r.key.Verb, apiGroup: r.key.APIGroup, resource: r.key.CombinedResource()})
+		}
+	}
+	if len(carriedSpots(tuple{verb: k.Verb, apiGroup: k.APIGroup, resource: k.CombinedResource()}, wrote)) > 0 {
+		return true
 	}
 	if k.NonResourceURL != "" || slices.ContainsFunc(c.requests, same) || slices.ContainsFunc(c.requests, watched) ||
 		slices.ContainsFunc(c.requests, upkept("get")) && slices.ContainsFunc(c.requests, upkept("update")) ||

@@ -99,7 +99,7 @@ Some permissions are checked without leaving an audit record credited to the sub
 Two details show how the tables stay narrow, so that they do not turn everything `Unobservable`.
 
 - A non-resource URL that was requested still reads `Used`. The rule only stops an unseen URL from reading `Unused`.
-- A carried check runs only inside its carrier request, and the carrier is logged. So `carriedSpots` marks the permission only once the subject made a carrier write in the grant's scope. With no such write in the window, the check never ran, and `Unused` stands.
+- A carried check runs only inside its carrier request, and the carrier is logged. So `carriedSpots` marks the permission only once the subject made a carrier write in the grant's scope. With no such write in the window, the check never ran, and `Unused` stands. A rule for every resource (`*`) includes these subresources. If it was used, it is still narrowed, to what was seen and to the subresources a carrier may need (`includesCarried`). If it was not, it is `Unobservable`.
 
 ### Classes of request that went missing
 
@@ -245,7 +245,7 @@ Nothing is marked `Redundant` while the analysis is held.
 `suggest` turns verdicts into rule edits.
 
 - `RemoveRule` when every grant at the rule's location reads `Unused`.
-- `NarrowRule` otherwise, when narrowing changes something. `narrow` keeps every permission that is `Unobservable` or `Excepted` exactly as written, wildcards included. It replaces each used permission with the request shapes that were seen. It keeps implied requests. It drops the rest.
+- `NarrowRule` otherwise, when narrowing changes something. `narrow` keeps every permission that is `Unobservable` or `Excepted` exactly as written, wildcards included. It replaces each used permission with the request shapes that were seen, and for a `*` resource with the checks those requests may have carried, such as `update` on `*/finalizers`. It keeps implied requests. It drops the rest.
 
 A narrowed rule therefore never loses anything the tool could not observe. [Report, generated roles, and the web UI](report-generate-ui.md) describes how proposals are shown and applied.
 
