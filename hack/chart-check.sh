@@ -149,6 +149,9 @@ check "proxy mode trusting addresses beyond loopback needs networkPolicy" \
 	bash -c "helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy --set 'ui.auth.proxy.trustedCIDRs[0]=10.0.5.7/32' 2>&1 |
 		grep -q 'needs networkPolicy.enabled'"
 check "a refresh that is not a duration is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=often >/dev/null 2>&1"
+check "ui.maxRBACAge is passed when set, for a refresh above 15m" bash -c "! grep -q -- --max-rbac-age <<<\"\$1\" &&
+	helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=30m --set ui.maxRBACAge=1h | grep -q -- '\"--max-rbac-age=1h\"' &&
+	! helm template kbg '$CHART' --set ui.enabled=true --set ui.maxRBACAge=long >/dev/null 2>&1" _ "$ui_none"
 check "UI ClusterRole adds reads of pods, replicasets, jobs only" \
 	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]},{"apiGroups":[""],"resources":["pods"],"verbs":["list"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["list"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["list"]}]'
 others=$(for out in "$file" "$hook" "$eks" "$ui_none" "$ui_basic" "$ui_oidc"; do
