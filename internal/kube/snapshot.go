@@ -73,7 +73,8 @@ func LoadSnapshot(ctx context.Context, cs kubernetes.Interface) (rbac.Snapshot, 
 			return l.Continue
 		})
 	})
-	return s, g.Wait()
+	err := g.Wait() // not in the return: s could be copied before the lists are in
+	return s, err
 }
 
 // pages lists every page of one kind, handing each to add, which returns
