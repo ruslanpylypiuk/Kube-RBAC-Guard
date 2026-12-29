@@ -64,13 +64,37 @@ Roles accumulate permissions. Nobody removes them, because nobody can prove whic
 
 # Quick start
 
-Install the CLI:
+Install the CLI on Linux or macOS from a [release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases):
 
 ```bash
-go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest
+VERSION=0.4.0
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz
+URL=https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/v$VERSION
+curl -fsSLO "$URL/$FILE" -O "$URL/checksums.txt" -O "$URL/checksums.txt.sigstore.json"
+
+grep " $FILE\$" checksums.txt | sha256sum -c   # on macOS: shasum -a 256 -c
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+tar -xzf "$FILE" kuberbacguard && sudo install kuberbacguard /usr/local/bin/
 ```
 
-Point it at an API server audit log, use the cluster for a while, then ask what went unused:
+Or with Go 1.27: `go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest`. After the plugin is accepted into the krew index: `kubectl krew install rbac-guard`. [Windows, and more on each way](docs/getting-started.md#install)
+
+> [!NOTE]
+> The release binaries and `kuberbacguard demo` come with the first release after 0.3.0. Until then, use `go install` with `@main` in place of `@latest`.
+
+See what it finds, on a sample cluster built into the binary. You need no cluster and no audit log:
+
+```bash
+kuberbacguard demo           # print the report
+kuberbacguard demo --serve   # or open it in the web UI on http://127.0.0.1:8080
+```
+
+Then point it at your API server's audit log, use the cluster for a while, then ask what went unused:
 
 ```bash
 kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod --db rbac.db
@@ -174,6 +198,7 @@ Every rule gets one verdict:
 
 ```bash
 # kuberbacguard [command] [flags]
+kuberbacguard  demo     --serve                                            # a sample cluster in the web UI
 kuberbacguard  collect  --audit-log /var/log/kubernetes/audit.log         # tail a log file
 kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # receive the audit webhook
 kuberbacguard  report   --format markdown                                  # or --format json

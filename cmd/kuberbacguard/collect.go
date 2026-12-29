@@ -37,7 +37,7 @@ const eksMinInterval = 500 * time.Millisecond
 var (
 	fileFlags    = []string{"audit-log", "start"}
 	pollFlags    = []string{"follow", "poll-interval"}
-	webhookFlags = []string{"listen", "tls-cert-file", "tls-key-file", "insecure-http", "max-body-bytes", "max-concurrent-batches"}
+	webhookFlags = []string{"listen", "tls-cert-file", "tls-key-file", "tls-client-ca-file", "insecure-http", "max-body-bytes", "max-concurrent-batches"}
 	eksFlags     = []string{"eks-cluster", "region", "log-group", "since", "settle", "late", "margin", "class-quiet-gap", "reset-cursor"}
 )
 
@@ -64,6 +64,7 @@ func runCollect(ctx context.Context, args []string) error {
 	listen := fs.String("listen", ":8443", "webhook mode: address to receive audit batches on")
 	certFile := fs.String("tls-cert-file", "", "webhook mode: TLS certificate (PEM)")
 	keyFile := fs.String("tls-key-file", "", "webhook mode: TLS private key (PEM)")
+	clientCA := fs.String("tls-client-ca-file", "", "webhook mode: accept batches only from a caller whose client certificate this CA (PEM) signed; empty accepts any caller")
 	insecureHTTP := fs.Bool("insecure-http", false, "webhook mode: serve plain HTTP instead of TLS")
 	maxBody := fs.Int64("max-body-bytes", 2<<20, "webhook mode: largest accepted batch; larger ones get 413")
 	maxConcurrent := fs.Int("max-concurrent-batches", 4, "webhook mode: batches read at once; more wait up to 5s, then get 429")
@@ -138,8 +139,10 @@ func runCollect(ctx context.Context, args []string) error {
 			return fmt.Errorf("collect: --insecure-http conflicts with --tls-cert-file")
 		case !tlsFiles && !*insecureHTTP:
 			return fmt.Errorf("collect: webhook mode needs --tls-cert-file and --tls-key-file, or --insecure-http")
+		case *clientCA != "" && !tlsFiles:
+			return fmt.Errorf("collect: --tls-client-ca-file needs --tls-cert-file and --tls-key-file")
 		}
-		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, MaxBodyBytes: *maxBody,
+		w := &source.Webhook{Listen: *listen, CertFile: *certFile, KeyFile: *keyFile, ClientCAFile: *clientCA, MaxBodyBytes: *maxBody,
 			MaxConcurrent: *maxConcurrent, Answered: m.WebhookBatch, Redelivered: m.Redelivered,
 			HandshakeFailed: m.TLSHandshakeFailed, CertificateLoaded: m.WebhookCertificate, Logf: log.Printf}
 		cfg.SourceID = w.ID()

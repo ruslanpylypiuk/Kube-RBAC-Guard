@@ -26,6 +26,21 @@ KubeRBACGuard reads the API server's audit log, compares what each subject did w
 
 ## Install
 
+=== "Release binary"
+
+    ```bash
+    VERSION=0.4.0
+    OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+    ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+    FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz
+    URL=https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/v$VERSION
+    curl -fsSLO "$URL/$FILE" -O "$URL/checksums.txt"
+    grep " $FILE\$" checksums.txt | sha256sum -c # on macOS: shasum -a 256 -c
+    tar -xzf "$FILE" kuberbacguard && sudo install kuberbacguard /usr/local/bin/
+    ```
+
+    From the first release after 0.3.0. [Check the signature, or install on Windows](getting-started.md#install)
+
 === "Go"
 
     ```bash
@@ -55,7 +70,13 @@ KubeRBACGuard reads the API server's audit log, compares what each subject did w
 
     You need Go 1.27, Docker, and [kind](https://kind.sigs.k8s.io/).
 
-Then record what the cluster does, and ask what went unused:
+See what it finds on a built-in sample cluster. This needs no cluster of your own:
+
+```bash
+kuberbacguard demo # or kuberbacguard demo --serve, for the web UI
+```
+
+Then record what your cluster does, and ask what went unused:
 
 ```bash
 kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod --db rbac.db # (1)!

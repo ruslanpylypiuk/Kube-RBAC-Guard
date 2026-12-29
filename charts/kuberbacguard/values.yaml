@@ -111,6 +111,12 @@ webhook:
     # A kubernetes.io/tls Secret with tls.crt and tls.key. Its certificate must
     # name the address the API server's webhook kubeconfig uses.
     secretName: ""
+    # The CA that signed the client certificate in that kubeconfig, mounted
+    # from this Secret. The webhook then takes batches from no other caller.
+    # Empty: any caller that reaches the port is accepted.
+    clientCASecret:
+      name: ""
+      key: ca.crt
   # Serve plain HTTP instead of TLS. Audit events then cross the network unencrypted.
   insecureHTTP: false
   service:

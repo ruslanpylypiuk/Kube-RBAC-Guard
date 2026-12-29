@@ -18,9 +18,9 @@ This page describes the parts and how they connect. The [internals pages](intern
 | `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs. None with `--all-clusters` |
 | `mcp` | Answers an [AI assistant](mcp.md) from the report, over stdin and stdout | `store.Reader`, and `store.ExceptionWriter` for an exception with `--allow-writes` | The same as `report`. Nothing with `--all-clusters` |
 
-The sixth command, `version`, prints the build version.
+Three more commands do no job of their own. `demo` collects a sample cluster built into the binary into a temporary database, runs `report` or `serve` on it, and deletes it. `copy` moves one cluster to another database. `version` prints the build version.
 
-Only `collect` writes usage. The other commands open the store through handles that cannot change a count. [The store](internals/store.md#three-handles) explains the split.
+Of the commands above, only `collect` writes usage. The other commands open the store through handles that cannot change a count. [The store](internals/store.md#three-handles) explains the split.
 
 The tool never writes to the cluster. Every Kubernetes call is a `list` (`internal/kube/snapshot.go`, `internal/kube/workloads.go`).
 
