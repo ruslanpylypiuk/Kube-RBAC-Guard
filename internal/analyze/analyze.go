@@ -157,9 +157,9 @@ type grantState struct {
 	// since holds, per tuple, the date for which the log cannot vouch for it,
 	// or the zero Date.
 	since []rbac.Date
-	// undated is set when one of whole is that Kubernetes does not date the
-	// grant, which waiting does not cure.
-	undated bool
+	// lasting is set when waiting does not cure one of whole: Kubernetes does
+	// not date the grant, or no request can match it.
+	lasting bool
 	uses    []tupleUse
 	// implied holds the requests the rule allows and seen requests imply,
 	// but the window never showed, and how each is implied.
@@ -457,7 +457,8 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	applying := make([][]int, len(usage))
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
-		always := slices.Concat(nameReason(g.Rule, w), textReason(g))
+		unmatched := textReason(g)
+		always := slices.Concat(nameReason(g.Rule, w), unmatched)
 		reasons := func(c claim) []string {
 			if c.why == "" {
 				return slices.Concat(unread, always)
@@ -466,7 +467,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		}
 		held := dates.subject(g)
 		whole := held.and(dates.role(g))
-		st.whole, st.undated = reasons(whole), whole.undated
+		st.whole, st.lasting = reasons(whole), whole.undated || len(unmatched) > 0
 		// A tuple has the reasons of the grant, and in place of the grant's date
 		// its own when that is later.
 		why, age := make([][]string, len(st.tuples)), make([]string, len(st.tuples))

@@ -155,7 +155,7 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 			why[h] = managedBinding
 		case len(st.whole) > 0 && h.binding.Name != name && why[h] == "":
 			why[h] = strings.Join(st.whole, "; ")
-			if !st.undated {
+			if !st.lasting {
 				why[h] += "; " + ps.again()
 			}
 		}
