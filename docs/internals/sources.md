@@ -61,7 +61,7 @@ The API server rotates its log by renaming `audit.log` to `audit-<timestamp>.log
 
 `File.Run` repeats four steps.
 
-1. `drain` reads complete lines from the offset to the end of the file. A trailing line with no newline stays unread until the writer finishes it.
+1. `drain` reads complete lines from the offset to the end of the file. A trailing line with no newline stays unread until the writer finishes it. In a `.gz` backup, which is written once, it is emitted as a malformed line at once.
 2. `next` checks whether the live file is now a different inode. If it is, the log rotated.
 3. After a rotation, `Run` drains the old file once more, because the writer may have added lines between the last read and the rename. If an unterminated line is still left, it can never be completed, so `Run` emits it as a malformed line. Then it opens the next file in order, oldest backup first (`candidates`).
 4. Without a rotation, `Run` waits for the poll interval, 1 second by default, and starts again. With `--follow=false` it stops here instead.
