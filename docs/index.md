@@ -39,7 +39,7 @@ KubeRBACGuard reads the API server's audit log, compares what each subject did w
     tar -xzf "$FILE" kuberbacguard && sudo install kuberbacguard /usr/local/bin/
     ```
 
-    From the first release after 0.3.0. [Check the signature, or install on Windows](getting-started.md#install)
+    [Check the signature, or install on Windows](getting-started.md#install)
 
 === "Go"
 

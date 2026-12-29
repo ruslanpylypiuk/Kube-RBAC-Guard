@@ -4,9 +4,6 @@ This page takes you from an install to a list of permissions you can remove. You
 
 ## Install
 
-> [!NOTE]
-> The release binaries and `kuberbacguard demo` come with the first release after 0.3.0. Until then, use `go install` with `@main` in place of `@latest`.
-
 <!-- tabs -->
 
 #### Release binary
