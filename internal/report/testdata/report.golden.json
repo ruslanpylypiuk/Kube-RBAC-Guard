@@ -24,7 +24,21 @@
         "resource": "secrets",
         "since": "2026-12-04T00:00:00Z"
       }
-    ]
+    ],
+    "seen": {
+      "verb:get": {
+        "first": "2026-12-01T00:00:00Z",
+        "last": "2026-12-08T00:00:00Z"
+      },
+      "verb:list": {
+        "first": "2026-12-01T00:00:00Z",
+        "last": "2026-12-08T00:00:00Z"
+      },
+      "verb:watch": {
+        "first": "2026-12-01T00:00:00Z",
+        "last": "2026-12-08T00:00:00Z"
+      }
+    }
   },
   "confidence": [
     "Usage was observed from Dec 1 00:00 to Dec 8 00:00 UTC (7d). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
@@ -35,8 +49,8 @@
   "summary": {
     "grants": 19,
     "used": 10,
-    "unused": 5,
-    "unobservable": 3,
+    "unused": 4,
+    "unobservable": 4,
     "redundant": 1
   },
   "risks": {
@@ -585,17 +599,19 @@
                   "selfsubjectaccessreviews"
                 ]
               },
-              "verdict": "Unused",
+              "verdict": "Unobservable",
               "matchedCount": 0,
               "permissions": [
                 {
                   "verb": "create",
                   "apiGroup": "authorization.k8s.io",
                   "resource": "selfsubjectaccessreviews",
-                  "verdict": "Unused",
-                  "count": 0
+                  "verdict": "Unobservable",
+                  "count": 0,
+                  "reason": "may be needed to grant it to others: a member wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged"
                 }
               ],
+              "reason": "may be needed to grant it to others: a member wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged",
               "note": "built-in role that Kubernetes manages (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true), so it is never proposed for removal or narrowing"
             }
           ]
@@ -680,6 +696,7 @@
                       "apps"
                     ],
                     "resources": [
+                      "*/finalizers",
                       "deployments"
                     ]
                   },
@@ -694,7 +711,8 @@
                       "deployments/scale"
                     ]
                   }
-                ]
+                ],
+                "note": "update on */finalizers is kept: resource * includes */finalizers: update is checked by admission (OwnerReferencesPermissionEnforcement) when an object the subject writes sets blockOwnerDeletion on its owner, never logged as a request; the subject wrote objects in the window"
               }
             }
           ]
@@ -1337,35 +1355,11 @@
                   "verb": "list",
                   "apiGroup": "rbac.authorization.k8s.io",
                   "resource": "roles",
-                  "verdict": "Unused",
-                  "count": 0
+                  "verdict": "Unobservable",
+                  "count": 0,
+                  "reason": "may be needed to grant it to others: the subject wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged"
                 }
-              ],
-              "suggestion": {
-                "action": "NarrowRule",
-                "targets": [
-                  {
-                    "role": {
-                      "kind": "ClusterRole",
-                      "name": "rbac-manager"
-                    },
-                    "ruleIndex": 0
-                  }
-                ],
-                "rules": [
-                  {
-                    "verbs": [
-                      "get"
-                    ],
-                    "apiGroups": [
-                      "rbac.authorization.k8s.io"
-                    ],
-                    "resources": [
-                      "roles"
-                    ]
-                  }
-                ]
-              }
+              ]
             },
             {
               "ruleIndex": 1,
@@ -1444,49 +1438,13 @@
                   "resource": "clusterroles",
                   "verdict": "Unobservable",
                   "count": 0,
-                  "reason": "verb * includes bind, checked when a binding is written, never logged as a request verb; verb * includes escalate, checked when a role is written, never logged as a request verb",
+                  "reason": "verb * includes bind, checked when a binding is written, never logged as a request verb; verb * includes escalate, checked when a role is written, never logged as a request verb; may be needed to grant it to others: the subject wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged",
                   "risk": {
                     "level": "Critical",
                     "id": "escalate-roles"
                   }
                 }
-              ],
-              "suggestion": {
-                "action": "NarrowRule",
-                "targets": [
-                  {
-                    "role": {
-                      "kind": "ClusterRole",
-                      "name": "rbac-manager"
-                    },
-                    "ruleIndex": 2
-                  }
-                ],
-                "rules": [
-                  {
-                    "verbs": [
-                      "*"
-                    ],
-                    "apiGroups": [
-                      "rbac.authorization.k8s.io"
-                    ],
-                    "resources": [
-                      "clusterroles"
-                    ]
-                  },
-                  {
-                    "verbs": [
-                      "create"
-                    ],
-                    "apiGroups": [
-                      "rbac.authorization.k8s.io"
-                    ],
-                    "resources": [
-                      "rolebindings"
-                    ]
-                  }
-                ]
-              }
+              ]
             }
           ]
         }
@@ -1494,5 +1452,5 @@
     }
   ],
   "excludedSubjects": 2,
-  "managedBindings": 1
+  "managedBindings": 0
 }

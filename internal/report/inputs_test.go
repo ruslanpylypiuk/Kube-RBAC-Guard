@@ -80,8 +80,8 @@ func inputsReport(t *testing.T, snapshot string, usage []rbac.Usage, opts analyz
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	w := rbac.Window{Cluster: "c", Start: start, End: start.Add(7 * 24 * time.Hour), EventsSeen: 10, EventsCounted: 10,
-		NamedResources: []rbac.NamedResource{{Resource: "secrets"}}}
+	w := rbactest.Heard(rbac.Window{Cluster: "c", Start: start, End: start.Add(7 * 24 * time.Hour), EventsSeen: 10, EventsCounted: 10,
+		NamedResources: []rbac.NamedResource{{Resource: "secrets"}}})
 	r := Build(analyze.Analyze(snap, usage, w, opts), start.Add(8*24*time.Hour))
 	var js, md bytes.Buffer
 	if err := WriteJSON(&js, r); err != nil {

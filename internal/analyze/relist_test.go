@@ -141,6 +141,7 @@ func TestUpkeepKeepsCreate(t *testing.T) {
 	}
 	locks := rule("create,delete,get,patch,update", coord, "leases")
 	lockNamed := rbacv1.PolicyRule{Verbs: []string{"get", "update"}, APIGroups: []string{coord}, Resources: []string{"leases"}, ResourceNames: []string{"lock"}}
+	applyNamed := rbacv1.PolicyRule{Verbs: []string{"create", "patch"}, APIGroups: []string{coord}, Resources: []string{"leases"}, ResourceNames: []string{"lock"}}
 	for _, tc := range []struct {
 		name    string
 		subject rbacv1.Subject
@@ -164,7 +165,15 @@ func TestUpkeepKeepsCreate(t *testing.T) {
 		{"different group members", lockers, false, []rbacv1.PolicyRule{locks},
 			[]rbac.Usage{lease(x, "get", "a", "lockers"), lease(y, "update", "a", "lockers")}, 0, rbac.Unused, "get,update leases"},
 		{"patch instead of update", saSubject("a", "x"), false, []rbacv1.PolicyRule{locks},
-			[]rbac.Usage{lease(x, "get", "a"), lease(x, "patch", "a")}, 0, rbac.Unused, "get,patch leases"},
+			[]rbac.Usage{lease(x, "get", "a"), lease(x, "patch", "a")}, 0, rbac.Unobservable, "create,get,patch leases"},
+		{"patch only, as server-side apply does", saSubject("a", "x"), false, []rbacv1.PolicyRule{locks},
+			[]rbac.Usage{lease(x, "patch", "a")}, 0, rbac.Unobservable, "create,patch leases"},
+		{"patch of a subresource", saSubject("a", "x"), false, []rbacv1.PolicyRule{rule("create,delete,get,patch,update", coord, "leases,leases/status")},
+			[]rbac.Usage{status("patch")}, 0, rbac.Unused, "patch leases/status"},
+		{"patch by name, create of that name", saSubject("a", "x"), true, []rbacv1.PolicyRule{applyNamed},
+			[]rbac.Usage{named("patch", "lock")}, 0, rbac.Unobservable, ""},
+		{"patch of another name", saSubject("a", "x"), true, []rbacv1.PolicyRule{applyNamed, rule("patch", coord, "leases")},
+			[]rbac.Usage{named("patch", "other")}, 0, rbac.Unused, ""},
 		{"a subresource", saSubject("a", "x"), false, []rbacv1.PolicyRule{rule("create,delete,get,patch,update", coord, "leases,leases/status")},
 			[]rbac.Usage{status("get"), status("update")}, 0, rbac.Unused, "get,update leases/status"},
 		{"another resource", saSubject("a", "x"), false, []rbacv1.PolicyRule{locks, rule("get,update", "", "configmaps")},
@@ -193,7 +202,7 @@ func TestUpkeepKeepsCreate(t *testing.T) {
 			for _, p := range f.Permissions {
 				if p.Verb == "create" && p.Resource == "leases" {
 					create = p.Verdict
-					if p.Verdict == rbac.Unobservable && !strings.Contains(p.Reason, "only when it is missing") {
+					if p.Verdict == rbac.Unobservable && !strings.Contains(p.Reason, "when it is missing") {
 						t.Errorf("reason %q", p.Reason)
 					}
 				}
@@ -206,7 +215,8 @@ func TestUpkeepKeepsCreate(t *testing.T) {
 				for _, r := range f.Suggestion.Rules {
 					got += strings.Join(r.Verbs, ",") + " " + strings.Join(r.Resources, ",")
 				}
-				if tc.create == rbac.Unobservable && got != "" && !strings.Contains(f.Suggestion.Note, "create is kept: get and update of leases."+coord) {
+				if tc.create == rbac.Unobservable && got != "" && !strings.Contains(f.Suggestion.Note, "create is kept: get and update of leases."+coord) &&
+					!strings.Contains(f.Suggestion.Note, "create is kept: patch of leases."+coord) {
 					t.Errorf("note %q does not say why create is kept", f.Suggestion.Note)
 				}
 			}

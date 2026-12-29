@@ -3,6 +3,7 @@ package analyze
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -83,9 +84,17 @@ type planner struct {
 	// its other grants.
 	left, stay []int
 	roles      []rbac.PlannedRole
+	// wide are the requests in one namespace that a binding it leaves allowed
+	// in every one.
+	wide []wideUse
 }
 
-func (pl *planner) add(ns string, shape concrete, names []string, v rbac.Verdict, why string) {
+type wideUse struct {
+	binding rbac.ObjectRef
+	need    need
+}
+
+func (pl *planner) add(ns string, shape concrete, names []string, v rbac.Verdict, why string) need {
 	i := slices.IndexFunc(pl.names, func(n []string) bool { return slices.Equal(n, names) })
 	if i < 0 {
 		i = len(pl.names)
@@ -100,6 +109,7 @@ func (pl *planner) add(ns string, shape concrete, names []string, v rbac.Verdict
 	if v == n.verdict && why != "" && !slices.Contains(n.reasons, why) {
 		n.reasons = append(n.reasons, why)
 	}
+	return k
 }
 
 // scope is where a grant applies: its RoleBinding's namespace, or "" for
@@ -180,6 +190,7 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 		p.Notes = append(p.Notes, "no request of it was recorded in the window, so its roles hold only what the log cannot show and what exceptions keep")
 	}
 	pl.blind()
+	p.Notes = append(p.Notes, pl.unseen()...)
 	pl.build()
 	p.Roles = pl.roles
 	p.Leave = pl.leave(s, id, name)
@@ -221,8 +232,12 @@ func (pl *planner) used(id rbac.Subject) int {
 			continue
 		}
 		from, covered := -1, false
+		var wide rbac.ObjectRef
 		for _, gi := range ps.applying[ui] {
 			g := ps.states[gi].grant
+			if slices.Contains(pl.left, gi) && scope(g) == "" {
+				wide = g.Binding
+			}
 			if slices.Contains(pl.stay, gi) && (g.Subject.Kind != rbac.KindGroup || slices.Contains(u.CommonGroups, g.Subject.Name)) {
 				covered = true
 			}
@@ -239,9 +254,30 @@ func (pl *planner) used(id rbac.Subject) int {
 		if u.NonResourceURL == "" {
 			shape.apiGroup, shape.resource, ns = u.APIGroup, u.CombinedResource(), u.Namespace
 		}
-		pl.add(ns, shape, ps.states[from].grant.Rule.ResourceNames, rbac.Used, "")
+		k := pl.add(ns, shape, ps.states[from].grant.Rule.ResourceNames, rbac.Used, "")
+		if ns != "" && wide != (rbac.ObjectRef{}) {
+			pl.wide = append(pl.wide, wideUse{wide, k})
+		}
 	}
 	return unallowed
+}
+
+// unseen notes, for each cluster-wide binding whose requests go into Roles,
+// that they are refused in a namespace the window did not show.
+func (pl *planner) unseen() []string {
+	in := map[rbac.ObjectRef][]string{}
+	for _, w := range pl.wide {
+		_, cluster := pl.needs[need{shape: w.need.shape, names: w.need.names}]
+		if !cluster && !slices.Contains(in[w.binding], w.need.namespace) {
+			in[w.binding] = append(in[w.binding], w.need.namespace)
+		}
+	}
+	var notes []string
+	for _, b := range slices.SortedFunc(maps.Keys(in), rbac.CompareRefs) {
+		slices.Sort(in[b])
+		notes = append(notes, fmt.Sprintf("what %s allows in every namespace, the new Roles allow only in the %d where it was used, %s: in any other, such as one created later, it is refused. If the identity works in every namespace, put their rules in a ClusterRole", b, len(in[b]), listed(in[b])))
+	}
+	return notes
 }
 
 // onlyImplied reports whether each request of u was counted with another one

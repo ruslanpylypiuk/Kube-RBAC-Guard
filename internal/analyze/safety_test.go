@@ -129,7 +129,7 @@ func (p *pipeline) collect(c cluster) ([]rbac.Usage, rbac.Window) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	return usage, w
+	return usage, rbactest.Heard(w) // the rest of the cluster makes requests too
 }
 
 // denied returns the requests that the RBAC left after following res no
@@ -205,7 +205,7 @@ var (
 	requesters  = []rbac.Subject{{Kind: rbac.KindUser, Name: "alice"}, {Kind: rbac.KindUser, Name: "bob"}, sa("a", "bot"), sa("b", "bot")}
 	groupNames  = []string{"devs", "ops"}
 	objectNames = []string{"x", "y"}
-	verbs       = []string{"get", "list", "watch", "create", "update", "delete"}
+	verbs       = []string{"get", "list", "watch", "create", "update", "patch", "delete"}
 	resources   = []struct{ group, resource, sub string }{
 		{"", "pods", ""}, {"", "pods", "log"}, {"", "configmaps", ""}, {"", "secrets", ""}, {"apps", "deployments", ""},
 	}

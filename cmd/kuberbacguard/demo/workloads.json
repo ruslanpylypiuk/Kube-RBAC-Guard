@@ -1,0 +1,11 @@
+[
+  {"namespace": "ci", "kind": "StatefulSet", "name": "runner", "serviceAccount": "deployer", "pods": ["runner-0", "runner-1"]},
+  {"namespace": "monitoring", "kind": "Deployment", "name": "grafana", "serviceAccount": "grafana", "pods": ["grafana-6f8d9c7b5-k4m2p"]},
+  {"namespace": "monitoring", "kind": "StatefulSet", "name": "prometheus", "serviceAccount": "prometheus", "pods": ["prometheus-0"]},
+  {"namespace": "payments", "kind": "CronJob", "name": "refund-report", "serviceAccount": "refund-report", "pods": ["refund-report-29431440-h8r5t"]},
+  {"namespace": "payments", "kind": "Deployment", "name": "checkout-api", "serviceAccount": "checkout-api", "pods": ["checkout-api-7c6d5b9f8-x2x7k"]},
+  {"namespace": "platform", "kind": "CronJob", "name": "cleanup", "serviceAccount": "cleanup", "pods": ["cleanup-29431400-w9q6z"]},
+  {"namespace": "platform", "kind": "Deployment", "name": "cert-operator", "serviceAccount": "cert-operator", "pods": ["cert-operator-59b8c7d6f-t7v4n"]},
+  {"namespace": "shop", "kind": "Deployment", "name": "cart", "serviceAccount": "cart", "pods": ["cart-84c5f6d7b-n5j8s"]},
+  {"namespace": "shop", "kind": "Deployment", "name": "storefront", "serviceAccount": "storefront", "pods": ["storefront-5d9c7b6f4-b6l9m", "storefront-5d9c7b6f4-q3d7x"]}
+]

@@ -48,6 +48,8 @@ The new roles hold these permissions and no others:
 
 They never hold a wildcard the identity did not need in full, and never anything it does not hold now.
 
+A request in a namespace becomes a rule of a Role in that namespace, also when a ClusterRoleBinding allowed it everywhere. An operator that works in every namespace is then refused in the next one you create. The plan says so under **Notes**, with the namespaces it saw. For such an operator, move those rules into the ClusterRole of the plan, or keep its old binding.
+
 ## Run the steps
 
 The steps are in the file, with the commands. Run them in order. They create the new access before they take the old away.
