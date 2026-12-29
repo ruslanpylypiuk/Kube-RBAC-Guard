@@ -13,7 +13,7 @@ All three read the same inputs and call the same analysis, so they cannot disagr
 1. Open the store read-only and read the window. Stop if it has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).
 2. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), parse them from `--snapshot-file`, or read what the collector stored (`--rbac stored`).
 3. Read the usage rows and the window in one read ([Reads](store.md#reads)).
-4. Read the RBAC history and add the RBAC of step 2 to it, once for all that is made from this read ([RBAC history](store.md#rbac-history)). RBAC from a file goes by the times in the file alone.
+4. Read the RBAC history and add the RBAC of step 2 to it, once for all that is made from this read ([RBAC history](store.md#rbac-history)). RBAC from a file goes by the times in the file alone. Then read the [ServiceAccounts seen created](store.md#serviceaccount-creations), which date a file too.
 5. Read the exceptions and drop the ones that lapsed.
 6. Compare the window's end with the time RBAC was read, and set a hold when the log is too far behind ([Hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on)).
 7. Narrow the usage and the window to the idle threshold, if there is one ([How readers narrow the window](window.md#how-readers-narrow-the-window)). The commands take it from `--idle`. The UI does this per preset, when it derives a view.
