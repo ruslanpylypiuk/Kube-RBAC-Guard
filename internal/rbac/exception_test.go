@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
 )
 
 func TestScopeJSONAcceptsOnlyItsKindsFields(t *testing.T) {
@@ -144,6 +146,49 @@ func TestScopeCovers(t *testing.T) {
 		if got := c.target.Covers(g, c.p); got != c.want {
 			t.Errorf("%s covers %v: %v, want %v", c.target.Scope, c.p, got, c.want)
 		}
+	}
+}
+
+func TestTargetGranted(t *testing.T) {
+	g := Grant{Subject: Subject{Kind: KindUser, Name: "u"}, Binding: ObjectRef{Kind: KindClusterRoleBinding, Name: "b"},
+		Role: ObjectRef{Kind: KindClusterRole, Name: "r"}, RuleIndex: 1,
+		Rule: rbacv1.PolicyRule{Verbs: []string{"get", "*"}, APIGroups: []string{"", "apps"}, Resources: []string{"pods", "*/scale"}}}
+	urls := g
+	urls.Rule = rbacv1.PolicyRule{Verbs: []string{"get"}, NonResourceURLs: []string{"/metrics"}}
+	scope := func(s Scope, err error) Scope {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, c := range []struct {
+		scope Scope
+		g     Grant
+		want  bool
+	}{
+		{BindingScope(), g, true},
+		{scope(RuleScope(1)), g, true},
+		{scope(RuleScope(2)), g, false},
+		{scope(PermissionScope(0, "get", "apps", "pods", "")), g, true},
+		{scope(PermissionScope(1, "*", "", "*/scale", "")), g, true},
+		{scope(PermissionScope(1, "list", "", "pods", "")), g, false}, // * grants it, but no report line reads so
+		{scope(PermissionScope(1, "get", "batch", "pods", "")), g, false},
+		{scope(PermissionScope(1, "get", "", "secrets", "")), g, false},
+		{scope(PermissionScope(1, "get", "", "", "/metrics")), g, false},
+		{scope(PermissionScope(1, "get", "", "", "/metrics")), urls, true},
+		{scope(PermissionScope(1, "get", "", "", "/healthz")), urls, false},
+	} {
+		target := Target{Subject: g.Subject, Binding: g.Binding, Role: g.Role, Scope: c.scope}
+		if got := target.Granted(c.g); got != c.want {
+			t.Errorf("%s granted by %v: %v, want %v", c.scope, c.g.Rule, got, c.want)
+		}
+		target.Binding.Name = "other"
+		if target.Granted(c.g) {
+			t.Errorf("%s granted through another binding", c.scope)
+		}
+	}
+	if !(Target{Subject: g.Subject, Scope: SubjectScope()}).Granted(g) || (Target{Subject: Subject{Kind: KindUser, Name: "other"}, Scope: SubjectScope()}).Granted(g) {
+		t.Error("a subject scope is granted by any grant of the subject, and by no other")
 	}
 }
 
