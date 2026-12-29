@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -28,6 +29,27 @@ type Subject struct {
 	Kind      SubjectKind `json:"kind"`
 	Name      string      `json:"name"`
 	Namespace string      `json:"namespace,omitempty"`
+}
+
+// ParseUser maps an authenticated username to a subject:
+// system:serviceaccount:<ns>:<name> is a ServiceAccount, anything else a User.
+func ParseUser(username string) Subject {
+	if rest, ok := strings.CutPrefix(username, serviceAccountPrefix); ok {
+		ns, name, ok := strings.Cut(rest, ":")
+		if ok && ns != "" && name != "" && !strings.Contains(name, ":") {
+			return Subject{Kind: KindServiceAccount, Namespace: ns, Name: name}
+		}
+	}
+	return Subject{Kind: KindUser, Name: username}
+}
+
+// Requester is s as the requests it makes name it. RBAC also takes a
+// ServiceAccount by its username, as a User.
+func (s Subject) Requester() Subject {
+	if s.Kind == KindUser {
+		return ParseUser(s.Name)
+	}
+	return s
 }
 
 // Username is the name the API server authenticates the subject as. Groups have none.

@@ -48,7 +48,7 @@ func nonNil[T any](list []T) []T {
 func (ps *pass) identities(opts Options) []rbac.Subject {
 	var out []rbac.Subject
 	for _, st := range ps.states {
-		s := st.grant.Subject
+		s := st.grant.Subject.Requester()
 		if s.Kind != rbac.KindGroup && !slices.Contains(out, s) && (opts.IncludeSystem || !excluded(s, ps.groupsOf[s.Username()])) {
 			out = append(out, s)
 		}
@@ -111,6 +111,7 @@ func scope(g rbac.Grant) string {
 }
 
 func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
+	id = id.Requester()
 	skip := func(why string) rbac.Plan { return rbac.Plan{Subject: id, Skipped: why} }
 	groups := ps.groupsOf[id.Username()]
 	var mine []int
@@ -140,11 +141,13 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 	// A binding stays when it reaches the identity through a group, when
 	// Kubernetes manages it, or when the window cannot vouch for it. One
 	// of the plan's own name is replaced in place whatever its age: its
-	// rules are carried over as they are.
+	// rules are carried over as they are. A binding may list the identity as
+	// a ServiceAccount and by its username, and it leaves both or neither.
 	why := map[holding]string{}
+	held := func(g rbac.Grant) holding { return holding{g.Binding, g.Subject.Requester()} }
 	for _, gi := range mine {
 		st := ps.states[gi]
-		h := holding{st.grant.Binding, st.grant.Subject}
+		h := held(st.grant)
 		switch {
 		case h.subject.Kind == rbac.KindGroup:
 			why[h] = "group membership is the identity provider's, not RBAC's"
@@ -159,8 +162,7 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 	}
 	pl := &planner{ps: ps, needs: map[need]*kept{}}
 	for _, gi := range mine {
-		st := ps.states[gi]
-		if why[holding{st.grant.Binding, st.grant.Subject}] == "" {
+		if why[held(ps.states[gi].grant)] == "" {
 			pl.left = append(pl.left, gi)
 		} else {
 			pl.stay = append(pl.stay, gi)

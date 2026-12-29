@@ -571,6 +571,7 @@ var exclusions = []struct {
 }
 
 func excluded(s rbac.Subject, observedGroups []string) bool {
+	s = s.Requester()
 	for _, e := range exclusions {
 		if e.MemberOf != "" {
 			if s.Kind != rbac.KindGroup && contains(observedGroups, e.MemberOf) {

@@ -358,11 +358,12 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 
 // markSystem widens the report's system subjects to what the page hides until
 // asked: every user and group named with the prefix Kubernetes keeps for
-// itself, such as system:authenticated. The page and the overview's summaries
-// both go by this mark alone.
+// itself, such as system:authenticated, but no ServiceAccount, which bears it in
+// its username. The page and the overview's summaries both go by this mark
+// alone.
 func markSystem(subjects []report.SubjectReport) {
 	for i, s := range subjects {
-		if s.Subject.Kind != rbac.KindServiceAccount && strings.HasPrefix(s.Subject.Name, "system:") {
+		if s.Subject.Requester().Kind != rbac.KindServiceAccount && strings.HasPrefix(s.Subject.Name, "system:") {
 			subjects[i].System = true
 		}
 	}

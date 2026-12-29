@@ -274,10 +274,12 @@ func TestModelHidesAllSystemIdentities(t *testing.T) {
 		SystemCount int
 		Hidden      []string
 	}
-	// and the groups Kubernetes names for itself, but not a group of the operator's
+	// and what Kubernetes names for itself, but not a group of the operator's,
+	// or a ServiceAccount that a binding names by its username
 	view := candidatesView(t)
-	for _, name := range []string{"system:authenticated", "admins"} {
-		view.Report.Subjects = append(view.Report.Subjects, report.SubjectReport{Subject: rbac.Subject{Kind: rbac.KindGroup, Name: name}})
+	for _, s := range []rbac.Subject{{Kind: rbac.KindGroup, Name: "system:authenticated"}, {Kind: rbac.KindGroup, Name: "admins"},
+		{Kind: rbac.KindUser, Name: "system:serviceaccount:demo:bot"}} {
+		view.Report.Subjects = append(view.Report.Subjects, report.SubjectReport{Subject: s})
 	}
 	markSystem(view.Report.Subjects)
 	runModel(t, view, `const m = M.buildModel(view, '');
