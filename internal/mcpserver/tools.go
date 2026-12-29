@@ -309,10 +309,14 @@ func (s *server) explainSubject(ctx context.Context, in explainArgs) (any, strin
 		System            bool   `json:"system,omitempty"`
 		GrantCounts       Counts `json:"grantCounts"`
 		PermissionCounts  Counts `json:"permissionCounts"`
+		AlsoBoundAs       string `json:"alsoBoundAs,omitempty"`
 		AlsoThroughGroups string `json:"alsoThroughGroups,omitempty"`
 		Page
 		Grants []GrantDetail `json:"grants"`
 	}{Head: head(a), Subject: sr.Subject.String(), System: sr.System, AlsoThroughGroups: throughGroups(a.Report, sr.Subject), Grants: []GrantDetail{}}
+	if other := otherSpelling(a.Report, sr.Subject); other != "" {
+		out.AlsoBoundAs = fmt.Sprintf("Other bindings name the same identity as %q. What they grant is not here: explain that subject too.", other)
+	}
 	out.GrantCounts, out.PermissionCounts = tally(sr, len(out.Held) > 0)
 	now, before := observed(a.Result.Findings, sr.Subject), observed(a.Earlier, sr.Subject)
 	for _, b := range sr.Bindings {
@@ -343,7 +347,7 @@ func (s *server) explainSubject(ctx context.Context, in explainArgs) (any, strin
 	}
 	out.Page = p.Page
 	text := out.text() + fmt.Sprintf("Permissions of %q by name: %s. This answer has permissions %s.", out.Subject, out.PermissionCounts, p)
-	return out, strings.TrimSpace(text + " " + out.AlsoThroughGroups), nil
+	return out, strings.Join(slices.DeleteFunc([]string{text, out.AlsoBoundAs, out.AlsoThroughGroups}, func(s string) bool { return s == "" }), " "), nil
 }
 
 // subject finds a subject of the report. One that is not there may still hold
@@ -353,9 +357,26 @@ func subject(a Analysis, name string) (report.SubjectReport, error) {
 	if i >= 0 {
 		return a.Report.Subjects[i], nil
 	}
+	if who, err := parseSubject(name); err == nil {
+		if other := otherSpelling(a.Report, who); other != "" {
+			return report.SubjectReport{}, fmt.Errorf("the report of cluster %q has no %q: its bindings name the same identity as %q, so explain that", a.Report.Cluster, name, other)
+		}
+	}
 	return report.SubjectReport{}, fmt.Errorf("the report of cluster %q has no %q. That does not mean it can do nothing: a group may grant it something, "+
 		"and %d control-plane identities are hidden (kuberbacguard mcp --include-system shows them). find_subject searches by part of a name",
 		a.Report.Cluster, name, a.Report.ExcludedSubjects)
+}
+
+// otherSpelling is the subject of r that is the identity who under its other
+// name, "" if there is none: a binding may list a ServiceAccount as a User, by
+// its username, and the report has a subject for each spelling.
+func otherSpelling(r report.Report, who rbac.Subject) string {
+	for _, sr := range r.Subjects {
+		if sr.Subject != who && sr.Subject.Requester() == who.Requester() {
+			return sr.Subject.String()
+		}
+	}
+	return ""
 }
 
 // throughGroups says that groups may grant who more. Every ServiceAccount is
