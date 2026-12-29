@@ -955,6 +955,16 @@ func coverText(covers []rbac.GrantRef) string {
 	return "every request this grant allowed was also allowed by " + strings.Join(names, " and ") + "; it can go only while " + stays
 }
 
+// includesCarried reports whether sp, a spot of t, is about a check of
+// carriedResources that t includes among all resources. Such a spot does not
+// keep a used wildcard as it is: the rule is narrowed to what was seen and
+// the spot's parts.
+func includesCarried(t tuple, sp spot) bool {
+	return t.resource == rbacv1.ResourceAll && slices.ContainsFunc(carriedResources, func(row carriedCheck) bool {
+		return slices.ContainsFunc(sp.parts, func(c concrete) bool { return c.resource == row.Resource })
+	})
+}
+
 // verbatim reports whether narrow keeps tuple ti as it is written: it is
 // unobservable or excepted, or was used and hides more than includesCarried
 // can name.

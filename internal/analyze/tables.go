@@ -140,16 +140,6 @@ func carriedSpots(t tuple, wrote []concrete) []spot {
 	return out
 }
 
-// includesCarried reports whether sp, a spot of t, is about a check of
-// carriedResources that t includes among all resources. Such a spot does not
-// keep a used wildcard as it is: the rule is narrowed to what was seen and
-// the spot's parts.
-func includesCarried(t tuple, sp spot) bool {
-	return t.resource == rbacv1.ResourceAll && slices.ContainsFunc(carriedResources, func(row carriedCheck) bool {
-		return slices.ContainsFunc(sp.parts, func(c concrete) bool { return c.resource == row.Resource })
-	})
-}
-
 // platformRows are requests a managed provider's audit policy never logs
 // (level None), so their absence proves nothing. A row applies to a window
 // with a source of its platform, the source ID's prefix. The EKS rows are the
