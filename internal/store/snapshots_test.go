@@ -1,6 +1,7 @@
 package store
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -138,6 +139,45 @@ func TestDamagedSnapshotIsAnError(t *testing.T) {
 			if _, err := db.Exec(`DELETE FROM snapshots`); err != nil {
 				t.Fatal(err)
 			}
+		}
+	})
+}
+
+// flipSize changes the size of the plain text that a gzipped column ends
+// with, which leaves the JSON in it whole.
+func flipSize(t *testing.T, db *sql.DB, table, column string) {
+	t.Helper()
+	var body []byte
+	if err := db.QueryRow(`SELECT ` + column + ` FROM ` + table).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	body[len(body)-1] ^= 0xff
+	if _, err := db.Exec(`UPDATE `+table+` SET `+column+` = $1`, body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stored body is checked against its checksum, also when the damage leaves
+// JSON that decodes.
+func TestStoredBodiesAreCheckedToTheEnd(t *testing.T) {
+	eachStore(t, func(t *testing.T, target string, w Writer, db *sql.DB) {
+		if err := publish(w, oneRole("r"), "uid-a", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		for _, column := range []string{"workloads", "rbac"} {
+			flipSize(t, db, "snapshots", column)
+			if _, _, err := read(t, target); !errors.Is(err, gzip.ErrChecksum) {
+				t.Errorf("damaged %s: %v, want a checksum error", column, err)
+			}
+		}
+		flipSize(t, db, "history", "body")
+		r, err := OpenReadOnly(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if _, _, _, err := r.History(context.Background(), "kind"); !errors.Is(err, gzip.ErrChecksum) {
+			t.Errorf("damaged history: %v, want a checksum error", err)
 		}
 	})
 }

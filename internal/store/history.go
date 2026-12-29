@@ -350,8 +350,10 @@ func unpackHistory(body []byte) (objects []rbac.ObjectHistory, err error) {
 		}
 		objects = append(objects, o)
 	}
-	_, err = dec.Token()
-	return objects, err
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return objects, atEnd(dec)
 }
 
 func (r historyRow) decode() (rbac.History, error) {
