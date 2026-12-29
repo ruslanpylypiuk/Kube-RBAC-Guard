@@ -122,20 +122,27 @@ func step(do string, commands ...string) Step {
 }
 
 type patchOp struct {
-	Op    string          `json:"op"`
-	Path  string          `json:"path"`
-	Value *rbacv1.Subject `json:"value,omitempty"`
+	Op    string `json:"op"`
+	Path  string `json:"path"`
+	Value any    `json:"value,omitempty"`
 }
 
 // patches are the JSON patches that take a binding's entries out, each
 // tested first and removed from the last, and that put them back.
 func patches(l rbac.Leave) (take, back string) {
 	var tests, removes, adds []patchOp
+	var list []rbacv1.Subject
 	for _, e := range l.Entries {
 		path := fmt.Sprintf("/subjects/%d", e.Index)
-		tests = append(tests, patchOp{Op: "test", Path: path, Value: &e.Subject})
+		tests = append(tests, patchOp{Op: "test", Path: path, Value: e.Subject})
 		removes = append([]patchOp{{Op: "remove", Path: path}}, removes...)
-		adds = append(adds, patchOp{Op: "add", Path: path, Value: &e.Subject})
+		adds = append(adds, patchOp{Op: "add", Path: path, Value: e.Subject})
+		list = append(list, e.Subject)
+	}
+	if l.Delete {
+		// A binding of no one is served without subjects, so there is no list to
+		// add to. The test refuses one that binds someone else by now.
+		adds = []patchOp{{Op: "test", Path: "/subjects", Value: json.RawMessage("null")}, {Op: "add", Path: "/subjects", Value: list}}
 	}
 	t, _ := json.Marshal(append(tests, removes...))
 	b, _ := json.Marshal(adds)
