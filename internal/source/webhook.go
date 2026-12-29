@@ -54,12 +54,13 @@ type Webhook struct {
 	// to drop redelivered events. Eviction can only double-count an event,
 	// never drop one. Default 65536.
 	DedupeCapacity int
-	// Commit returns nil once everything emitted so far is durably stored.
+	// Commit is called for every accepted batch once its events were emitted.
+	// It returns nil once everything emitted so far is durably stored.
 	Commit func(ctx context.Context) error
-	// Batch, when set, is told about every POSTed EventList: accepted ones
-	// before Commit, rejected ones before their 4xx. A rejected body that
-	// was already rejected recently is a retry and is not reported again.
-	Batch func(accepted bool)
+	// Rejected, when set, is told about every POSTed body refused for what it
+	// holds, before its 4xx. One that was already rejected recently is a
+	// retry and is not reported again.
+	Rejected func()
 	// Throttled, when set, is told about every delivery answered 429.
 	Throttled func()
 	// Answered, when set, is told the status code of every response.
@@ -311,9 +312,6 @@ func (h *webhookHandler) receive(rw http.ResponseWriter, r *http.Request) *httpE
 	if err := checkEventList(body); err != nil {
 		return h.reject(http.StatusBadRequest, body, err)
 	}
-	if h.w.Batch != nil {
-		h.w.Batch(true)
-	}
 	if err := h.emitNew(body); err != nil {
 		return &httpError{http.StatusInternalServerError, err}
 	}
@@ -330,8 +328,8 @@ func (h *webhookHandler) reject(code int, body []byte, err error) *httpError {
 	}
 	h.mu.Unlock()
 	if !retry {
-		if h.w.Batch != nil {
-			h.w.Batch(false)
+		if h.w.Rejected != nil {
+			h.w.Rejected()
 		}
 		h.w.logf("rejected an audit batch with %d; the API server retries it, then drops it and its events: %v", code, err)
 	}

@@ -157,8 +157,8 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 }
 
 // CopyRefusesATargetThatHoldsTheCluster copies into a database that holds
-// the cluster's window, into one that holds only an exception of it, into one
-// that holds only its history, and a second time into one it copied to. Each
+// the cluster's window, into one that holds only an exception of it, only its
+// history or only its snapshot, and a second time into one it copied to. Each
 // is refused and leaves the target as it was.
 func CopyRefusesATargetThatHoldsTheCluster(t *testing.T, from, to NewDB) {
 	src := from(t)
@@ -177,12 +177,16 @@ func CopyRefusesATargetThatHoldsTheCluster(t *testing.T, from, to NewDB) {
 	read := to(t)
 	folds(t, open(t, read), unpublished(granting(ownTime, "get"), time.Now()), store.ReadFolded)
 	execSQL(t, read, `DELETE FROM windows`)
+	published := to(t)
+	put(t, open(t, published), clusterSnapshot("kind", "get"), time.Now())
+	execSQL(t, published, `DELETE FROM windows`)
+	execSQL(t, published, `DELETE FROM history`)
 	copied := to(t)
 	if err := copyCluster(src, copied, "kind"); err != nil {
 		t.Fatal(err)
 	}
 
-	for name, dst := range map[string]string{"a window": flushed, "an exception": excepted, "a history": read, "a copy": copied} {
+	for name, dst := range map[string]string{"a window": flushed, "an exception": excepted, "a history": read, "a snapshot": published, "a copy": copied} {
 		before := stateOfCluster(t, dst, "kind")
 		err := copyCluster(src, dst, "kind")
 		if err == nil {

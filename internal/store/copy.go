@@ -100,7 +100,7 @@ func textKeys(rows []rbac.Usage) []rbac.Usage {
 type importStatements interface {
 	statements
 	// holds reports whether the cluster has a usage row, a cursor, an
-	// exception or a history.
+	// exception, a snapshot or a history.
 	holds(ctx context.Context, tx *sql.Tx, cluster string) (bool, error)
 	// writeHistory is that of historyStatements.
 	writeHistory(ctx context.Context, tx *sql.Tx, was historyState, r historyRow) (written bool, err error)
@@ -112,9 +112,9 @@ type importStatements interface {
 // ImportCluster stores x in the database at target in one transaction,
 // creating the database and its schema as the collector does. A database
 // that holds any row of x's cluster, a window, a usage row, a cursor, an
-// exception or a history, is refused and left unchanged, so a second copy
-// cannot add the counts again. One that cannot take the history x has is
-// refused too. A failed import writes nothing.
+// exception, a snapshot or a history, is refused and left unchanged, so a
+// second copy cannot add the counts again. One that cannot take the history
+// x has is refused too. A failed import writes nothing.
 //
 // The history keeps its times. The next read in the target is watched if, by
 // the target's clock, it began at most the gap after the last read in the
@@ -282,14 +282,15 @@ func (s *pgStore) hasHistory(ctx context.Context, tx *sql.Tx) (bool, error) {
 func (s *sqliteStore) holds(ctx context.Context, tx *sql.Tx, cluster string) (bool, error) {
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM usage WHERE cluster = ?1) OR EXISTS (SELECT 1 FROM cursors WHERE cluster = ?1)
-		OR EXISTS (SELECT 1 FROM exceptions WHERE cluster = ?1) OR EXISTS (SELECT 1 FROM history WHERE cluster = ?1)`, cluster).Scan(&held)
+		OR EXISTS (SELECT 1 FROM exceptions WHERE cluster = ?1) OR EXISTS (SELECT 1 FROM snapshots WHERE cluster = ?1)
+		OR EXISTS (SELECT 1 FROM history WHERE cluster = ?1)`, cluster).Scan(&held)
 	return held, err
 }
 
 func (s *pgStore) holds(ctx context.Context, tx *sql.Tx, cluster string) (bool, error) {
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM usage WHERE cluster = $1) OR EXISTS (SELECT 1 FROM cursors WHERE cluster = $1)
-		OR EXISTS (SELECT 1 FROM exceptions WHERE cluster = $1)`, cluster).Scan(&held)
+		OR EXISTS (SELECT 1 FROM exceptions WHERE cluster = $1) OR EXISTS (SELECT 1 FROM snapshots WHERE cluster = $1)`, cluster).Scan(&held)
 	if err != nil || held {
 		return held, err
 	}
