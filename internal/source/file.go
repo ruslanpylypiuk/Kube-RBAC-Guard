@@ -441,25 +441,22 @@ func (f *File) locate(pos Position) (*openFile, error) {
 		return nil, err
 	}
 	for _, c := range cands {
-		// Compressed, the saved file is a .gz backup under another inode, and
-		// a file written since can have the inode it had.
-		same := c.inode == pos.Inode
-		if pos.Head != "" {
-			same = (same || c.gz) && f.headOf(c.path) == pos.Head
-		}
-		if !same {
+		// Compressed, the saved file is a .gz backup under another inode. Its
+		// head is read first, as open decompresses all that is before the offset.
+		if c.inode != pos.Inode && (!c.gz || pos.Head == "") || c.gz && pos.Head != "" && f.headOf(c.path) != pos.Head {
 			continue
 		}
 		cur, err := f.open(c.path, pos.Offset)
-		moved := errors.Is(err, fs.ErrNotExist)
-		if err == nil && pos.Head != "" && readHead(cur) != pos.Head {
-			cur.file.Close()
-			moved = true
+		if errors.Is(err, fs.ErrNotExist) {
+			return f.locate(pos) // compressed or pruned since it was listed
 		}
-		if moved {
-			return f.locate(pos) // rotated, compressed or pruned since it was listed
+		if err != nil {
+			return nil, err
 		}
-		return cur, err
+		if pos.Head == "" || cur.head == pos.Head {
+			return cur, nil
+		}
+		cur.file.Close() // a file written since has the inode it had
 	}
 	return nil, nil
 }

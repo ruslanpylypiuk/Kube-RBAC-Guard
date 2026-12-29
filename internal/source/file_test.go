@@ -7,7 +7,9 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -606,6 +608,26 @@ func TestResumePastAFileWithTheSavedInode(t *testing.T) {
 				t.Errorf("got %v gaps %v, want %v and %d", r.ids, r.gaps, want, gaps)
 			}
 		})
+	}
+}
+
+// A plain file that cannot be read is an error, not a gap: the restart may
+// read it.
+func TestSavedFileThatCannotBeOpenedIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	path := filepath.Join(t.TempDir(), "audit.log")
+	f := &File{Path: path}
+	write(t, path, evs("a", 2))
+	first := run(t, f, rbac.Cursor{})
+	rotate(t, path, "2026-12-14T09-00-00.000")
+	if err := os.Chmod(filepath.Join(filepath.Dir(path), "audit-2026-12-14T09-00-00.000.log"), 0); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, evs("live", 2))
+	if err := f.Run(context.Background(), first.cursor, (&recorder{}).emit); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("got %v, want a permission error", err)
 	}
 }
 
