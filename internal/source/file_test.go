@@ -604,7 +604,7 @@ func TestResumePastAFileWithTheSavedInode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pos.Inode = inode(fi)
+			pos.Inode = inode("", fi)
 			first.cursor.Position, _ = json.Marshal(pos)
 
 			r := run(t, f, first.cursor)
