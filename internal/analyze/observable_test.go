@@ -331,3 +331,20 @@ func TestGrantThatIsNotTextIsUnobservable(t *testing.T) {
 		})
 	}
 }
+
+// Waiting does not make such a grant match a request, so a plan that keeps its
+// binding does not say when to generate again.
+func TestPlanGivesNoWaitForAGrantNoRequestCanMatch(t *testing.T) {
+	bob := rbac.Subject{Kind: rbac.KindUser, Name: "bob"}
+	s := rbac.Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{clusterRole("odd", rbacv1.PolicyRule{Verbs: []string{"get\x00"}, APIGroups: []string{""}, Resources: []string{"pods"}})},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("odd", "odd", rbacv1.Subject{Kind: rbacv1.UserKind, Name: "bob"})},
+	}
+	usage := []rbac.Usage{use(bob, "list", "", "nodes", "")}
+	for _, idle := range []time.Duration{0, 24 * time.Hour} {
+		p := Generate(s, usage, window(), Options{Idle: idle}, []rbac.Subject{bob})[0]
+		if len(p.Keep) != 1 || !strings.HasSuffix(p.Keep[0].Why, "so no request can match it") {
+			t.Errorf("idle %s: kept %+v, want the binding, with no advice to wait", idle, p.Keep)
+		}
+	}
+}
