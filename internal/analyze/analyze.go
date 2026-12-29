@@ -452,7 +452,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	}
 
 	srcPlatforms := platforms(w)
-	silent := silences(w, srcPlatforms)
+	silent := silences(w)
 	unread := slices.Concat(unreadReason(w), shortReason(w, opts.Idle))
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
