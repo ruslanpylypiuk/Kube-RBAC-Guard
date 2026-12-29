@@ -161,7 +161,7 @@ function plan(node, room, limits, unusedLabel, lines = 0) {
   const sumW = sum.reduce((a, part) => a + part.w, 0) + (more ? tw(`+${plural(more, 'more role')}`, F_MORE) : -16);
 
   const roleW = Math.max(...roles.map(r => Math.max(r.pillW, tw(r.b.role.kind, F_CAP) + 4, tw(r.via, F_CAP) + 4)));
-  const labelW = Math.max(0, ...roles.flatMap(r => r.rows.map(row => row.label.w)));
+  const labelW = Math.max(capsW('Resource'), ...roles.flatMap(r => r.rows.map(row => row.label.w)));
   const chipsW = Math.max(sumW - labelW - 14, ...roles.flatMap(r => r.rows.map(row => row.w)), ...roles.map(r => r.more ? tw(moreRows(r.more), F_MORE) - labelW - 14 : 0),
     columns ? 0 : capsW('Verbs'));
   const cardW = BRACKET + labelW + 14 + chipsW + CARD_PAD;
