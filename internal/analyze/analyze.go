@@ -203,13 +203,18 @@ func expand(rule rbacv1.PolicyRule) []tuple {
 // blindSpots explains why t, a tuple of g's rule or one request it allows,
 // can be exercised through g without the log showing it. whole holds the
 // reasons that apply to every tuple of g, and wrote the writes of g's
-// subject in g's scope.
-func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence, wrote []concrete) []spot {
+// subject in g's scope. granting is set when one of them could grant only
+// what the subject holds (boundByItsGrants).
+func blindSpots(g rbac.Grant, t tuple, whole []string, platforms []string, silent []silence, wrote []concrete, granting bool) []spot {
 	var out []spot
 	if t.url != "" {
 		out = []spot{{"non-resource URL " + t.url + " " + delegatedURL, []concrete{t.shape()}}}
 	} else {
 		out = append(tupleSpots(t), carriedSpots(t, wrote)...)
+	}
+	// one reason about all of t is enough
+	if granting && !slices.ContainsFunc(out, func(s spot) bool { return slices.Contains(s.parts, t.shape()) }) {
+		out = append(out, spot{mayGrant(g.Subject), []concrete{t.shape()}})
 	}
 	for _, w := range whole {
 		out = append(out, spot{w, []concrete{t.shape()}})
@@ -456,6 +461,10 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	unread := slices.Concat(unreadReason(w), shortReason(w, opts.Idle))
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
+	bounded := make([]bool, len(usage))
+	for i, u := range usage {
+		bounded[i] = boundByItsGrants(u, grants)
+	}
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
 		unmatched := textReason(g)
@@ -491,11 +500,13 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		}
 		upkeep := map[rbac.AccessKey]uint8{}
 		var wrote []concrete
+		granting := false
 		for _, ui := range candidates {
 			u := usage[ui]
 			if !g.InScope(u.AccessKey) {
 				continue
 			}
+			granting = granting || bounded[ui]
 			st.noteWatch(u)
 			st.noteUpkeep(u, upkeep)
 			// a write may carry a check of carriedResources; events carry none
@@ -531,7 +542,9 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			}
 		}
 		// A request that t reaches is as old as tuple ti, which grants it.
-		blind := func(ti int, t tuple) []spot { return blindSpots(g, t, why[ti], srcPlatforms, silent, wrote) }
+		blind := func(ti int, t tuple) []spot {
+			return blindSpots(g, t, why[ti], srcPlatforms, silent, wrote, granting)
+		}
 		for ti := range st.tuples {
 			st.tuples[ti].spots = blind(ti, st.tuples[ti])
 		}

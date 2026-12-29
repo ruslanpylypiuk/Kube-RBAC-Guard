@@ -15,6 +15,7 @@ import (
 const (
 	authnGroup = "authentication.k8s.io"
 	certsGroup = "certificates.k8s.io"
+	rbacGroup  = "rbac.authorization.k8s.io"
 )
 
 type groupResource struct{ APIGroup, Resource string }
@@ -131,6 +132,46 @@ func carriedSpots(t tuple, wrote []concrete) []spot {
 			[]concrete{{verb: row.Verb, apiGroup: group, resource: t.resource}}})
 	}
 	return out
+}
+
+// mayGrant is why s may need any permission it has where it wrote a role or a
+// binding as boundByItsGrants says.
+func mayGrant(s rbac.Subject) string {
+	who := "the subject"
+	if s.Kind == rbac.KindGroup {
+		who = "a member"
+	}
+	return "may be needed to grant it to others: " + who + " wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged"
+}
+
+// boundByItsGrants reports whether u writes a role or a binding as a
+// requester that may put into it only what it holds itself
+// (pkg/registry/rbac/escalation_check.go). escalate lifts that for a role,
+// bind for a binding, on the kinds of role it can refer to. The log does not
+// tell which role was meant, so a rule with resourceNames counts as neither.
+func boundByItsGrants(u rbac.Usage, grants []rbac.Grant) bool {
+	if u.APIGroup != rbacGroup || u.Subresource != "" || !slices.Contains(writeVerbs, u.Verb) || slices.Contains(u.CommonGroups, "system:masters") {
+		return false
+	}
+	verb, resources := "bind", []string{"roles", "clusterroles"}
+	switch u.Resource {
+	case "roles", "clusterroles":
+		verb, resources = "escalate", []string{u.Resource}
+	case "clusterrolebindings":
+		resources = []string{"clusterroles"}
+	case "rolebindings":
+	default:
+		return false
+	}
+	for _, resource := range resources {
+		req := rbac.Request{Verb: verb, APIGroup: rbacGroup, Resource: resource, ResourceRequest: true}
+		if !slices.ContainsFunc(grants, func(g rbac.Grant) bool {
+			return g.Subject.Covers(u.Subject, u.CommonGroups) && g.InScope(u.AccessKey) && rbac.RuleAllows(req, &g.Rule)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // platformRows are requests a managed provider's audit policy never logs

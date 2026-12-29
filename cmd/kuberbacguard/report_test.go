@@ -94,7 +94,7 @@ func TestReportHonoursExceptions(t *testing.T) {
 		"- Rule 1, get secrets: Excepted until 2026-12-21 by alice (monthly backup).",
 		"## Exceptions",
 		"| ServiceAccount:demo/excess | RoleBinding demo/excess → Role demo/excess | get secrets | Excepted until 2026-12-21 by alice (monthly backup) | alice | 2026-12-14 |",
-		"19 grants: 10 used, 4 unused, 3 unobservable, 1 redundant, 1 excepted.",
+		"19 grants: 10 used, 3 unused, 4 unobservable, 1 redundant, 1 excepted.",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown lacks %q", want)
@@ -426,8 +426,9 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 // that ends after the read, the report has the merge base's bytes.
 func TestLogWithinTheLimitHasTheMergeBaseReport(t *testing.T) {
 	snapshot := lagSnapshot(t)
-	// sums of the merge base's report of the same inputs and clock
-	const fiveMinutes, aDay, before = "fbeb117a09b199e9800e5e07", "bb9d4e5d741b07b9211d2925", "1fa65a3c4bc6d8ba74c6557d"
+	// sums of the merge base's report of the same inputs and clock, taken again
+	// since what erin may grant with its RoleBinding reads Unobservable
+	const fiveMinutes, aDay, before = "9ab0b8d57da4e48490fab236", "1abd0489217b827bda822793", "e11d4df87126ff9a5e852f49"
 	if got := lagSum(t, snapshot, fixtureEnd.Add(5*time.Minute)); got != fiveMinutes {
 		t.Errorf("5m after the end: %s, want the merge base's %s", got, fiveMinutes)
 	}
