@@ -263,11 +263,11 @@ func confidence(w rbac.Window, d analyze.Dating) []string {
 		}
 		first += " The log covers " + analyze.Short(covered) + " of it: " + strings.Join(lacks, " and ") + "."
 	}
-	dates := "A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable. " +
+	dates := "A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable, and so does one whose ServiceAccount the log shows created in it. " +
 		"A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See " + changesDoc
 	if d != (analyze.Dating{}) {
-		dates = "A permission or a subject that a collector first read in its role or binding inside the window reads Unobservable. " +
-			"One that was gone and back between two reads of the collector" + apart(d.Gap) + " keeps its older date, and a ServiceAccount or a namespace created after a binding that names it is not dated at all: either can still read Unused. See " + changesDoc
+		dates = "A permission or a subject that a collector first read in its role or binding inside the window reads Unobservable, and so does what a ServiceAccount holds that the log shows created in it. " +
+			"One that was gone and back between two reads of the collector" + apart(d.Gap) + " keeps its older date. A namespace created after a binding to its group, and a ServiceAccount whose creation the log lacks, have no date. Each of these can still read Unused. See " + changesDoc
 	}
 	out := []string{
 		first,
@@ -293,7 +293,7 @@ func youngLine(n int, w rbac.Window) string {
 	if covered, _, _ := w.Coverage(); covered < week {
 		then = "once the log covers 7 days, "
 	}
-	return fmt.Sprintf("%s role or binding was created or changed inside the %s window. "+
+	return fmt.Sprintf("%s role, binding or ServiceAccount was created or changed inside the %s window. "+
 		"A report without --idle reads the whole window, where that never ends: %spass --idle %dh to judge the last 7 days alone.",
 		count(n, "permission reads Unobservable because its", "permissions read Unobservable because their"), analyze.Short(w.End.Sub(w.Start)), then, week/time.Hour)
 }

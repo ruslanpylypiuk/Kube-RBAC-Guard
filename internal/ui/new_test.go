@@ -121,7 +121,7 @@ const text = (idle, since = M.newOf(p[3]), now = Date.parse(at)) => M.newText(si
 const b = view.report.subjects.find(s => s.subject.name === 'excess').bindings[0];
 out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess').stats.fresh, text: [text('7d'), text('30d'), text('')],
   rows: M.groupRows(b)[0].verbs.map(v => [v.verb, v.verdict, v.refs.length, v.fresh ? 'new' : ''].join(' ')),
-  by: Object.fromEntries(['unread', 'own', 'reader', 'none'].map(by => { const f = M.newOf({ ...p[3], heldSince: by === 'reader' || by === 'none' ? { by } : { by, at } }); return [by, f ? text('7d', f) : '']; })) });`, &got)
+  by: Object.fromEntries(['unread', 'own', 'log', 'reader', 'none'].map(by => { const f = M.newOf({ ...p[3], heldSince: by === 'reader' || by === 'none' ? { by } : { by, at } }); return [by, f ? text('7d', f) : '']; })) });`, &got)
 	if !slices.Equal(got.News, []string{"patch"}) || got.Fresh != 1 {
 		t.Errorf("new are %q, %d counted; want patch alone", got.News, got.Fresh)
 	}
@@ -139,6 +139,7 @@ out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess')
 	for by, want := range map[string]string{
 		"unread": "Changed, or may have, while no collector ran, and read again 2h 14m ago. Can be judged from in 7 days at the earliest.",
 		"own":    "Its role or binding was created or changed 2h 14m ago. Can be judged from in 7 days at the earliest.",
+		"log":    "Its ServiceAccount was created 2h 14m ago. Can be judged from in 7 days at the earliest.",
 		"reader": "Added or changed after the collector's last read, so not dated yet.",
 		"none":   "",
 	} {
@@ -150,7 +151,7 @@ out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess')
 	// The report on the whole window counts what the page calls new.
 	whole, fresh := in.View(0), 0
 	runModel(t, whole, `out(view.report.subjects.flatMap(s => s.bindings).flatMap(b => b.rules).flatMap(r => r.permissions).filter(M.newOf).length);`, &fresh)
-	if line := fmt.Sprintf("%d permission reads Unobservable because its role or binding was created or changed inside the 40d window.", fresh); fresh != 1 ||
+	if line := fmt.Sprintf("%d permission reads Unobservable because its role, binding or ServiceAccount was created or changed inside the 40d window.", fresh); fresh != 1 ||
 		!slices.ContainsFunc(whole.Report.Confidence, func(c string) bool { return strings.HasPrefix(c, line) }) {
 		t.Errorf("the page calls %d new, the report says %q", fresh, whole.Report.Confidence)
 	}

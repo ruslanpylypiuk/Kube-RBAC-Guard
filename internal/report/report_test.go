@@ -585,8 +585,8 @@ func TestYoungLine(t *testing.T) {
 		want        string
 	}{
 		{0, 41, 0, ""},
-		{12, 41, 0, "12 permissions read Unobservable because their role or binding was created or changed inside the 41d window." + after + "pass --idle 168h to judge the last 7 days alone."},
-		{1, 2, 0, "1 permission reads Unobservable because its role or binding was created or changed inside the 2d window." + after + "once the log covers 7 days, pass --idle 168h to judge the last 7 days alone."},
+		{12, 41, 0, "12 permissions read Unobservable because their role, binding or ServiceAccount was created or changed inside the 41d window." + after + "pass --idle 168h to judge the last 7 days alone."},
+		{1, 2, 0, "1 permission reads Unobservable because its role, binding or ServiceAccount was created or changed inside the 2d window." + after + "once the log covers 7 days, pass --idle 168h to judge the last 7 days alone."},
 		{12, 41, 7 * 24 * time.Hour, ""},
 	} {
 		w := rbac.Window{Cluster: "c", Start: start, End: start.AddDate(0, 0, c.days), EventsSeen: 1}

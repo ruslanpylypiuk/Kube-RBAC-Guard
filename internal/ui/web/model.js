@@ -93,6 +93,7 @@ const SINCE = {
   read: 'First read',
   unread: 'Changed, or may have, while no collector ran, and read again',
   own: 'Its role or binding was created or changed',
+  log: 'Its ServiceAccount was created',
 };
 /* "First read 2h ago. Can be judged from 30 Dec at the earliest." The whole window never judges what was added in it, so
    there the default threshold is named. */
