@@ -223,6 +223,28 @@ func TestExceptionOutlivesARemovedRule(t *testing.T) {
 	}
 }
 
+// An exception reaches the same permission in the other rules of the role, and
+// one of them that is in use still reads Used.
+func TestExceptionLeavesAUsedRuleUsed(t *testing.T) {
+	named := func(name string) rbacv1.PolicyRule {
+		return rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{name}}
+	}
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("app", named("a"), named("b"))},
+		RoleBindings: []rbacv1.RoleBinding{roleBinding("demo", "app", "app", saSubject("demo", "app"))},
+	}
+	used := use(sa("demo", "app"), "get", "", "secrets", "demo")
+	used.Name = "a"
+	usage, w := []rbac.Usage{used}, window()
+	w.NamedResources = []rbac.NamedResource{{Resource: "secrets"}}
+	getSecrets, _ := rbac.PermissionScope(1, "get", "", "secrets", "")
+	e := exceptionFor("monthly", findings(Analyze(s, usage, w, Options{}), "app")[1], getSecrets)
+	fs := findings(Analyze(s, usage, w, Options{Exceptions: []rbac.Exception{e}}), "app")
+	if fs[0].Verdict != rbac.Used || fs[0].Permissions[0].Exception != "" || fs[1].Verdict != rbac.Excepted {
+		t.Errorf("rule 0, in use, reads %v (exception %q) and rule 1 %v, want Used and Excepted", fs[0].Verdict, fs[0].Permissions[0].Exception, fs[1].Verdict)
+	}
+}
+
 // The order of a role's rules grants nothing, so no verdict goes by it, not
 // even that of an excepted permission.
 func TestExceptedPermissionsIgnoreTheOrderOfRules(t *testing.T) {
@@ -260,6 +282,9 @@ func TestExceptedPermissionsIgnoreTheOrderOfRules(t *testing.T) {
 			slices.Reverse(c.snap.Roles[i].Rules)
 		}
 		after := lines(Analyze(c.snap, usage, w, opts))
+		if len(before) != len(after) {
+			t.Fatalf("seed %d: %d permissions, and %d with the rules of every role reversed", seed+i, len(before), len(after))
+		}
 		for j := range before {
 			if before[j] != after[j] {
 				t.Fatalf("seed %d: with the rules of every role reversed\n  %s\nreads\n  %s", seed+i, before[j], after[j])
