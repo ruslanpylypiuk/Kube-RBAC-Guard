@@ -127,6 +127,7 @@ sleep 5
 start() {
 	local log=$WORK/$1.log
 	metrics=""
+	: >"$log"
 	env -u PGPASSWORD "$BIN" collect --mode webhook --insecure-http --listen 127.0.0.1:0 --context "$CTX" --cluster "$CLUSTER" \
 		--snapshot-refresh 5s --metrics-listen 127.0.0.1:0 --db "$2" "${@:3}" >"$log" 2>&1 &
 	pid=$!
