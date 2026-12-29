@@ -94,8 +94,8 @@ Some permissions are checked without leaving an audit record credited to the sub
 | `nodes/proxy` | `unobservableResources` | Access through the API server is logged. Direct access to the kubelet is not |
 | Every non-resource URL | `delegatedURL` in `blindSpots` | A server that delegates authorization to the API server, such as kube-rbac-proxy or a controller's metrics endpoint, checks its own paths with a SubjectAccessReview. The log credits that review to the server, without the path |
 | `update` on `*/finalizers`, `create` on `endpoints/restricted`, and three CertificateSigningRequest subresources | `carriedResources` | Admission or a controller checks them inside another write by the same subject |
-| Every permission of a subject that wrote a role or a binding without `escalate` or `bind`, where it wrote it | `boundByItsGrants` | The API server lets it grant only what it holds, and does not log that check ([Granting what one holds](#granting-what-one-holds)) |
 | On EKS: the requests the EKS audit policy does not log | `platformRows` | The platform's policy logs them at level `None`. The rows apply only when the window has an `eks:` source |
+| Every permission of a subject that wrote a role or a binding without `escalate` or `bind`, where it wrote it | `boundByItsGrants` | The API server lets it grant only what it holds, and does not log that check ([Granting what one holds](#granting-what-one-holds)) |
 
 Two details show how the tables stay narrow, so that they do not turn everything `Unobservable`.
 

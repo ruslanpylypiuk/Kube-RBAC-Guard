@@ -15,7 +15,6 @@ import (
 const (
 	authnGroup = "authentication.k8s.io"
 	certsGroup = "certificates.k8s.io"
-	rbacGroup  = "rbac.authorization.k8s.io"
 )
 
 type groupResource struct{ APIGroup, Resource string }
@@ -143,6 +142,8 @@ func mayGrant(s rbac.Subject) string {
 	}
 	return "may be needed to grant it to others: " + who + " wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged"
 }
+
+const rbacGroup = "rbac.authorization.k8s.io"
 
 // boundByItsGrants reports whether u writes a role or a binding as a
 // requester that may put into it only what it holds itself
