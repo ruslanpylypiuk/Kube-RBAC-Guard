@@ -59,7 +59,7 @@ A verdict rests on two inputs: the audit log and the RBAC snapshot. Anyone who c
 
 Two consequences are worth stating plainly.
 
-The webhook does not authenticate its sender. It serves TLS, which protects the events in transit and lets the API server verify the collector. It does not ask for a client certificate. Anyone who can reach the port can post events. A forged event can only add usage, which can make a permission look needed when it is not. Restrict the port with the chart's NetworkPolicy, described below.
+The webhook does not authenticate its sender. It serves TLS, which protects the events in transit and lets the API server verify the collector. It does not ask for a client certificate. Anyone who can reach the port can post events. A forged event can only add usage, which can make a permission look needed when it is not. One with an old date does not make the log cover the time since ([Start and end](window.md#start-and-end)). Restrict the port with the chart's NetworkPolicy, described below.
 
 The collector's database access is the trust anchor. Whoever can write usage rows decides the verdicts. That is why only `collect` holds that access, and why the UI does not.
 
