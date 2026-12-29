@@ -49,12 +49,18 @@ var (
 // return.
 func startServe(t *testing.T, args ...string) (ui, health, what string, stop func()) {
 	t.Helper()
+	return startServer(t, runServe, args...)
+}
+
+// startServer is startServe for a command that ends in serve.
+func startServer(t *testing.T, run func(context.Context, []string) error, args ...string) (ui, health, what string, stop func()) {
+	t.Helper()
 	var logged syncBuffer
 	log.SetOutput(&logged)
 	ctx, cancel := context.WithCancel(context.Background())
 	var serveErr error
 	stopped := make(chan struct{})
-	go func() { serveErr = runServe(ctx, args); close(stopped) }()
+	go func() { serveErr = run(ctx, args); close(stopped) }()
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {

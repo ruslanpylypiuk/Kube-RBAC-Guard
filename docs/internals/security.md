@@ -2,7 +2,7 @@
 
 KubeRBACGuard exists to reduce privilege, so it should hold little of its own. This page states what the tool can read, what it stores, how it handles credentials, and what the Helm chart exposes. It also states what the tool does not protect against, so that you can decide what to put around it.
 
-To report a vulnerability, follow [SECURITY.md](../../SECURITY.md). To verify a release image, follow [Verify a release](../deploy.md#verify-a-release).
+To report a vulnerability, follow [SECURITY.md](../../SECURITY.md). To verify a release image or binary, follow [Verify a release](../deploy.md#verify-a-release).
 
 ## What the tool can do in your cluster
 
