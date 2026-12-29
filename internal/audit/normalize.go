@@ -72,6 +72,18 @@ var impliedChecks = []struct {
 	{"get", "", "pods", "portforward", "create"},
 }
 
+// ImpliedBy returns the access that k is counted along with, when k is the
+// second check of one.
+func ImpliedBy(k rbac.AccessKey) (rbac.AccessKey, bool) {
+	for _, ic := range impliedChecks {
+		if k.NonResourceURL == "" && k.Verb == ic.Implies && k.APIGroup == ic.APIGroup && k.Resource == ic.Resource && k.Subresource == ic.Subresource {
+			k.Verb = ic.Verb
+			return k, true
+		}
+	}
+	return rbac.AccessKey{}, false
+}
+
 // createdObject reports whether a patch or update may have created its
 // object. Server-side apply, and an update of a type that allows it, create a
 // missing object after a second check for `create`, which is never logged.
