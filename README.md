@@ -84,9 +84,6 @@ tar -xzf "$FILE" kuberbacguard && sudo install kuberbacguard /usr/local/bin/
 
 Or with Go 1.27: `go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@latest`. After the plugin is accepted into the krew index: `kubectl krew install rbac-guard`. [Windows, and more on each way](docs/getting-started.md#install)
 
-> [!NOTE]
-> The release binaries and `kuberbacguard demo` come with the first release after 0.3.0. Until then, use `go install` with `@main` in place of `@latest`.
-
 See what it finds, on a sample cluster built into the binary. You need no cluster and no audit log:
 
 ```bash
@@ -339,7 +336,7 @@ The Helm chart runs the collector in one of three modes:
 
 ```bash
 # 1) Install in file mode
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 \
   -n kuberbacguard --create-namespace \
   --set mode=file --set cluster=prod
 
@@ -360,7 +357,7 @@ The page proposes nothing from RBAC it could not read lately. When RBAC was last
 `serve --all-clusters` shows every cluster in one database. The page opens on a card per cluster, the ones that need attention first, and each opens that cluster's map. It asks no Kubernetes API: each cluster's collector stores its RBAC beside its counts (`collect --publish-snapshot`). In the chart, `publishSnapshot=true` turns that on for a collector that writes Postgres, and `central.enabled=true` installs the page as a release of its own:
 
 ```bash
-helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 \
+helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 \
   -n kuberbacguard-central --create-namespace --set central.enabled=true \
   --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
   --set database.passwordSecret.name=central-db

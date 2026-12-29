@@ -40,7 +40,7 @@ Everything a release signs is tied to the release workflow running at the releas
 Releases from 0.3.0 on push three things to GHCR next to the image: a keyless cosign signature, a GitHub artifact attestation of its build provenance, and one of its SPDX SBOM.
 
 ```bash
-VERSION=0.3.0 # 0.3.0 or later
+VERSION=0.4.0 # 0.3.0 or later
 IMAGE=ghcr.io/ruslanpylypiuk/kuberbacguard:$VERSION
 WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
 
@@ -63,10 +63,10 @@ All three name the multi-arch image index, the digest the tag points to. The SBO
 
 ### The binaries
 
-Releases after 0.3.0 attach an archive for each of Linux and macOS on amd64 and arm64 and for Windows on amd64, and `checksums.txt` with their SHA-256 sums. A keyless cosign signature, `checksums.txt.sigstore.json`, covers that file and so every archive in it. Each file has a build provenance attestation as well.
+Releases from 0.4.0 on attach an archive for each of Linux and macOS on amd64 and arm64 and for Windows on amd64, and `checksums.txt` with their SHA-256 sums. A keyless cosign signature, `checksums.txt.sigstore.json`, covers that file and so every archive in it. Each file has a build provenance attestation as well.
 
 ```bash
-VERSION=0.4.0 # later than 0.3.0
+VERSION=0.4.0 # 0.4.0 or later
 FILE=kuberbacguard_${VERSION}_linux_amd64.tar.gz
 WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
 gh release download "v$VERSION" --repo ruslanpylypiuk/Kube-RBAC-Guard --pattern "$FILE" --pattern 'checksums.txt*'
@@ -91,7 +91,7 @@ gh attestation verify "$FILE" --repo ruslanpylypiuk/Kube-RBAC-Guard \
 ## File mode
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --create-namespace \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard --create-namespace \
   --set mode=file --set cluster=prod
 ```
 
@@ -116,7 +116,7 @@ The API server posts `audit.k8s.io/v1` EventLists to the collector. The collecto
 2. Install the chart:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls
    ```
 
@@ -265,7 +265,7 @@ Then give the policy to the chart's ServiceAccount (`<release>-kuberbacguard`, o
 ### 3. Install
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --create-namespace \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard --create-namespace \
   --set mode=eks --set cluster=demo --set eks.clusterName=demo --set eks.region=us-west-2
 ```
 
@@ -402,7 +402,7 @@ Without the check the second cluster's requests merged into the first cluster's 
 3. Install with the URL, without a password in it:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -463,7 +463,7 @@ CI runs this SQL on Postgres 18 and checks what each login can and cannot do. [O
 
 ### Grant the history after an upgrade
 
-After 0.3.0 a collector keeps the history of the cluster's RBAC, since when each rule and each subject is there, in the new table `history`, and the ServiceAccounts the audit log shows created in the new table `births`. A database on which every login is the owner's needs nothing. With the logins above, the ones that do not own the tables need a new grant:
+From 0.4.0 on a collector keeps the history of the cluster's RBAC, since when each rule and each subject is there, in the new table `history`, and the ServiceAccounts the audit log shows created in the new table `births`. A database on which every login is the owner's needs nothing. With the logins above, the ones that do not own the tables need a new grant:
 
 1. Upgrade the collector that logs in as the tables' owner first. Its start creates both tables. If no release uses that login, start one by hand with the new version, and stop it once it logs `collecting`. It stores nothing:
 
@@ -560,7 +560,7 @@ The steps are for webhook and eks mode, whose collector is a Deployment, with re
 3. Upgrade the release to the database, which deletes the volume, and remove the copy's pod:
 
    ```bash
-   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --reuse-values \
+   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard --reuse-values \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
    kubectl -n kuberbacguard delete pod kbg-copy
@@ -573,7 +573,7 @@ Verified on 24 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outsi
 ### Webhook HA
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard \
   --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls --set webhook.replicas=2 \
   --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
   --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -596,7 +596,7 @@ One page can show every cluster whose collector writes to one Postgres database.
 1. In each cluster, run a collector on [Postgres](#postgres), in webhook or eks mode, with a [cluster name of its own](#one-cluster-per-name) and `publishSnapshot=true`:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod-eu --set webhook.tls.secretName=kbg-webhook-tls --set publishSnapshot=true \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -615,7 +615,7 @@ One page can show every cluster whose collector writes to one Postgres database.
 3. Install the page, and open it:
 
    ```bash
-   helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard-central \
+   helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard-central \
      --set central.enabled=true --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=central-db --set database.caSecret.name=kbg-db-ca
    kubectl -n kuberbacguard-central port-forward deployment/central-kuberbacguard-ui 8080:8080
@@ -718,7 +718,7 @@ Every refusal is JSON, `{"error": "..."}`.
 ### Port-forward (auth none)
 
 ```bash
-helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --reuse-values --set ui.enabled=true
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard --reuse-values --set ui.enabled=true
 POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
 kubectl -n kuberbacguard port-forward "$POD" 8080:8080
 open http://localhost:8080/
@@ -790,7 +790,7 @@ Other issuers: Keycloak and Okta work the same way. Google sends no groups claim
 ```bash
 htpasswd -nbB alice '<password>' > htpasswd      # bcrypt only; other hash types are refused at start
 kubectl -n kuberbacguard create secret generic kbg-ui --from-file=htpasswd
-helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.3.0 -n kuberbacguard --reuse-values \
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 -n kuberbacguard --reuse-values \
   --set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui
 ```
 
@@ -897,8 +897,8 @@ groups:
 
 ## Releasing
 
-1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide. Set `VERSION` in the install commands of the README, [Quick start](getting-started.md#install), the site's home page and [The binaries](#the-binaries), and drop the notes there that name the first release after 0.3.0. Add the release to [`CHANGELOG.md`](../CHANGELOG.md).
-2. After that is merged, tag the commit on `main`: `git tag -a v0.3.0 -m v0.3.0 && git push origin v0.3.0`.
+1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide. Set `VERSION` in the install commands of the README, [Quick start](getting-started.md#install), the site's home page and [The binaries](#the-binaries). Add the release to [`CHANGELOG.md`](../CHANGELOG.md).
+2. After that is merged, tag the commit on `main`: `git tag -a v0.4.0 -m v0.4.0 && git push origin v0.4.0`.
 
 The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image with its [signature and attestations](#verify-a-release), the chart and a GitHub release. The release holds the chart, the [binaries](#the-binaries), and `rbac-guard.yaml`, the manifest of the krew plugin with the checksums of that release filled in from [`plugins/rbac-guard.yaml`](../plugins/rbac-guard.yaml).
 

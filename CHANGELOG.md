@@ -2,12 +2,30 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
-## Unreleased
+## 0.4.0 (2026-12-29)
 
-### Upgrade from 0.3.0
+### Upgrade notes, from 0.3.0
 
-- On Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component), two new tables need a grant for each: `SELECT, INSERT, UPDATE` on `history` and `births` for `krg_collector`, and `SELECT` for `krg_report` and `krg_ui`. Start a collector with the tables' owner first, which creates them. Until then a collector works as before, keeps neither, and its log names the grant. `report`, `generate`, `mcp` and the web UI fail without theirs once the tables are there, and name it. [Grant the history after an upgrade](docs/deploy.md#grant-the-history-after-an-upgrade)
-- On SQLite, and on Postgres with one login, there is nothing to do.
+- **Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component) needs new grants**, for the new tables `history` and `births`. Start a collector of this version with the tables' owner first, which creates both. Then run this as the owner, and upgrade the rest:
+
+  ```sql
+  GRANT SELECT, INSERT, UPDATE ON history, births TO krg_collector;
+  GRANT SELECT ON history, births TO krg_report, krg_ui;
+  ```
+
+  Until then a collector works as before, keeps neither, and its log names the grant. `report`, `generate`, `mcp` and the web UI fail without theirs once the tables are there, and name it. [Grant the history after an upgrade](docs/deploy.md#grant-the-history-after-an-upgrade)
+- On SQLite, and on Postgres with one login, there is nothing to do: the collector adds the tables when it starts, and the recorded usage stays.
+- `helm upgrade --reuse-values --version 0.4.0` works, and the default values render the same objects as before. The new values are `ui.maxRBACAge`, `webhook.tls.clientCASecret.name` and `webhook.tls.clientCASecret.key`. All are off or at the old behavior until you set them. No value, command or flag was removed or renamed.
+- **A report lists fewer `Unused` permissions than 0.3.0 did, and more `Unobservable` ones.** The entries under Fixed say why for each:
+  - what was granted inside the window, and what a ServiceAccount created inside it holds
+  - `create` for a subject that patched an object of the same resource, as every server-side apply does
+  - what a subject that writes Roles or bindings holds, as it may need to hold it to grant it
+  - a verb such as `list` that the log shows for nobody, which an audit policy can cause
+  - `update` and `patch` on `resourceclaims/binding`, and a rule for every resource whose use can carry a check that the log never shows
+- For the first days after the upgrade, a role or binding that was changed inside the window but before the new collector's first read is too new as a whole, because nothing kept its history. `--idle 168h` judges by the last 7 days alone, and so leaves out older changes.
+- **Generated plans keep more.** They keep every permission named above, and a binding that lists a ServiceAccount in two spellings when only one is old enough to judge. Generate again any plan you kept from 0.3.0 and have not applied. If you applied one, read the entries under Fixed about an operator that creates Roles, a ServiceAccount bound as `kind: User`, a verb or resource with a comma in it, and a ClusterRoleBinding turned into Roles.
+- `--snapshot-file` needs a file written with `kubectl get ... --show-managed-fields`. From an older file nothing reads `Unused`.
+- `POST /api/v1/exceptions` answers `400` for a rule or a permission that the role does not have. 0.3.0 stored such an exception.
 
 ### Added
 
@@ -25,6 +43,7 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 ### Changed
 
 - `--snapshot-file` needs a file written with `kubectl get ... --show-managed-fields`. From a file without them nothing reads `Unused`, and the report warns first and gives the command. [Run the report another way](docs/guides/review-a-report.md#run-the-report-another-way)
+- Dependencies: the Kubernetes client libraries are at v0.38.0, from v0.37.4, and the AWS SDK for Go at v1.51.1, from v1.50.0.
 
 ### Fixed
 
