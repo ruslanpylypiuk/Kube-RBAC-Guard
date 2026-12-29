@@ -624,6 +624,8 @@ chainEl.addEventListener('pointerout', e => {
 
 panel.addEventListener('click', e => {
   if (e.target.closest('.close')) return pin(null, true);
+  const twin = e.target.closest('button[data-id]');
+  if (twin) return pin(twin.dataset.id, true);
   const more = e.target.closest('[data-grid-more]');
   if (more) return showGrid(more, more.getAttribute('aria-expanded') !== 'true');
   const except = e.target.closest('button[data-except]'), remove = e.target.closest('button[data-remove]');

@@ -618,6 +618,8 @@ The UI runs as user 65532. To share the SQLite database with the collector, whic
 
 Every response carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-KRG-Auth` with the auth mode and `X-KRG-Read-Only`; `/api/*` and `/auth/*` also carry `Cache-Control: no-store`.
 
+A binding can name a ServiceAccount by its username, as `kind: User` with `system:serviceaccount:<namespace>:<name>`. The map draws those bindings as an identity of its own, and the panels of the two link to each other, since each shows a part of what the ServiceAccount holds.
+
 ### Exceptions
 
 A permission used less often than the window, such as by a monthly backup, reads as never used. Click its amber cell in the panel and choose "1 week", "1 month" or "Never warn", with an optional reason: it reads Excepted, grey with a clock, instead of being proposed for removal, for everyone who opens the page and in `report`, until it lapses. A rule, a role or every finding of a workload ("Except all for this workload") can be excepted the same way, also from a never-used chip in the pinned chain. "Exceptions (N)" in the header lists the active ones with who created them, and the panel lists a subject's, both with Remove. A permission that was used, or cannot be observed, is never excepted. Roles Kubernetes manages offer no action.

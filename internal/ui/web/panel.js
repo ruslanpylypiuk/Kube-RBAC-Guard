@@ -389,7 +389,7 @@ function pathList(node) {
     h += step(node.kind, node.name, node.kind === 'Pod' ? 'bare pod, no controller' : `${plural(node.pods.length, 'pod')} · ${names}`)
       + step('ServiceAccount', `${node.ns}/${node.sa}`, 'the identity its pods use against the API server');
   } else {
-    h += step(node.kind, (node.ns === CLUSTER ? '' : node.ns + '/') + node.name, node.podless ? 'no running pod uses it' : node.kind === 'ServiceAccount' ? 'workloads were not read' : 'a user or group, not a pod');
+    h += step(node.kind, (node.ns === CLUSTER ? '' : node.ns + '/') + node.name, node.podless ? 'no running pod uses it' : node.kind === 'ServiceAccount' ? 'workloads were not read' : node.twin ? 'the username of a ServiceAccount' : 'a user or group, not a pod');
   }
   for (const b of bindingsOf(node.subject)) {
     const scope = b.binding.kind === 'ClusterRoleBinding' ? 'cluster-wide' : `in namespace ${esc(b.binding.namespace || node.ns)}`;
@@ -398,11 +398,21 @@ function pathList(node) {
   return `<ol class="path">${h}</ol>`;
 }
 
+/* A ServiceAccount that some bindings name by its username is two subjects of the report, and each panel shows half. */
+function twinText(node, model) {
+  const twin = node.twin && model.byId.get(node.twin);
+  if (!twin) return '';
+  const go = label => `<button class="link" type="button" data-id="${esc(twin.id)}">${label}</button>`;
+  if (node.kind === 'User') return `<p class="advice"><b>This is a ServiceAccount.</b> These bindings name it by its username. ${go(`Show ${twin.type === 'workload' ? esc(twin.name) : 'the ServiceAccount'}`)}</p>`;
+  return `<p class="advice"><b>It holds more.</b> Other bindings name this ServiceAccount by its username, and what they grant is not counted here. ${go('Show it')}</p>`;
+}
+
 export function drawPanel(panel, node, model) {
   const t = node.stats;
   const where = node.type === 'workload' ? `${node.kind} in ${node.ns}` : `${node.kind}${node.ns === CLUSTER ? ', cluster-wide' : ' in ' + node.ns}${node.podless ? ' · no running pod' : ''}`;
   let h = `<button class="btn icon close" type="button" aria-label="Close details"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>`
     + `<div class="head">${iconHtml(node.kind)}<div><p class="where">${esc(where)}</p><h2 tabindex="-1">${esc(node.name)}</h2></div></div>`;
+  h += twinText(node, model);
   if (t.total) {
     const observed = model.observed, preset = model.preset;
     h += `<p class="lede">${summary(node, model)}</p>`
@@ -417,7 +427,7 @@ export function drawPanel(panel, node, model) {
     const plan = planSubject(node) ? `<button class="btn" type="button" data-plan aria-haspopup="dialog">Generate roles</button>` : '';
     if (except || plan) h += `<p class="identity-actions">${except}${plan}</p>`;
   } else {
-    h += `<p class="lede empty">No RBAC binding in this report names this identity, so there is nothing to trim.</p>`;
+    h += `<p class="lede empty">No RBAC binding in this report names this ${node.twin ? 'ServiceAccount as one' : 'identity'}, so there is nothing to trim${node.twin ? ' here' : ''}.</p>`;
   }
   // what to do first, then the dangerous rows, then the rules that explain them, then how the identity gets them
   if (node.removals.length) h += `<h3>What to do</h3>` + node.removals.map(r => removalAdvice(node, r, model.within)).join('');

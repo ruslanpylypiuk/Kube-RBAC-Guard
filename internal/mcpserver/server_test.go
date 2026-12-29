@@ -181,3 +181,33 @@ func TestNamesCannotForgeALine(t *testing.T) {
 		t.Errorf("%q, %v", words, err)
 	}
 }
+
+// A ServiceAccount that bindings name both ways is two subjects of the
+// report: the answer about one names the other, and a question about a
+// spelling no binding uses is sent to the one they do.
+func TestExplainNamesTheOtherSpelling(t *testing.T) {
+	r := report.Report{Cluster: "c"}
+	for _, s := range []rbac.Subject{{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "both"}, {Kind: rbac.KindUser, Name: "system:serviceaccount:demo:both"},
+		{Kind: rbac.KindUser, Name: "system:serviceaccount:demo:app"}, {Kind: rbac.KindUser, Name: "alice"}} {
+		r.Subjects = append(r.Subjects, report.SubjectReport{Subject: s})
+	}
+	s := source{report: r}
+	for name, other := range map[string]string{
+		"ServiceAccount:demo/both":             "User:system:serviceaccount:demo:both",
+		"User:system:serviceaccount:demo:both": "ServiceAccount:demo/both",
+		"User:system:serviceaccount:demo:app":  "",
+		"User:alice":                           "",
+	} {
+		var out struct{ AlsoBoundAs string }
+		if _, err := ask(t, s, "explain_subject", map[string]any{"subject": name}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if other == "" && out.AlsoBoundAs != "" || !strings.Contains(out.AlsoBoundAs, other) {
+			t.Errorf("%s: also bound as %q, want %q named", name, out.AlsoBoundAs, other)
+		}
+	}
+	_, err := ask(t, s, "explain_subject", map[string]any{"subject": "ServiceAccount:demo/app"}, nil)
+	if err == nil || !strings.Contains(err.Error(), `"User:system:serviceaccount:demo:app", so explain that`) {
+		t.Errorf("a ServiceAccount bound by its username alone: %v, want its other spelling", err)
+	}
+}
