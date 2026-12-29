@@ -42,6 +42,7 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 - A collector whose API server took the list of the RBAC and never answered it did not start to read the log, or, once it ran, stored nothing more until it stopped. It now gives up on such a read after 2 minutes, logs it and tries again at the next refresh, and goes on storing usage meanwhile.
 - With `ui.refresh` above 15m in the chart the web UI does not start, and the chart had no value to change that. `ui.maxRBACAge` now sets how old the RBAC may be, also on the central page, where the collectors' `snapshotRefresh` sets its age.
 - In the access chain of the web UI, a verb that two rules of a role grant, one unused and one unobservable, read as whichever came first. A permission to remove could be missing there, though the panel and the report had it. The verb now reads as unused.
+- A generated plan could say that a recorded request `matches no grant it holds now` for an identity that runs `kubectl exec`, `attach` or `port-forward` with `get` alone, which Kubernetes allowed before 1.35. The request was the `create` that newer versions check as well, and the collector counts it with each `get`. The note also names a third cause: another authorizer, such as the cloud provider's IAM, allowed the request.
 - A generated plan told you to generate again later for a binding that it keeps because a name or a rule holds a NUL or bytes that are not UTF-8. No request can match such a grant, so waiting never helped. The plan now gives the reason alone.
 
 ## 0.3.0 (2026-12-23)
