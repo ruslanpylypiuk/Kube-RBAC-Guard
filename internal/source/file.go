@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -98,7 +99,7 @@ func (f *File) Adopt(others []rbac.Cursor) (rbac.Cursor, bool) {
 type openFile struct {
 	file *os.File
 	// zr decompresses a .gz backup, from offset on; nil for a plain file.
-	zr     *gzip.Reader
+	zr     io.Reader
 	name   string
 	inode  uint64
 	offset int64
@@ -151,7 +152,7 @@ func (f *File) Run(ctx context.Context, from rbac.Cursor, emit func(ev *auditv1.
 				next.file.Close()
 				return err
 			}
-			if fi, err := cur.file.Stat(); err == nil && fi.Size() > cur.offset {
+			if fi, err := cur.file.Stat(); err == nil && cur.zr == nil && fi.Size() > cur.offset {
 				// A rotated file never grows again: its unterminated last line is lost.
 				cur.offset = fi.Size()
 				if err := emit(nil, f.cursor(cur)); err != nil {
@@ -226,6 +227,12 @@ func (f *File) drain(ctx context.Context, cur *openFile, emit func(*auditv1.Even
 		before := fills.n
 		line, err := r.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil && cur.zr != nil {
+			// Written once, it will not get better: read on after it.
+			f.gap(fmt.Sprintf("%s cannot be read after offset %d (%v); the rest of its lines were not read", cur.name, cur.offset, err))
+			cur.zr = failed{io.EOF}
 			return nil
 		}
 		if err != nil {
@@ -322,20 +329,33 @@ func (f *File) open(path string, offset int64) (*openFile, error) {
 	}
 	of := &openFile{file: file, name: filepath.Base(path), inode: inode(fi), offset: offset}
 	if strings.HasSuffix(path, ".gz") {
-		of.zr, err = gzip.NewReader(io.NewSectionReader(file, 0, math.MaxInt64))
-		if err == nil {
-			_, err = io.CopyN(io.Discard, of.zr, offset)
-		}
-		if err != nil {
-			file.Close()
-			return nil, fmt.Errorf("read %s: %w", path, err)
-		}
+		of.zr = gunzip(file)
+		// A backup that breaks off before offset says so when it is read.
+		_, _ = io.CopyN(io.Discard, of.zr, offset)
 	}
 	if offset > 0 {
 		of.head = readHead(of)
 	}
 	return of, nil
 }
+
+// gunzip decompresses file from its start. What it cannot read, an empty file
+// included, is an error of the first Read.
+func gunzip(file *os.File) io.Reader {
+	zr, err := gzip.NewReader(io.NewSectionReader(file, 0, math.MaxInt64))
+	if errors.Is(err, io.EOF) {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return failed{err}
+	}
+	return zr
+}
+
+// failed is a reader that only fails.
+type failed struct{ err error }
+
+func (r failed) Read([]byte) (int, error) { return 0, r.err }
 
 // headSize caps the part of a file's first line that identifies the file.
 const headSize = 1 << 20
@@ -346,11 +366,7 @@ const headSize = 1 << 20
 func readHead(of *openFile) string {
 	var r io.Reader = io.NewSectionReader(of.file, 0, headSize)
 	if of.zr != nil {
-		zr, err := gzip.NewReader(io.NewSectionReader(of.file, 0, math.MaxInt64))
-		if err != nil {
-			return ""
-		}
-		r = io.LimitReader(zr, headSize)
+		r = io.LimitReader(gunzip(of.file), headSize)
 	}
 	line, err := bufio.NewReader(r).ReadBytes('\n')
 	if err != nil && len(line) < headSize {
@@ -425,19 +441,25 @@ func (f *File) locate(pos Position) (*openFile, error) {
 		return nil, err
 	}
 	for _, c := range cands {
-		// Compressed, the saved file is a .gz backup under another inode.
-		if c.inode != pos.Inode && (!c.gz || pos.Head == "" || f.headOf(c.path) != pos.Head) {
+		// Compressed, the saved file is a .gz backup under another inode, and
+		// a file written since can have the inode it had.
+		same := c.inode == pos.Inode
+		if pos.Head != "" {
+			same = (same || c.gz) && f.headOf(c.path) == pos.Head
+		}
+		if !same {
 			continue
 		}
 		cur, err := f.open(c.path, pos.Offset)
-		if err != nil {
-			return nil, err
-		}
-		if pos.Head != "" && cur.head != pos.Head {
+		moved := errors.Is(err, fs.ErrNotExist)
+		if err == nil && pos.Head != "" && readHead(cur) != pos.Head {
 			cur.file.Close()
-			return nil, nil
+			moved = true
 		}
-		return cur, nil
+		if moved {
+			return f.locate(pos) // rotated, compressed or pruned since it was listed
+		}
+		return cur, err
 	}
 	return nil, nil
 }
@@ -462,7 +484,11 @@ func (f *File) next(cur *openFile) (*openFile, error) {
 	if idx < 0 {
 		idx = f.place(cands, cur)
 	}
-	return f.open(cands[idx+1].path, 0)
+	next, err := f.open(cands[idx+1].path, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return f.next(cur) // compressed or pruned since it was listed
+	}
+	return next, err
 }
 
 // place returns the index in cands that cur, compressed or deleted since we

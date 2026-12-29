@@ -556,3 +556,130 @@ func TestAdoptThePositionOfTheSameLogUnderAnotherPath(t *testing.T) {
 		t.Fatal("another log adopted this one's position")
 	}
 }
+
+// A new file can get the inode of the one the position was saved in, once that
+// is compressed or pruned.
+func TestResumePastAFileWithTheSavedInode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pruned bool
+		reused int // events in the backup that has the inode now
+	}{
+		{"compressed, shorter", false, 1}, {"compressed, longer", false, 20}, {"pruned, shorter", true, 1}, {"pruned, longer", true, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "audit.log")
+			f := &File{Path: path}
+			write(t, path, evs("a", 5))
+			first := run(t, f, rbac.Cursor{})
+			write(t, path, evs("b", 2))
+			rotate(t, path, "2026-12-14T09-10-00.000")
+			read := filepath.Join(dir, "audit-2026-12-14T09-10-00.000.log")
+			if gzipFile(t, read, false); tc.pruned {
+				if err := os.Remove(read + ".gz"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The older backup is compressed last, and gets the freed inode.
+			older := filepath.Join(dir, "audit-2026-12-14T09-00-00.000.log")
+			write(t, older, evs("old", tc.reused))
+			gzipFile(t, older, false)
+			write(t, path, evs("live", 2))
+			var pos Position
+			if err := json.Unmarshal(first.cursor.Position, &pos); err != nil {
+				t.Fatal(err)
+			}
+			fi, err := os.Stat(older + ".gz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pos.Inode = inode(fi)
+			first.cursor.Position, _ = json.Marshal(pos)
+
+			r := run(t, f, first.cursor)
+			want, gaps := slices.Concat(ids("b", 2), ids("live", 2)), 0
+			if tc.pruned {
+				want, gaps = ids("live", 2), 1
+			}
+			if !slices.Equal(r.ids, want) || len(r.gaps) != gaps {
+				t.Errorf("got %v gaps %v, want %v and %d", r.ids, r.gaps, want, gaps)
+			}
+		})
+	}
+}
+
+// A node that loses power can leave a .gz backup empty or cut, with the plain
+// file already gone. What it lost is a gap, and the files after it are read.
+func TestUnreadableBackupIsAGap(t *testing.T) {
+	for name, damage := range map[string]func([]byte) []byte{
+		"empty": func([]byte) []byte { return nil },
+		"cut":   func(b []byte) []byte { return b[:len(b)-12] },
+		"zeros": func(b []byte) []byte { return make([]byte, len(b)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "audit.log")
+			f := &File{Path: path}
+			write(t, path, evs("a", 2))
+			first := run(t, f, rbac.Cursor{})
+			for i, stamp := range []string{"2026-12-14T09-00-00.000", "2026-12-14T09-10-00.000", "2026-12-14T09-20-00.000"} {
+				write(t, path, evs(fmt.Sprintf("%c", 'b'+i), 2))
+				rotate(t, path, stamp)
+				gzipFile(t, filepath.Join(dir, "audit-"+stamp+".log"), false)
+			}
+			write(t, path, evs("live", 2))
+			bad := filepath.Join(dir, "audit-2026-12-14T09-10-00.000.log.gz")
+			data, err := os.ReadFile(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(bad, damage(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r := run(t, f, first.cursor)
+			got := slices.DeleteFunc(slices.Clone(r.ids), func(id string) bool { return strings.HasPrefix(id, "c") })
+			if want := slices.Concat(ids("b", 2), ids("d", 2), ids("live", 2)); !slices.Equal(got, want) || len(r.gaps) != 1 || r.nils != 0 {
+				t.Errorf("got %v, %d malformed, gaps %v, want %v and what is left of c", r.ids, r.nils, r.gaps, want)
+			}
+		})
+	}
+}
+
+// The API server prunes and compresses backups at any time, also between a
+// listing and the opening of a file it named.
+func TestBackupGoneAfterItWasListed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	backup := filepath.Join(dir, "audit-2026-12-14T09-10-00.000.log")
+	f := &File{Path: path}
+	write(t, path, evs("a", 2))
+	cur, err := f.open(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cur.file.Close()
+	rotate(t, path, "2026-12-14T09-00-00.000")
+	write(t, path, evs("live", 2))
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = os.WriteFile(backup, nil, 0o600)
+				_ = os.Remove(backup)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for range 5000 {
+		next, err := f.next(cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.file.Close()
+	}
+}

@@ -90,6 +90,8 @@ The gap is the honest record of what happened. Lines written to the old content 
 
 The fourth row is the case of a collector that was down for longer than the log's retention. The rotated files it had not read were deleted. The gap says so, and the report shows it.
 
+A `.gz` backup that is empty or cut, as a power loss can leave it, is a gap from the first byte that cannot be decompressed. The source then reads the files after it.
+
 ### Reading the same log under a new path
 
 The source ID includes the path. If you mount the log directory somewhere else, the source has a new ID and no cursor, and it would read the whole log again and count every request twice.
