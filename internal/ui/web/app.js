@@ -956,7 +956,8 @@ idleSel.addEventListener('change', () => {
 });
 /* idle is a preset's name, or '' for the whole window: the user's pick, kept in the link. */
 async function switchIdle(idle) {
-  const auto = st.idleAuto, was = st.idle;
+  // a pick still loading was never drawn
+  const auto = st.idleAuto, was = raw ? rawIdle : st.idle;
   st.idle = idle;
   st.idleAuto = false;
   idleSel.value = idle || 'all';
@@ -1371,7 +1372,8 @@ async function load(force = false, settled = false) {
   try {
     next = await loadView(idle, !force && raw && idle === rawIdle ? rawTag : '', cluster);
   } catch (err) {
-    if (cluster === st.cluster) throw err;
+    // a later load replaced this one, so its failure is not the page's
+    if (seq === loads && cluster === st.cluster) throw err;
   }
   // a later load, for another threshold or cluster, has the newer answer
   if (seq !== loads) return;
