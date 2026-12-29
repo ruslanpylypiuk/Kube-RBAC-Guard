@@ -96,11 +96,25 @@ Some permissions are checked without leaving an audit record credited to the sub
 | `update` on `*/finalizers`, `create` on `endpoints/restricted`, and three CertificateSigningRequest subresources | `carriedResources` | Admission or a controller checks them inside another write by the same subject |
 | `update` and `patch` on `resourceclaims/binding`, and what `*` allows on `resourceclaims/driver` | `carriedResources` | Since Kubernetes 1.36 the API server checks them inside an update or patch of `resourceclaims/status`, with the verb of that request. A scheduler or a driver of dynamic resource allocation needs them |
 | On EKS: the requests the EKS audit policy does not log | `platformRows` | The platform's policy logs them at level `None`. The rows apply only when the window has an `eks:` source |
+| Every permission of a subject that wrote a role or a binding without `escalate` or `bind`, where it wrote it | `boundByItsGrants` | The API server lets it grant only what it holds, and does not log that check ([Granting what one holds](#granting-what-one-holds)) |
 
 Two details show how the tables stay narrow, so that they do not turn everything `Unobservable`.
 
 - A non-resource URL that was requested still reads `Used`. The rule only stops an unseen URL from reading `Unused`.
 - A carried check runs only inside its carrier request, and the carrier is logged. So `carriedSpots` marks the permission only once the subject made a carrier write in the grant's scope. With no such write in the window, the check never ran, and `Unused` stands.
+
+### Granting what one holds
+
+Kubernetes stops a subject from raising its own rights through RBAC. A create, update or patch of a Role or ClusterRole passes only if the subject holds every permission the role grants, or the verb `escalate` on it. A write of a RoleBinding or ClusterRoleBinding passes only if it holds every permission of the role it names, or the verb `bind` on that role. The check runs inside the write. The log shows the write and none of the permissions it rested on.
+
+An operator that creates a Role with `get secrets` for its workload therefore needs `get secrets` itself, though it never reads a Secret. Without that permission its next write fails.
+
+`boundByItsGrants` finds such writes in the window. Every permission the subject has where it wrote is then `Unobservable` if unused, and a used one is not narrowed, because the log does not say what the role contained:
+
+- A write in namespace `a` concerns the subject's RoleBindings in `a` and its ClusterRoleBindings. A write of a ClusterRole or a ClusterRoleBinding concerns its ClusterRoleBindings alone.
+- Permissions the subject has through a group concern the group's grants too.
+- With `escalate` on the kind of role it wrote, or `bind` on every kind of role the binding can name, the subject needs none of the rest, and `Unused` stands. The log does not tell which role a write was about, so a rule with `resourceNames` does not count. Members of `system:masters` are not checked.
+- With no such write in the window, `Unused` stands.
 
 ### Classes of request that went missing
 
