@@ -257,6 +257,41 @@ func TestPlanNotesRequestsNoGrantAllowsNow(t *testing.T) {
 	}
 }
 
+// Requests a ClusterRoleBinding allowed in some namespaces go in Roles there,
+// so the plan says that the next namespace is refused.
+func TestPlanNotesNamespacesItHasNotSeen(t *testing.T) {
+	op := saSubject("ops", "tenants")
+	secrets := rbacv1.PolicyRule{Verbs: []string{"get", "list", "create"}, APIGroups: []string{""}, Resources: []string{"secrets"}}
+	cluster := rbac.Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{clusterRole("operator", secrets)},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("operator", "operator", op)},
+	}
+	local := rbac.Snapshot{ClusterRoles: cluster.ClusterRoles, RoleBindings: []rbacv1.RoleBinding{roleBinding("a", "operator", "operator", op)}}
+	id := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "ops", Name: "tenants"}
+	const note = "in any other, such as one created later, it is refused"
+	for name, c := range map[string]struct {
+		s     rbac.Snapshot
+		usage []rbac.Usage
+		want  string
+	}{
+		"two namespaces": {cluster, []rbac.Usage{use(id, "create", "", "secrets", "a"), use(id, "create", "", "secrets", "b"), use(id, "get", "", "secrets", "b")},
+			"what ClusterRoleBinding operator allows in every namespace, the new Roles allow only in the 2 where it was used, a and b: "},
+		"one namespace": {cluster, []rbac.Usage{use(id, "create", "", "secrets", "a")},
+			"what ClusterRoleBinding operator allows in every namespace, the new Roles allow only in the 1 where it was used, a: "},
+		"many namespaces": {cluster, []rbac.Usage{use(id, "get", "", "secrets", "a"), use(id, "get", "", "secrets", "b"), use(id, "get", "", "secrets", "c"), use(id, "get", "", "secrets", "d")},
+			"only in the 4 where it was used, a, b, c and 1 more: "},
+		"a request across the cluster":            {cluster, []rbac.Usage{use(id, "list", "", "secrets", "")}, ""},
+		"the same request across the cluster too": {cluster, []rbac.Usage{use(id, "list", "", "secrets", "a"), use(id, "list", "", "secrets", "")}, ""},
+		"a RoleBinding":                           {local, []rbac.Usage{use(id, "get", "", "secrets", "a")}, ""},
+	} {
+		p := planFor(t, c.s, c.usage, id)
+		notes := strings.Join(p.Notes, "\n")
+		if c.want == "" && strings.Contains(notes, note) || c.want != "" && (!strings.Contains(notes, c.want) || !strings.Contains(notes, note)) {
+			t.Errorf("%s: notes %q, want %q", name, p.Notes, c.want)
+		}
+	}
+}
+
 // The collector counts a create with each get of pods/exec, as an API server
 // since Kubernetes 1.35 checks both. An older one checks the get alone, so a
 // subject may hold no create, and the plan has nothing to say about it.

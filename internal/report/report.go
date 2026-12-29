@@ -146,6 +146,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	if w := Uncredited(res.Window); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
+	if w := unseenWarning(res.Window); w != "" {
+		r.Warnings = append(r.Warnings, w)
+	}
 	if w := unboundWarning(res.Unbound); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
@@ -457,6 +460,16 @@ func Uncredited(w rbac.Window) string {
 	}
 	return fmt.Sprintf("Most requests in the log credited no one: %d of %d events carry no authorizer decision (annotation %s), so the permissions they used may read Unused. %s",
 		w.EventsUndecided, requests, audit.DecisionAnnotation, decisionHint)
+}
+
+// unseenWarning names the kinds of request the window has none of.
+func unseenWarning(w rbac.Window) string {
+	verbs := w.Unseen()
+	if len(verbs) == 0 || w.EventsCounted == 0 {
+		return ""
+	}
+	return "No " + strings.Join(verbs, ", ") + " request was recorded from anyone in the window, so permissions to " + strings.Join(verbs, ", ") +
+		" read Unobservable. Unless nobody made one, the audit policy or the delivery of the log leaves them out: every request must be logged at Metadata level."
 }
 
 // unboundWarning names the subjects whose requests no binding of the

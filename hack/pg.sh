@@ -8,7 +8,7 @@
 # It runs initdb and pg_ctl from PG_BIN, from PATH, or from the newest
 # /usr/lib/postgresql/*/bin. Without them, or with PG_DOCKER=1, it runs the
 # pinned postgres:18 image instead, on a random port of 127.0.0.1, and
-# removes the container at exit.
+# removes the container and its volume at exit.
 #
 #   hack/pg.sh go test ./internal/store/
 #   hack/pg.sh hack/e2e-pg.sh
@@ -23,7 +23,7 @@ name=""
 server_bin=""
 cleanup() {
 	if [[ -n $name ]]; then
-		docker rm -f "$name" >/dev/null 2>&1 || true
+		docker rm -f -v "$name" >/dev/null 2>&1 || true
 	elif [[ -n $server_bin && -f $dir/data/postmaster.pid ]]; then
 		"$server_bin/pg_ctl" -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true
 	fi

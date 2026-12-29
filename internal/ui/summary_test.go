@@ -23,7 +23,7 @@ import (
 // lately, some excepted, and accounts that several workloads share.
 func madeUp(rnd *rand.Rand) Inputs {
 	in := Inputs{Cluster: "kind", At: t0, WorkloadsRead: true,
-		Window: rbac.Window{Cluster: "kind", Start: t0.Add(-time.Duration(1+rnd.Intn(20)) * 24 * time.Hour), End: t0, EventsSeen: 9, EventsCounted: 9}}
+		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0.Add(-time.Duration(1+rnd.Intn(20)) * 24 * time.Hour), End: t0, EventsSeen: 9, EventsCounted: 9})}
 	account := func(ns, name string) rbac.Subject {
 		return rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: ns, Name: name}
 	}
@@ -249,7 +249,7 @@ func TestSummarySeesWhatIsUsedWhileRBACIsRead(t *testing.T) {
 			now := time.Now()
 			u := use(rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}, "list", "secrets", "demo")
 			u.Cluster, u.FirstSeen, u.LastSeen = "a", now, now
-			if err := st.Flush(t.Context(), []rbac.Usage{u}, rbac.Window{Cluster: "a", Start: now, End: now, EventsSeen: 1, EventsCounted: 1},
+			if err := st.Flush(t.Context(), []rbac.Usage{u}, rbactest.Heard(rbac.Window{Cluster: "a", Start: now, End: now, EventsSeen: 1, EventsCounted: 1}),
 				rbac.Cursor{Source: "a"}); err != nil {
 				t.Error(err)
 			}

@@ -15,7 +15,7 @@ Ignored events: 3 without an authorizer decision (annotation authorization.k8s.i
 - Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.
 - A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable, and so does one whose ServiceAccount the log shows created in it. A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed
 
-19 grants: 10 used, 5 unused, 3 unobservable, 1 redundant. 2 control-plane subjects hidden.
+19 grants: 10 used, 4 unused, 4 unobservable, 1 redundant. 2 control-plane subjects hidden.
 
 ## Dangerous permissions
 
@@ -56,8 +56,6 @@ Every grant below was unused in the window.
 | Binding | Role | Action |
 |---|---|---|
 | RoleBinding shared/readers | Role shared/reader | Remove subjects User:carol |
-
-Left out: 1 built-in binding that Kubernetes manages. Kubernetes relies on them, and restores those annotated rbac.authorization.kubernetes.io/autoupdate=true on restart.
 
 ## Bindings to missing roles
 
@@ -101,8 +99,9 @@ These bindings name a role that does not exist, so they grant nothing now. Whoev
 
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
-| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unused | 0 |  |  |
+| 0 | `create on selfsubjectaccessreviews.authorization.k8s.io` | Unobservable | 0 |  |  |
 
+- Rule 0 is unobservable: may be needed to grant it to others: a member wrote a role or binding in the window without escalate or bind on it, so the API server let it grant only what it holds, a check that is never logged.
 - Rule 0: built-in role that Kubernetes manages (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true), so it is never proposed for removal or narrowing.
 
 ### ServiceAccount:ci/deployer
@@ -111,7 +110,9 @@ These bindings name a role that does not exist, so they grant nothing now. Whoev
 
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
-| 0 | `get,update on *.apps` | Used | 5 | get, update | Replace ClusterRole deployer rule 0 with `update on deployments.apps` + `get on deployments/scale.apps` |
+| 0 | `get,update on *.apps` | Used | 5 | get, update | Replace ClusterRole deployer rule 0 with `update on */finalizers.apps, deployments.apps` + `get on deployments/scale.apps` |
+
+- Rule 0: update on */finalizers is kept: resource * includes */finalizers: update is checked by admission (OwnerReferencesPermissionEnforcement) when an object the subject writes sets blockOwnerDeletion on its owner, never logged as a request; the subject wrote objects in the window.
 
 ### ServiceAccount:demo/excess
 
@@ -183,10 +184,9 @@ These bindings name a role that does not exist, so they grant nothing now. Whoev
 
 | # | Rule | Verdict | Requests | Observed verbs | Suggestion |
 |---|---|---|---|---|---|
-| 0 | `get,list on roles.rbac.authorization.k8s.io` | Used | 2 | get | Replace ClusterRole rbac-manager rule 0 with `get on roles.rbac.authorization.k8s.io` |
+| 0 | `get,list on roles.rbac.authorization.k8s.io` | Used | 2 | get |  |
 | 1 | `bind,escalate on clusterroles.rbac.authorization.k8s.io` | Unobservable | 0 |  |  |
-| 2 | `* on rolebindings.rbac.authorization.k8s.io, clusterroles.rbac.authorization.k8s.io` | Used | 1 | create | Replace ClusterRole rbac-manager rule 2 with `* on clusterroles.rbac.authorization.k8s.io` + `create on rolebindings.rbac.authorization.k8s.io` |
+| 2 | `* on rolebindings.rbac.authorization.k8s.io, clusterroles.rbac.authorization.k8s.io` | Used | 1 | create |  |
 
-- Rule 0 unused permissions: list roles.rbac.authorization.k8s.io.
 - Rule 1 is unobservable: verb bind is checked when a binding is written, never logged as a request verb; verb escalate is checked when a role is written, never logged as a request verb.
 

@@ -14,10 +14,6 @@ import (
 func eksWindow() rbac.Window {
 	w := window()
 	w.Sources = []string{"eks:us-west-2//aws/eks/demo/cluster"}
-	w.Seen = map[string]rbac.Span{}
-	for _, c := range rbac.Classes {
-		w.Seen[c] = rbac.Span{First: w.Start, Last: w.End}
-	}
 	return w
 }
 
@@ -66,7 +62,12 @@ func TestClassSilenceMakesUnusedUnobservable(t *testing.T) {
 			w.ObservedFrom, w.Start = w.Start, start.Add(2*time.Hour)
 			return w
 		}, rbac.Unobservable},
-		{"a file window never tracks classes", func() rbac.Window { w := window(); w.Sources = []string{"file:/var/log/audit.log"}; return w }, rbac.Unused},
+		{"get never seen by a file source", func() rbac.Window {
+			w := window()
+			w.Sources = []string{"file:/var/log/audit.log"}
+			delete(w.Seen, "verb:get")
+			return w
+		}, rbac.Unobservable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := Analyze(s, nil, tc.window(), Options{})

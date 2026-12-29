@@ -94,7 +94,7 @@ func TestReportHonoursExceptions(t *testing.T) {
 		"- Rule 1, get secrets: Excepted until 2026-12-21 by alice (monthly backup).",
 		"## Exceptions",
 		"| ServiceAccount:demo/excess | RoleBinding demo/excess → Role demo/excess | get secrets | Excepted until 2026-12-21 by alice (monthly backup) | alice | 2026-12-14 |",
-		"19 grants: 10 used, 4 unused, 3 unobservable, 1 redundant, 1 excepted.",
+		"19 grants: 10 used, 3 unused, 4 unobservable, 1 redundant, 1 excepted.",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown lacks %q", want)
@@ -404,8 +404,11 @@ func TestSuggestedMaxAuditLagIsAccepted(t *testing.T) {
 // changesLine is the confidence line added since the sums below were taken.
 var changesLine = regexp.MustCompile(`,?\n[ -]*"?A grant whose role or binding last changed inside the window.*#when-a-grant-last-changed"?`)
 
+// seenField is what the fixture's window gained since then.
+var seenField = regexp.MustCompile(`(?s),\n    "seen": \{.*?\n    \}`)
+
 // lagSum is the sum of the JSON and the Markdown report at the clock at,
-// without changesLine.
+// without changesLine and seenField.
 func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
 	t.Helper()
 	var all []byte
@@ -417,7 +420,7 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 		if !changesLine.MatchString(out) {
 			t.Errorf("the %s report does not say which changes are missed", format)
 		}
-		all = append(all, changesLine.ReplaceAllString(out, "")...)
+		all = append(all, seenField.ReplaceAllString(changesLine.ReplaceAllString(out, ""), "")...)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(all))[:24]
 }
@@ -426,8 +429,10 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 // that ends after the read, the report has the merge base's bytes.
 func TestLogWithinTheLimitHasTheMergeBaseReport(t *testing.T) {
 	snapshot := lagSnapshot(t)
-	// sums of the merge base's report of the same inputs and clock
-	const fiveMinutes, aDay, before = "fbeb117a09b199e9800e5e07", "bb9d4e5d741b07b9211d2925", "1fa65a3c4bc6d8ba74c6557d"
+	// sums of the merge base's report of the same inputs and clock, taken again
+	// since what erin may grant with its RoleBinding reads Unobservable, and the
+	// rule of ci/deployer keeps update on */finalizers
+	const fiveMinutes, aDay, before = "bc8b12288c9ea27d79ee279f", "2491e7cf6115aa9b697dd156", "bcaa8446c1a5d2c1fe8960e4"
 	if got := lagSum(t, snapshot, fixtureEnd.Add(5*time.Minute)); got != fiveMinutes {
 		t.Errorf("5m after the end: %s, want the merge base's %s", got, fiveMinutes)
 	}

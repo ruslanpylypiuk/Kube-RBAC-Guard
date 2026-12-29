@@ -418,6 +418,7 @@ func TestViewThatIsNotHeldIsUnchanged(t *testing.T) {
 	body := get(r.h, "/api/v1/view").Body.Bytes()
 	then := bytes.Replace(body, []byte(`"defaultIdle":"",`), nil, 1)
 	then = regexp.MustCompile(`"A grant whose role or binding last changed inside the window[^"]*",`).ReplaceAll(then, nil)
+	then = regexp.MustCompile(`,"seen":\{.*?\}\}`).ReplaceAll(then, nil)
 	if tag := etag(then); tag != before {
 		t.Errorf("hash %s, want %s: %s", tag, before, body)
 	}

@@ -203,7 +203,7 @@ items:
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := rbac.Window{Cluster: "kind", Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)}
+	w := rbactest.Heard(rbac.Window{Cluster: "kind", Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)})
 	r := Build(analyze.Analyze(snap, nil, w, analyze.Options{}), w.End)
 	got := map[string]Managed{}
 	for _, s := range r.Subjects {
@@ -266,7 +266,7 @@ items:
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := rbac.Window{Cluster: "kind", Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)}
+		w := rbactest.Heard(rbac.Window{Cluster: "kind", Start: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)})
 		var buf bytes.Buffer
 		if err := WriteMarkdown(&buf, Build(analyze.Analyze(snap, nil, w, analyze.Options{}), w.End)); err != nil {
 			t.Fatal(err)
@@ -304,7 +304,7 @@ func TestWindowDurationsAgree(t *testing.T) {
 		want string
 	}{{24 * time.Second, "24s"}, {71 * time.Hour, "71h"}, {7 * 24 * time.Hour, "7d"}} {
 		for _, observedFrom := range []time.Time{{}, start.Add(-time.Hour)} {
-			w := rbac.Window{Cluster: "c", Start: start, End: start.Add(c.d), ObservedFrom: observedFrom, EventsSeen: 1}
+			w := rbactest.Heard(rbac.Window{Cluster: "c", Start: start, End: start.Add(c.d), ObservedFrom: observedFrom, EventsSeen: 1})
 			r := Build(analyze.Result{Window: w, Risks: rbac.Risks{Remove: []rbac.RiskRow{row}}}, start)
 			var b bytes.Buffer
 			if err := WriteMarkdown(&b, r); err != nil {
@@ -458,7 +458,7 @@ func TestUnboundSubjectsAreCountedAndNamed(t *testing.T) {
 	if !slices.Contains(r.Warnings, want) {
 		t.Errorf("warnings %q, want %q", r.Warnings, want)
 	}
-	if r := Build(analyze.Result{Window: rbac.Window{Cluster: "c", EventsSeen: 7, EventsCounted: 7}}, time.Time{}); len(r.Warnings) != 0 {
+	if r := Build(analyze.Result{Window: rbactest.Heard(rbac.Window{Cluster: "c", EventsSeen: 7, EventsCounted: 7})}, time.Time{}); len(r.Warnings) != 0 {
 		t.Errorf("every request accounted for, yet warnings %q", r.Warnings)
 	}
 }
@@ -480,6 +480,29 @@ func TestHeldReportSaysWhyFirst(t *testing.T) {
 	}
 	if first := strings.Index(md.String(), "> **Warning:**"); first < 0 || !strings.HasPrefix(md.String()[first:], "> **Warning:** "+why) {
 		t.Errorf("the Markdown report does not warn of the hold first:\n%s", md.String())
+	}
+}
+
+// A log without a kind of request, as an audit policy for writes alone leaves
+// it, is a warning. One with no request at all has its own message.
+func TestUnseenRequestsAreAWarning(t *testing.T) {
+	writes := rbac.Window{Cluster: "c", EventsSeen: 7, EventsCounted: 7}
+	noWatch := rbactest.Heard(writes)
+	delete(noWatch.Seen, "verb:watch")
+	for _, c := range []struct {
+		name string
+		w    rbac.Window
+		want string
+	}{
+		{"writes alone", writes, "No get, list, watch request was recorded from anyone in the window, so permissions to get, list, watch read Unobservable."},
+		{"no watch", noWatch, "No watch request was recorded from anyone in the window, so permissions to watch read Unobservable."},
+		{"all kinds", rbactest.Heard(writes), ""},
+		{"nothing", rbac.Window{Cluster: "c"}, ""},
+	} {
+		got := strings.Join(Build(analyze.Result{Window: c.w}, time.Time{}).Warnings, "\n")
+		if !strings.HasPrefix(got, c.want) || (got == "") != (c.want == "") {
+			t.Errorf("%s: warnings %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
@@ -553,7 +576,7 @@ func TestDatingNamesTheUndatedPart(t *testing.T) {
 		"nothing unused": {d: analyze.Dating{From: at(2, rbac.ByRead), Unbroken: at(2, rbac.ByRead)}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := Build(analyze.Result{Window: rbac.Window{Start: start, End: start.AddDate(0, 0, 7)}, Findings: unused(tc.n), Dating: tc.d}, start)
+			r := Build(analyze.Result{Window: rbactest.Heard(rbac.Window{Start: start, End: start.AddDate(0, 0, 7)}), Findings: unused(tc.n), Dating: tc.d}, start)
 			if tc.none != (r.Dating == nil) {
 				t.Fatalf("dating %+v, want none: %v", r.Dating, tc.none)
 			}
@@ -589,7 +612,7 @@ func TestYoungLine(t *testing.T) {
 		{1, 2, 0, "1 permission reads Unobservable because its role, binding or ServiceAccount was created or changed inside the 2d window." + after + "once the log covers 7 days, pass --idle 168h to judge the last 7 days alone."},
 		{12, 41, 7 * 24 * time.Hour, ""},
 	} {
-		w := rbac.Window{Cluster: "c", Start: start, End: start.AddDate(0, 0, c.days), EventsSeen: 1}
+		w := rbactest.Heard(rbac.Window{Cluster: "c", Start: start, End: start.AddDate(0, 0, c.days), EventsSeen: 1})
 		var got []string
 		for _, line := range Build(analyze.Result{Window: w, Young: c.young, Idle: c.idle}, start).Confidence {
 			if strings.Contains(line, "was created or changed") {

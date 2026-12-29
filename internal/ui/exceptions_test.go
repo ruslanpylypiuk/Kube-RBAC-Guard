@@ -67,7 +67,7 @@ func collected(t *testing.T) string {
 	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
 	// 3 days: long enough for the shortest idle preset to call a permission unused
 	if err := st.Flush(context.Background(), []rbac.Usage{use(excess, "get", "pods", "demo")},
-		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(72 * time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
+		rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(72 * time.Hour), EventsSeen: 2, EventsCounted: 2}), rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -662,7 +662,7 @@ func TestExceptionRightAfterTheFirstEvents(t *testing.T) {
 	}
 	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
 	if err := st.Flush(context.Background(), []rbac.Usage{use(excess, "get", "pods", "demo")},
-		rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(72 * time.Hour), EventsSeen: 2, EventsCounted: 2}, rbac.Cursor{Source: "a"}); err != nil {
+		rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(72 * time.Hour), EventsSeen: 2, EventsCounted: 2}), rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	if w := send(h, "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusCreated {

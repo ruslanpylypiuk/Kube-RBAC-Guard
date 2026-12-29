@@ -79,7 +79,7 @@ Give it a login that can only `SELECT` ([A login for each component](deploy.md#a
 | `list_clusters` | The clusters served, with their window, the age of their RBAC, and why one is held | |
 | `summary` | Per cluster: grants per verdict, removal candidates, dangerous permissions by level, warnings, and how far to trust them. Without a cluster, all of them | `report` |
 | `find_subject` | Subjects whose name matches, with grants and permissions per verdict | `report` |
-| `explain_subject` | Every permission of one subject, with its verdict, the reason, and what was used and when | `report` |
+| `explain_subject` | Every permission of one subject, with its verdict, the reason, and what was used and when. A ServiceAccount that bindings also name by its username is a second subject, which the answer names | `report` |
 | `dangerous` | Grants that reach a dangerous permission, most dangerous first: the lists of `report`, and those in use | `report` |
 | `suggest_role` | The roles, bindings, and steps for one identity, as YAML | `generate --subject` |
 | `list_exceptions` | The exceptions in force | |

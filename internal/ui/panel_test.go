@@ -67,7 +67,7 @@ items:
 	}
 	app := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app"}
 	app2 := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "app2"}
-	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}
+	w := rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2})
 	view := View{Report: report.Build(analyze.Analyze(snap, []rbac.Usage{use(app, "get", "pods", "demo"), use(app2, "get", "pods", "demo")},
 		w, analyze.Options{IncludeSystem: true}), t0), GeneratedAt: t0}
 	got := panelCopies(t, view)
@@ -95,6 +95,71 @@ items:
 type panelText struct {
 	Copies []string // what each copy button puts on the clipboard
 	Text   string   // the panel's text
+}
+
+// RBAC takes a ServiceAccount by its username, as a User, and the report has
+// a subject for each spelling. The panel of one says that the other holds
+// more and links to it; the panel of a workload whose account is bound only
+// by its username said that no binding names it.
+func TestPanelLinksBothSpellingsOfAServiceAccount(t *testing.T) {
+	snap, err := rbactest.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: reader}
+  rules: [{apiGroups: [""], resources: [pods], verbs: [get]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: by-name}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: reader}
+  subjects:
+  - {kind: ServiceAccount, name: both, namespace: demo}
+  - {kind: ServiceAccount, name: plain, namespace: demo}
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: by-username}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+  subjects:
+  - {kind: User, apiGroup: rbac.authorization.k8s.io, name: "system:serviceaccount:demo:both"}
+  - {kind: User, apiGroup: rbac.authorization.k8s.io, name: "system:serviceaccount:demo:app"}
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata: {name: cluster-admin}
+  rules: [{apiGroups: ["*"], resources: ["*"], verbs: ["*"]}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}
+	view := View{Report: report.Build(analyze.Analyze(snap, nil, w, analyze.Options{}), t0), GeneratedAt: t0, WorkloadsRead: true,
+		Workloads: []kube.Workload{{Namespace: "demo", Kind: "Deployment", Name: "web", ServiceAccount: "app", Pods: []string{"web-1"}}}}
+	var got map[string]struct{ Text, Link string }
+	runModel(t, view, panelJS(t)+`const m = M.buildModel(view, ''), res = {};
+for (const node of m.nodes) {
+  const panel = {};
+  P.drawPanel(panel, node, m);
+  const link = /<button class="link" type="button" data-id="([^"]*)"/.exec(panel.innerHTML);
+  res[node.id] = { text: panel.innerHTML.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '), link: link ? link[1] : '' };
+}
+out(res);`, &got)
+	const holdsMore, isSA = "Other bindings name this ServiceAccount by its username", "This is a ServiceAccount."
+	for id, want := range map[string]struct{ link, text string }{
+		"demo/web":                             {"user/system:serviceaccount:demo:app", holdsMore},
+		"demo/both":                            {"user/system:serviceaccount:demo:both", holdsMore},
+		"user/system:serviceaccount:demo:app":  {"demo/web", isSA},
+		"user/system:serviceaccount:demo:both": {"demo/both", isSA},
+		"demo/plain":                           {},
+	} {
+		g, ok := got[id]
+		if !ok || g.Link != want.link || !strings.Contains(g.Text, want.text) || want.text == "" && (strings.Contains(g.Text, holdsMore) || strings.Contains(g.Text, isSA)) {
+			t.Errorf("%s: link %q, text %.300q; want a link to %q and %q", id, g.Link, g.Text, want.link, want.text)
+		}
+	}
+	if strings.Contains(got["demo/web"].Text, "names this identity") {
+		t.Errorf("demo/web, bound by its username alone: %.300q", got["demo/web"].Text)
+	}
 }
 
 // panelCopies draws the panel of each identity in view with web/panel.js and
@@ -185,7 +250,7 @@ items:
 	old := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "old"}
 	in := Inputs{Cluster: "kind", Snapshot: snap, Workloads: []kube.Workload{}, At: t0,
 		Usage:  []rbac.Usage{use(runner, "patch", "deployments.apps", "ci"), use(old, "get", "pods", "demo")},
-		Window: rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}}
+		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2})}
 	got := panelCopies(t, in.View(0))
 
 	p := got["ci/runner"]

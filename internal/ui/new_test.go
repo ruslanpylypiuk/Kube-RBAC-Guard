@@ -10,6 +10,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 )
 
@@ -32,7 +33,7 @@ func grown(t *testing.T, end, added time.Time) Inputs {
 	used := use(rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}, "get", "pods", "demo")
 	used.FirstSeen, used.LastSeen = end, end
 	return Inputs{Cluster: "kind", Snapshot: is, Dates: &h, Usage: []rbac.Usage{used}, Workloads: []kube.Workload{}, At: end,
-		Window: rbac.Window{Cluster: "kind", Start: start, End: end, EventsSeen: 2, EventsCounted: 2}}
+		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: start, End: end, EventsSeen: 2, EventsCounted: 2})}
 }
 
 // The page names the first day a threshold can judge a permission. It is when
@@ -49,7 +50,7 @@ func TestJudgedFromIsWhenTheWindowPasses(t *testing.T) {
 	hours := func(n int) time.Duration { return time.Duration(rng.Intn(n)) * time.Hour }
 	var all []permission
 	for range 500 {
-		w := rbac.Window{Start: t0, End: t0.Add(40 * day)}
+		w := rbactest.Heard(rbac.Window{Start: t0, End: t0.Add(40 * day)})
 		p := permission{At: t0.Add(30*day + hours(240)), idle: 3*day + hours(240)}
 		for range rng.Intn(5) {
 			g := rbac.Gap{From: t0.Add(25*day + hours(360))}
@@ -250,7 +251,7 @@ func TestModelDatingText(t *testing.T) {
 	from, hole, old := t0.Add(day), t0.Add(2*day), t0.Add(-time.Hour)
 	read := func(at time.Time) rbac.Date { return rbac.Date{At: at, By: rbac.ByRead} }
 	reader := rbac.Date{By: rbac.ByReader}
-	w := rbac.Window{Start: t0, End: t0.Add(7 * day)}
+	w := rbactest.Heard(rbac.Window{Start: t0, End: t0.Add(7 * day)})
 	var got []string
 	runModel(t, []report.Report{
 		{Window: w},

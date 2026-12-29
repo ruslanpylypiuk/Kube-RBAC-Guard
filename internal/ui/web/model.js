@@ -6,6 +6,14 @@ export const CLUSTER = '*';
 const SYSTEM_NS = 'kube-system';
 
 export const subjectKey = s => s.kind === 'ServiceAccount' ? `sa:${s.namespace}/${s.name}` : `${s.kind.toLowerCase()}:${s.name}`;
+/* A binding may name a ServiceAccount as a User, by its username. The report has a subject for each spelling: this is the
+   key of the other one, or null. */
+const SA_USER = 'user:system:serviceaccount:';
+function otherKey(skey) {
+  if (skey.startsWith('sa:')) return SA_USER + skey.slice(3).replace('/', ':');
+  const m = skey.startsWith(SA_USER) && /^([^:]+):([^:]+)$/.exec(skey.slice(SA_USER.length));
+  return m ? `sa:${m[1]}/${m[2]}` : null;
+}
 export const bindingKey = b => `${b.kind}/${b.namespace || ''}/${b.name}`;
 export const roleKey = b => `${b.role.kind}/${b.role.kind === 'Role' ? b.role.namespace || b.binding.namespace || '' : ''}/${b.role.name}`;
 
@@ -414,6 +422,10 @@ export function buildModel(view, idle) {
       subject: s, skey, system: !!s.system, lead: true, siblings: 0,
     }, isSA ? `${namespace}/${name}` : `${kind.toLowerCase()}/${name}`, isSA ? `${namespace}/sa:${name}` : `${kind.toLowerCase()}:${name}`);
   }
+
+  // the node of the same identity under its other spelling
+  const leads = new Map(nodes.filter(n => n.lead).map(n => [n.skey, n.id]));
+  for (const n of nodes) n.twin = leads.get(otherKey(n.skey)) || null;
 
   // role -> ids of the nodes that hold it
   const shares = new Map();

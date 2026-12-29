@@ -294,9 +294,21 @@ type Span struct {
 	Last  time.Time `json:"last"`
 }
 
-// Classes are the kinds of request whose silence a window tracks: a
-// provider can leave one out of the audit log while the rest flows.
+// Classes are the kinds of request whose silence a window tracks: an audit
+// policy or a provider can leave one out of the log while the rest flows.
 var Classes = []string{"verb:get", "verb:list", "verb:watch"}
+
+// Unseen lists the verbs of the classes no request of anyone was in from the
+// window's start on.
+func (w Window) Unseen() []string {
+	var out []string
+	for _, class := range Classes {
+		if s, ok := w.Seen[class]; !ok || s.Last.Before(w.Start) {
+			out = append(out, strings.TrimPrefix(class, "verb:"))
+		}
+	}
+	return out
+}
 
 // ClassOf returns the tracked class of a request verb, or "".
 func ClassOf(verb string) string {
