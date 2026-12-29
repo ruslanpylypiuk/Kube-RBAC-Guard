@@ -11,7 +11,9 @@ hack/chart-upgrade.sh fails for a value that is missing here. */}}
     "url" ""
     "passwordSecret" (dict "name" "" "key" "password")
     "caSecret" (dict "name" "" "key" "ca.crt"))
-  "webhook" (dict "replicas" 1)
+  "webhook" (dict
+    "replicas" 1
+    "tls" (dict "clientCASecret" (dict "name" "" "key" "ca.crt")))
   "ui" (dict "maxRBACAge" "")) -}}
 {{- end -}}
 
@@ -81,6 +83,9 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 {{- if and .Values.webhook.tls.secretName .Values.webhook.insecureHTTP -}}
 {{- fail "webhook.insecureHTTP conflicts with webhook.tls.secretName" -}}
+{{- end -}}
+{{- if and .Values.webhook.tls.clientCASecret.name .Values.webhook.insecureHTTP -}}
+{{- fail "webhook.tls.clientCASecret needs webhook.tls.secretName: plain HTTP has no client certificate" -}}
 {{- end -}}
 {{- $url := .Values.database.url -}}
 {{- $central := .Values.central.enabled -}}
@@ -318,6 +323,9 @@ inject. */}}
     {{- else }}
     - "--tls-cert-file=/etc/kuberbacguard/tls/tls.crt"
     - "--tls-key-file=/etc/kuberbacguard/tls/tls.key"
+    {{- if .Values.webhook.tls.clientCASecret.name }}
+    - "--tls-client-ca-file=/etc/kuberbacguard/client-ca/ca.crt"
+    {{- end }}
     {{- end }}
     {{- end }}
     {{- range .Values.extraArgs }}
@@ -376,6 +384,11 @@ inject. */}}
     - name: tls
       mountPath: /etc/kuberbacguard/tls
       readOnly: true
+    {{- if .Values.webhook.tls.clientCASecret.name }}
+    - name: client-ca
+      mountPath: /etc/kuberbacguard/client-ca
+      readOnly: true
+    {{- end }}
     {{- end }}
 {{- end -}}
 
@@ -457,6 +470,16 @@ file and CA. The password reaches the pod only as this mounted Secret. */}}
 - name: tls
   secret:
     secretName: {{ .Values.webhook.tls.secretName }}
+{{- with .Values.webhook.tls.clientCASecret }}
+{{- if .name }}
+- name: client-ca
+  secret:
+    secretName: {{ .name }}
+    items:
+      - key: {{ .key }}
+        path: ca.crt
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if and .Values.ui.enabled (not .Values.database.url) (has .Values.ui.auth.mode (list "basic" "oidc")) }}
 {{ include "kuberbacguard.uiAuthVolume" . }}

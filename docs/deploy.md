@@ -123,6 +123,26 @@ The API server posts `audit.k8s.io/v1` EventLists to the collector. The collecto
 
    The log backend and the webhook backend can run together.
 
+4. Optional: have the collector accept no caller but the API server. Without this step anyone who reaches the port can post events, which can make an unused permission read `Used`. Sign a client certificate (`extendedKeyUsage = clientAuth`) with a CA of its own, not with the cluster's, whose certificates many clients hold. Name both files in the kubeconfig of every API server first:
+
+   ```yaml
+   users:
+     - name: kube-apiserver
+       user:
+         client-certificate: /etc/kubernetes/pki/kuberbacguard-client.crt
+         client-key: /etc/kubernetes/pki/kuberbacguard-client.key
+   ```
+
+   Then give the collector the CA:
+
+   ```bash
+   kubectl -n kuberbacguard create secret generic kbg-webhook-client-ca --from-file=ca.crt=client-ca.crt
+   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard -n kuberbacguard --reuse-values \
+     --set webhook.tls.clientCASecret.name=kbg-webhook-client-ca
+   ```
+
+   The collector reads the CA again when the Secret changes. To replace it, put the old and the new CA in the one file until every API server has a new certificate. The API server reads its kubeconfig only at start. A caller without a valid certificate fails the TLS handshake, which [a metric counts](#metrics), and its events are lost once it gives up.
+
 Why a NodePort on `127.0.0.1`: the API server runs on the host network of each control-plane node, where it cannot resolve Service names. kube-proxy in iptables mode answers NodePorts on loopback (`route_localnet`), so the same kubeconfig works on every server, wherever the collector pod is scheduled. kube-proxy in IPVS or nftables mode does not answer on loopback: point the kubeconfig at the node's own IP instead and add that IP to the certificate.
 
 The API server retries a failed batch for about 90 seconds, then drops it. A collector that starts more than a minute after its last stored event records a gap, which the report lists under Confidence. Batches the API server drops for other reasons (its buffer overflowing) are visible only in its own `apiserver_audit_error_total` metric.
@@ -816,7 +836,7 @@ Every mode serves `/metrics` and `/healthz` on port 9090 (Service `<release>-kub
 | `kuberbacguard_pending_keys` | accesses held in memory until the next commit |
 | `kuberbacguard_rbac_reads_total{result}` | reads of the cluster's RBAC, one at start and one at every `--snapshot-refresh`, by what they did to its history: `folded` (something changed, or nobody read for longer than 3.5 refreshes), `unchanged`, `dropped` (another collector of the cluster read later), or `failed`: the RBAC could not be listed, or the history could not be stored, as the log says |
 | `kuberbacguard_webhook_batches_total{code}` | webhook answers by HTTP status; `429` means the collector was busy |
-| `kuberbacguard_webhook_tls_handshake_errors_total` | webhook connections whose TLS handshake failed: a caller that does not trust the certificate (wrong CA, or a name the certificate lacks) or speaks plain HTTP. A connection closed before its handshake began is not counted |
+| `kuberbacguard_webhook_tls_handshake_errors_total` | webhook connections whose TLS handshake failed: a caller that does not trust the certificate (wrong CA, or a name the certificate lacks), has no certificate of the client CA where one is set, or speaks plain HTTP. A connection closed before its handshake began is not counted |
 | `kuberbacguard_webhook_certificate_expiry_timestamp_seconds` | webhook with TLS: when the served certificate expires; updated when a renewed one is loaded |
 | `kuberbacguard_source_requests_total{code}` | eks: `FilterLogEvents` calls by result: `ok`, a throttling or server error code, `transport`, `error` |
 | `kuberbacguard_source_lag_seconds` | eks: how far the head pass trails the log's clock; about `--settle` while it keeps up. Absent in other modes and before the first search |
@@ -832,7 +852,7 @@ groups:
       - alert: KubeRBACGuardWebhookTLSFailing
         expr: increase(kuberbacguard_webhook_tls_handshake_errors_total[10m]) > 0
         annotations:
-          summary: An audit webhook caller fails the TLS handshake; check the CA and server address in its kubeconfig.
+          summary: An audit webhook caller fails the TLS handshake; check the CA, server address and client certificate in its kubeconfig.
       - alert: KubeRBACGuardWebhookCertificateExpiring
         expr: kuberbacguard_webhook_certificate_expiry_timestamp_seconds - time() < 7 * 86400
 ```
