@@ -98,6 +98,12 @@ const quietMsg = "no audit record was written: the API server was stopped or was
 // after the store waited for the lock, before the collector stops.
 const maxBusyFlushes = 3
 
+// maxBackdate is how long before the start of the window a record may be
+// dated and still move that start. The records of one log are seconds to
+// minutes out of order. One dated earlier than that vouches for no time
+// between.
+const maxBackdate = 10 * time.Minute
+
 // readTimeout bounds one read of the cluster's RBAC, and one of its
 // workloads. The source starts only after the first.
 const readTimeout = 2 * time.Minute
@@ -115,6 +121,10 @@ type Collector struct {
 	named      map[[2]string]time.Time
 	patterns   []rbac.NamedResource
 	lastEvent  time.Time
+	// opened is the start of the stored window when the run began, or the
+	// first record of a run that found none.
+	opened     time.Time
+	backdated  bool // a record dated before the window was logged
 	clusterUID string
 	// noHistory is the last error of the history that was logged. Only
 	// refreshSnapshot uses it, without the lock.
@@ -237,7 +247,7 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	}
 
 	c.mu.Lock()
-	c.lastEvent = stored.End
+	c.lastEvent, c.opened, c.backdated = stored.End, stored.Start, false
 	c.named = map[[2]string]time.Time{}
 	for _, n := range stored.NamedResources {
 		c.named[[2]string{n.APIGroup, n.Resource}] = n.Since
@@ -351,16 +361,7 @@ func (c *Collector) emit(ctx context.Context, ev *auditv1.Event, cursor rbac.Cur
 		if silent := at.Sub(c.lastEvent); c.cfg.QuietGap > 0 && !c.lastEvent.IsZero() && silent >= c.cfg.QuietGap {
 			c.recordQuiet(ctx, at)
 		}
-		c.delta.Start = earliest(c.delta.Start, at)
-		c.delta.End = latest(c.delta.End, at)
-		c.lastEvent = latest(c.lastEvent, at)
-		if class := rbac.ClassOf(ev.Verb); class != "" {
-			s, ok := c.delta.Seen[class]
-			if !ok {
-				s.First = at
-			}
-			c.delta.Seen[class] = rbac.Span{First: earliest(s.First, at), Last: latest(s.Last, at)}
-		}
+		c.widen(at, rbac.ClassOf(ev.Verb))
 	}
 	if ev.Annotations[audit.TruncatedAnnotation] != "" {
 		c.delta.EventsTruncated++
@@ -404,6 +405,33 @@ func (c *Collector) emit(ctx context.Context, ev *auditv1.Event, cursor rbac.Cur
 	}
 	c.cfg.Observer.PendingKeys(len(c.usage))
 	return nil
+}
+
+// widen makes the window hold a record of class written at at. One dated long
+// before the window opened does not: its usage counts, but it does not make
+// the log cover the time since.
+func (c *Collector) widen(at time.Time, class string) {
+	if c.opened.IsZero() {
+		c.opened = at
+	}
+	if at.Before(c.opened.Add(-maxBackdate)) {
+		if !c.backdated {
+			c.backdated = true
+			c.cfg.Logf("a record is dated %s, before the window's start at %s: such records add usage and do not move the start", stamp(at), stamp(c.opened))
+		}
+		return
+	}
+	c.delta.Start = earliest(c.delta.Start, at)
+	c.delta.End = latest(c.delta.End, at)
+	c.lastEvent = latest(c.lastEvent, at)
+	if class == "" {
+		return
+	}
+	s, ok := c.delta.Seen[class]
+	if !ok {
+		s.First = at
+	}
+	c.delta.Seen[class] = rbac.Span{First: earliest(s.First, at), Last: latest(s.Last, at)}
 }
 
 // recordQuiet records the silence before a record written at at, which the
