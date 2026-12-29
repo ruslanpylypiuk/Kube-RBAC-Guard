@@ -300,16 +300,16 @@ export function search(nodes, query) {
 /* Where a subject's requests are kept: per binding and rule, as the server folded them. */
 export const useKey = (subject, binding, ruleIndex) => `${subjectKey(subject)}|${bindingKey(binding)}|${ruleIndex}`;
 const usesBy = list => new Map((list || []).map(u => [useKey(u.subject, u.binding, u.ruleIndex), u.observed]));
-/* Whether permission p, as a rule grants it, allowed the request o: a * or a resource/* pattern covers it. */
+/* Whether permission p, as a rule grants it, allowed the request o, as RBAC matches: pods/* is no pattern to it. */
 export function covers(p, o) {
   if (p.verb !== '*' && p.verb !== o.verb) return false;
   if (p.nonResourceURL || o.nonResourceURL) {
     const url = p.nonResourceURL || '';
-    return !!o.nonResourceURL && (url === '*' || url === o.nonResourceURL || (url.endsWith('*') && o.nonResourceURL.startsWith(url.slice(0, -1))));
+    return !!o.nonResourceURL && (url === '*' || url === o.nonResourceURL || (url.endsWith('*') && o.nonResourceURL.startsWith(url.replace(/\*+$/, ''))));
   }
   if (p.apiGroup !== '*' && p.apiGroup !== o.apiGroup) return false;
-  const [res, sub] = o.resource.split('/');
-  return p.resource === '*' || p.resource === o.resource || p.resource === res + '/*' || (!!sub && p.resource === '*/' + sub);
+  const sub = o.resource.split('/')[1];
+  return p.resource === '*' || p.resource === o.resource || (!!sub && p.resource === '*/' + sub);
 }
 /* The latest of when the requests were last seen, or null. */
 export const lastSeen = list => (list || []).reduce((at, o) => !at || o.lastSeen > at ? o.lastSeen : at, null);
