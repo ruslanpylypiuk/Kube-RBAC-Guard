@@ -79,7 +79,7 @@ A file source that finds its log replaced knows that lines were lost and not whe
 
 The window keeps, in `Seen`, the first and last event time of each tracked class: `get`, `list`, and `watch` requests (`rbac.ClassOf`).
 
-A managed platform can leave a whole kind of request out of the log. If the window never saw a single `list` from anyone, then "no `list` on secrets was recorded" proves nothing about secrets. On a platform where this can happen, the analysis makes every permission of an unseen class `Unobservable` (`silences` in [`internal/analyze/tables.go`](../../internal/analyze/tables.go)). Today that platform list holds EKS only.
+An audit policy, or a managed platform, can leave a whole kind of request out of the log. If the window never saw a single `list` from anyone, then "no `list` on secrets was recorded" proves nothing about secrets. So the analysis makes every permission of an unseen class `Unobservable`, whatever the source (`silences` in [`internal/analyze/tables.go`](../../internal/analyze/tables.go)). A silence of a class inside the window is a class gap, which only the EKS source records.
 
 ## Settled time
 

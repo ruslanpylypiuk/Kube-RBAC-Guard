@@ -106,7 +106,7 @@ Two details show how the tables stay narrow, so that they do not turn everything
 `silences` in `tables.go` handles a log that delivers most requests and silently lacks one kind.
 
 - A class gap that a source recorded inside the window makes every permission with that verb `Unobservable`, with the gap's times in the reason.
-- On a platform that can drop a class (`classTracked`, today EKS), a class with no event at all in the window does the same.
+- A class with no event at all in the window, from anyone, does the same, whatever the source. An audit policy can log writes alone, or leave out watches, and a managed platform can drop a kind of request. The report then also warns first (`unseenWarning` in [`internal/report/report.go`](../../internal/report/report.go)). In a quiet cluster with a short window it can be that nobody made such a request. The log cannot tell the two apart.
 
 A `*` verb is marked for the missing verb only (`silenceSpots`).
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -21,6 +22,7 @@ func viewOf(t *testing.T, window string) map[string]any {
 		t.Fatal(err)
 	}
 	w.Cluster, w.Start, w.End = "kind", t0, t0.Add(time.Hour)
+	w = rbactest.Heard(w)
 	path := filepath.Join(t.TempDir(), "kbg.db")
 	st, err := store.Open(path)
 	if err != nil {

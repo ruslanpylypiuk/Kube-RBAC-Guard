@@ -16,7 +16,7 @@ import (
 var start = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 func window() rbac.Window {
-	return rbac.Window{Cluster: "c", Start: start, End: start.Add(24 * time.Hour), EventsSeen: 1}
+	return rbactest.Heard(rbac.Window{Cluster: "c", Start: start, End: start.Add(24 * time.Hour), EventsSeen: 1})
 }
 
 func sa(ns, name string) rbac.Subject {

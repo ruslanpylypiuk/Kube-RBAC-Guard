@@ -12,6 +12,11 @@
   "sources": [
    "file:/var/log/kubernetes/audit.log"
   ],
+  "seen": {
+   "verb:get": {"first": "2026-12-01T00:00:00Z", "last": "2026-12-08T00:00:00Z"},
+   "verb:list": {"first": "2026-12-01T00:00:00Z", "last": "2026-12-08T00:00:00Z"},
+   "verb:watch": {"first": "2026-12-01T00:00:00Z", "last": "2026-12-08T00:00:00Z"}
+  },
   "namedResources": [
    {
     "apiGroup": "",

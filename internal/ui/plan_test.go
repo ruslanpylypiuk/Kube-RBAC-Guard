@@ -32,7 +32,7 @@ func planInputs(t *testing.T, end time.Time, usage ...rbac.Usage) Inputs {
 		t.Fatal(err)
 	}
 	return Inputs{Cluster: "kind", Snapshot: snap, Usage: usage, Workloads: []kube.Workload{}, At: end,
-		Window: rbac.Window{Cluster: "kind", Start: t0, End: end, EventsSeen: int64(len(usage)), EventsCounted: int64(len(usage))}}
+		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: end, EventsSeen: int64(len(usage)), EventsCounted: int64(len(usage))})}
 }
 
 func planURL(subject, idle string) string {
@@ -156,7 +156,7 @@ func TestPlanBeforeAnythingIsCounted(t *testing.T) {
 		error  string
 	}{
 		{rbac.Window{Cluster: "kind"}, "no plan: no request has been recorded yet"},
-		{rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 20, EventsUndecided: 20}, "no plan: none of the 20 events"},
+		{rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 20, EventsUndecided: 20}), "no plan: none of the 20 events"},
 	} {
 		s, _ := newServer(auth.None{}, static(Inputs{Cluster: "kind", Window: c.window, Workloads: []kube.Workload{}, At: t0}))
 		w := get(s.Handler(), planURL(excessSA.String(), ""))

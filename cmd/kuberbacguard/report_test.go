@@ -404,8 +404,11 @@ func TestSuggestedMaxAuditLagIsAccepted(t *testing.T) {
 // changesLine is the confidence line added since the sums below were taken.
 var changesLine = regexp.MustCompile(`,?\n[ -]*"?A grant whose role or binding last changed inside the window.*#when-a-grant-last-changed"?`)
 
+// seenField is what the fixture's window gained since then.
+var seenField = regexp.MustCompile(`(?s),\n    "seen": \{.*?\n    \}`)
+
 // lagSum is the sum of the JSON and the Markdown report at the clock at,
-// without changesLine.
+// without changesLine and seenField.
 func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
 	t.Helper()
 	var all []byte
@@ -417,7 +420,7 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 		if !changesLine.MatchString(out) {
 			t.Errorf("the %s report does not say which changes are missed", format)
 		}
-		all = append(all, changesLine.ReplaceAllString(out, "")...)
+		all = append(all, seenField.ReplaceAllString(changesLine.ReplaceAllString(out, ""), "")...)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(all))[:24]
 }

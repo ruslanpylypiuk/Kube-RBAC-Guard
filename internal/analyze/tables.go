@@ -162,11 +162,6 @@ var platformRows = []struct {
 
 var platformNames = map[string]string{"eks:": "EKS"}
 
-// classTracked are the platforms whose policy or settings can leave a class
-// of request (rbac.Classes) out of the log while the rest arrives, so a class
-// never seen in the window is Unobservable there.
-var classTracked = []string{"eks:"}
-
 // platformSpots explains why the window's platforms never log some requests
 // of t, a tuple of g, and which.
 func platformSpots(g rbac.Grant, t tuple, platforms []string) []spot {
@@ -278,9 +273,10 @@ func urlsMeet(rule, row string) bool {
 type silence struct{ verb, why string }
 
 // silences lists the classes the window cannot vouch for: a class gap a
-// source recorded inside the window, or, on a platform that can drop a
-// class, a class with no event inside it.
-func silences(w rbac.Window, platforms []string) []silence {
+// source recorded inside the window, and a class with no event inside it. A
+// running cluster reads all the time, so a log that shows none of a class
+// more likely leaves it out, by its audit policy or on the way.
+func silences(w rbac.Window) []silence {
 	var out []silence
 	for _, g := range w.Gaps {
 		if g.Class != "" && g.Overlaps(w.Start, w.End) {
@@ -289,14 +285,8 @@ func silences(w rbac.Window, platforms []string) []silence {
 				" to " + g.To.UTC().Format(time.RFC3339) + " while other requests were"})
 		}
 	}
-	if !slices.ContainsFunc(platforms, func(p string) bool { return slices.Contains(classTracked, p) }) {
-		return out
-	}
-	for _, class := range rbac.Classes {
-		if s, ok := w.Seen[class]; !ok || s.Last.Before(w.Start) {
-			verb := strings.TrimPrefix(class, "verb:")
-			out = append(out, silence{verb, "no " + verb + " request was recorded in the window, so the log may not deliver them"})
-		}
+	for _, verb := range w.Unseen() {
+		out = append(out, silence{verb, "no " + verb + " request was recorded in the window from anyone, so the audit policy or the log's delivery may leave them out"})
 	}
 	return out
 }
