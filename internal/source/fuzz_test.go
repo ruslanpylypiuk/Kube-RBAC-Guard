@@ -41,7 +41,7 @@ func FuzzFileResume(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	ino := []byte(strconv.FormatUint(inode(fi), 10))
+	ino := []byte(strconv.FormatUint(inode("", fi), 10))
 
 	f.Fuzz(func(t *testing.T, position []byte) {
 		position = bytes.ReplaceAll(position, []byte("INODE"), ino)

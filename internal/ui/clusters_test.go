@@ -59,8 +59,8 @@ func (ft *fleetTest) collect(t *testing.T, name string, end time.Time) {
 	excess := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}
 	u := use(excess, "get", "pods", "demo")
 	u.Cluster, u.FirstSeen, u.LastSeen = name, end.Add(-time.Hour), end.Add(-time.Hour)
-	if err := st.Flush(context.Background(), []rbac.Usage{u}, rbac.Window{Cluster: name, Start: end.Add(-72 * time.Hour), End: end,
-		EventsSeen: 2, EventsCounted: 2, Sources: []string{"audit.log"}}, rbac.Cursor{Source: "a"}); err != nil {
+	if err := st.Flush(context.Background(), []rbac.Usage{u}, rbactest.Heard(rbac.Window{Cluster: name, Start: end.Add(-72 * time.Hour), End: end,
+		EventsSeen: 2, EventsCounted: 2, Sources: []string{"audit.log"}}), rbac.Cursor{Source: "a"}); err != nil {
 		t.Fatal(err)
 	}
 }

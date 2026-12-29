@@ -54,6 +54,14 @@ check "webhook NodePort is 30443" \
 	test "$(yq 'select(.kind == "Service" and .spec.type == "NodePort") | .spec.ports[0].nodePort' <<<"$hook")" = 30443
 check "webhook without TLS or insecureHTTP is refused" \
 	bash -c "! helm template kbg '$CHART' --set mode=webhook >/dev/null 2>&1"
+check "webhook asks for no client certificate by default" bash -c "! grep -q client-ca <<<\"\$1\"" _ "$hook"
+check "webhook.tls.clientCASecret is mounted and passed" \
+	test "$(helm template kbg "$CHART" --set mode=webhook --set webhook.tls.secretName=s --set webhook.tls.clientCASecret.name=c --set webhook.tls.clientCASecret.key=k |
+		yq -N -o=json -I=0 '.spec.template.spec | [.volumes[] | select(.name == "client-ca") | .secret, .containers[0].args[] | select(test("client-ca")),
+			(.containers[0].volumeMounts[] | select(.name == "client-ca") | .mountPath)] | select(length > 0)')" = \
+	'[{"secretName":"c","items":[{"key":"k","path":"ca.crt"}]},"--tls-client-ca-file=/etc/kuberbacguard/client-ca/ca.crt","/etc/kuberbacguard/client-ca"]'
+check "webhook.tls.clientCASecret without TLS is refused" \
+	bash -c "helm template kbg '$CHART' --set mode=webhook --set webhook.insecureHTTP=true --set webhook.tls.clientCASecret.name=c 2>&1 | grep -q 'needs webhook.tls.secretName'"
 check "an unknown mode is refused" bash -c "! helm template kbg '$CHART' --set mode=both >/dev/null 2>&1"
 
 # eks: one non-root replica reading CloudWatch Logs; no host path, webhook
@@ -141,6 +149,9 @@ check "proxy mode trusting addresses beyond loopback needs networkPolicy" \
 	bash -c "helm template kbg '$CHART' --set ui.enabled=true --set ui.auth.mode=proxy --set 'ui.auth.proxy.trustedCIDRs[0]=10.0.5.7/32' 2>&1 |
 		grep -q 'needs networkPolicy.enabled'"
 check "a refresh that is not a duration is refused" bash -c "! helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=often >/dev/null 2>&1"
+check "ui.maxRBACAge is passed when set, for a refresh above 15m" bash -c "! grep -q -- --max-rbac-age <<<\"\$1\" &&
+	helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=30m --set ui.maxRBACAge=1h | grep -q -- '\"--max-rbac-age=1h\"' &&
+	! helm template kbg '$CHART' --set ui.enabled=true --set ui.maxRBACAge=long >/dev/null 2>&1" _ "$ui_none"
 check "UI ClusterRole adds reads of pods, replicasets, jobs only" \
 	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]},{"apiGroups":[""],"resources":["pods"],"verbs":["list"]},{"apiGroups":["apps"],"resources":["replicasets"],"verbs":["list"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["list"]}]'
 others=$(for out in "$file" "$hook" "$eks" "$ui_none" "$ui_basic" "$ui_oidc"; do

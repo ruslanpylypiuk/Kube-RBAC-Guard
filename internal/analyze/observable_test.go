@@ -186,7 +186,7 @@ func TestWindowShorterThanIdleIsUnobservable(t *testing.T) {
 // Unobservable; with no carrier request the check did not run, and Unused
 // stands.
 func TestCarriedChecksFollowTheirCarrier(t *testing.T) {
-	const certs = "certificates.k8s.io"
+	const certs, dra = "certificates.k8s.io", "resource.k8s.io"
 	x, node := sa("a", "x"), rbac.Subject{Kind: rbac.KindUser, Name: "system:node:n1"}
 	write := use(x, "create", "", "pods", "a")
 	csr := func(verb, group string) rbac.Usage {
@@ -227,6 +227,18 @@ func TestCarriedChecksFollowTheirCarrier(t *testing.T) {
 			[]rbac.Usage{use(x, "update", "", "endpoints", "a")}, rbac.Unobservable, "OpenShift's RestrictedEndpointsAdmission", ""},
 		{"restricted endpoints, only services written", saSubject("a", "x"), "", rule("create", "", "endpoints/restricted"),
 			[]rbac.Usage{use(x, "update", "", "services", "a")}, rbac.Unused, "", ""},
+		{"claim binding, the claim's status updated", saSubject("a", "x"), "", rule("update", dra, "resourceclaims/binding"),
+			[]rbac.Usage{use(x, "update", dra, "resourceclaims/status", "a")}, rbac.Unobservable, "status.allocation or status.reservedFor", ""},
+		{"claim binding, the claim's status patched", saSubject("a", "x"), "", rule("patch", dra, "resourceclaims/binding"),
+			[]rbac.Usage{use(x, "patch", dra, "resourceclaims/status", "a")}, rbac.Unobservable, "status.allocation or status.reservedFor", ""},
+		{"claim binding, the check has the verb of the request", saSubject("a", "x"), "", rule("patch", dra, "resourceclaims/binding"),
+			[]rbac.Usage{use(x, "update", dra, "resourceclaims/status", "a")}, rbac.Unused, "", ""},
+		{"claim binding, only a claim updated", saSubject("a", "x"), "", rule("update", dra, "resourceclaims/binding"),
+			[]rbac.Usage{use(x, "update", dra, "resourceclaims", "a")}, rbac.Unused, "", ""},
+		{"any verb on a claim's drivers", saSubject("a", "x"), "", rule("*", dra, "resourceclaims/driver"),
+			[]rbac.Usage{use(x, "patch", dra, "resourceclaims/status", "a")}, rbac.Unobservable, "arbitrary-node:patch is checked by the API server", ""},
+		{"any verb on a claim's drivers, no status written", saSubject("a", "x"), "", rule("*", dra, "resourceclaims/driver"),
+			[]rbac.Usage{use(x, "get", dra, "resourceclaims", "a")}, rbac.Unused, "", ""},
 		{"node client CSR", nodes, "", rule("create", certs, "certificatesigningrequests/nodeclient"),
 			[]rbac.Usage{csr("create", "system:nodes")}, rbac.Unobservable, "SubjectAccessReview", ""},
 		{"self node client CSR", nodes, "", rule("create", certs, "certificatesigningrequests/selfnodeclient"),
