@@ -8,6 +8,19 @@
 kuberbacguard <command> [flags]
 ```
 
+## demo
+
+Report on a built-in sample cluster, or show it in the web UI with --serve. [See a sample report](../getting-started.md#see-a-sample-report) says what to look for.
+
+<div class="kbg-flags" markdown>
+
+| Flag | Default | Description |
+|---|---|---|
+| `--listen string` | `127.0.0.1:8080` | With `--serve`: loopback address for the web UI |
+| `--serve` | | Open the sample cluster in the web UI instead of printing its report |
+
+</div>
+
 ## collect
 
 Read the audit log and record which permissions each subject used. [Turn on the audit log](../getting-started.md#turn-on-the-audit-log) and the [deployment guide](../deploy.md) show it in use.

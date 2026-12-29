@@ -33,7 +33,11 @@ The image is a static binary on `gcr.io/distroless/static-debian12:nonroot` (for
 
 ## Verify a release
 
-Releases from 0.3.0 on push three things to GHCR next to the image: a keyless cosign signature, a GitHub artifact attestation of its build provenance, and one of its SPDX SBOM. Each is tied to the release workflow running at the release's tag. Check them with the GitHub CLI and cosign 3 or later:
+Everything a release signs is tied to the release workflow running at the release's tag. The commands below need the GitHub CLI and cosign 3 or later.
+
+### The image
+
+Releases from 0.3.0 on push three things to GHCR next to the image: a keyless cosign signature, a GitHub artifact attestation of its build provenance, and one of its SPDX SBOM.
 
 ```bash
 VERSION=0.3.0 # 0.3.0 or later
@@ -56,6 +60,29 @@ cosign verify "$IMAGE" \
 ```
 
 All three name the multi-arch image index, the digest the tag points to. The SBOM lists the linux/amd64 image; the arm64 image is built from the same modules.
+
+### The binaries
+
+Releases after 0.3.0 attach an archive for each of Linux and macOS on amd64 and arm64 and for Windows on amd64, and `checksums.txt` with their SHA-256 sums. A keyless cosign signature, `checksums.txt.sigstore.json`, covers that file and so every archive in it. Each file has a build provenance attestation as well.
+
+```bash
+VERSION=0.4.0 # later than 0.3.0
+FILE=kuberbacguard_${VERSION}_linux_amd64.tar.gz
+WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
+gh release download "v$VERSION" --repo ruslanpylypiuk/Kube-RBAC-Guard --pattern "$FILE" --pattern 'checksums.txt*'
+
+# Signature of the checksums, then the archive's checksum
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/$WORKFLOW@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+grep " $FILE\$" checksums.txt | sha256sum -c
+
+# Build provenance
+gh attestation verify "$FILE" --repo ruslanpylypiuk/Kube-RBAC-Guard \
+  --signer-workflow "$WORKFLOW" --source-ref "refs/tags/v$VERSION"
+```
+
+`hack/release-binaries.sh <version> <directory>` builds the same archives from the tag's commit, with the Go version of the release.
 
 ## Upgrade the chart
 
@@ -868,7 +895,9 @@ groups:
 
 ## Releasing
 
-1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide. Add the release to [`CHANGELOG.md`](../CHANGELOG.md).
+1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide. Set `VERSION` in the install commands of the README, [Quick start](getting-started.md#install), the site's home page and [The binaries](#the-binaries), and drop the notes there that name the first release after 0.3.0. Add the release to [`CHANGELOG.md`](../CHANGELOG.md).
 2. After that is merged, tag the commit on `main`: `git tag -a v0.3.0 -m v0.3.0 && git push origin v0.3.0`.
 
-The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image with its [signature and attestations](#verify-a-release), the chart and a GitHub release.
+The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image with its [signature and attestations](#verify-a-release), the chart and a GitHub release. The release holds the chart, the [binaries](#the-binaries), and `rbac-guard.yaml`, the manifest of the krew plugin with the checksums of that release filled in from [`plugins/rbac-guard.yaml`](../plugins/rbac-guard.yaml).
+
+The workflow does not send the plugin to krew. To publish or update it, copy the release's `rbac-guard.yaml` to `plugins/rbac-guard.yaml` in a fork of [krew-index](https://github.com/kubernetes-sigs/krew-index), and open a pull request there. Once the first one is merged, drop "after the plugin is accepted" from the README and the quick start.

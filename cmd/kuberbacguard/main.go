@@ -18,6 +18,7 @@ import (
 const usage = `usage: kuberbacguard <command> [flags]
 
 commands:
+  demo      report on a built-in sample cluster, or show it in the web UI with --serve
   collect   read the audit log and record which permissions each subject used
   report    compare recorded usage with the cluster's RBAC
   generate  least-privilege roles and bindings for an identity, and the steps to move it to them
@@ -59,6 +60,8 @@ func run() int {
 
 	var err error
 	switch os.Args[1] {
+	case "demo":
+		err = runDemo(ctx, os.Args[2:], os.Stdout)
 	case "collect":
 		err = runCollect(ctx, os.Args[2:])
 	case "report":
