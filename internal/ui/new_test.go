@@ -196,6 +196,27 @@ out(M.groupRows(binding).map(r => [...r.names, r.verbs[0].verdict, r.verbs[0].fr
 	}
 }
 
+// The order of a role's rules does not decide how a verb of the chain reads: a
+// permission to remove shows even when another rule grants it unobservably.
+func TestModelGroupsRulesInAnyOrder(t *testing.T) {
+	var got map[string][]string
+	runModel(t, struct{}{}, `const p = { Used: { verdict: 'Used', count: 1 }, Unused: { verdict: 'Unused' }, Excepted: { verdict: 'Excepted', exception: 'e' },
+  Unobservable: { verdict: 'Unobservable', reason: 'the kubelet checks it' }, New: { verdict: 'Unobservable', reason: 'new', heldSince: { at: '2026-12-14T09:00:00Z', by: 'read' } } };
+const read = (...keys) => { const v = M.groupRows({ binding: { kind: 'RoleBinding', name: 'b' }, role: { kind: 'Role', name: 'r' },
+  rules: keys.map(k => ({ permissions: [{ verb: 'get', apiGroup: '', resource: 'secrets', ...p[k] }] })) })[0].verbs[0]; return v.verdict + (v.fresh ? ' new' : ''); };
+const pairs = Object.keys(p).flatMap((a, i, all) => all.slice(i + 1).map(b => [a, b]));
+out(Object.fromEntries(pairs.map(([a, b]) => [a + ' ' + b, [read(a, b), read(b, a)]])));`, &got)
+	for pair, want := range map[string]string{
+		"Used Unused": "Used", "Used Excepted": "Used", "Used Unobservable": "Used", "Used New": "Used",
+		"Unused Excepted": "Unused", "Unused Unobservable": "Unused", "Unused New": "Unused",
+		"Excepted Unobservable": "Unobservable", "Excepted New": "Unobservable new", "Unobservable New": "Unobservable",
+	} {
+		if !slices.Equal(got[pair], []string{want, want}) {
+			t.Errorf("%s: reads %q in the two orders, want %s", pair, got[pair], want)
+		}
+	}
+}
+
 // The panel says of a new permission since when and until when, offers to
 // except the unused ones beside it only, and keeps it in the narrowed rule.
 func TestPanelTellsWhatIsNew(t *testing.T) {

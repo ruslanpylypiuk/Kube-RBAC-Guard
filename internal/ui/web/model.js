@@ -223,8 +223,9 @@ export function permissionsText(permissions, max = 3) {
 }
 
 /* One row per set of resources that share an API group and the same verdict and danger for every verb. A verb granted by
-   several rules reads used if any used it, else never used if any left it unexcepted. Each verb keeps refs, [rule, permission]
-   indexes into the binding of its never-used permissions, which are what excepting it covers, and its newOf. */
+   several rules reads as the first of VERDICTS that one of them has. Each verb keeps refs, [rule, permission] indexes into
+   the binding of its never-used permissions, which are what excepting it covers, and its newOf. */
+const VERDICTS = ['Used', 'Unused', 'Unobservable', 'Excepted'];
 export function groupRows(binding) {
   const managed = managedBinding(binding);
   const resources = new Map();
@@ -238,8 +239,8 @@ export function groupRows(binding) {
     else {
       seen.count += p.count || 0;
       seen.refs = seen.refs.concat(refs);
-      if (p.verdict === 'Used' || (p.verdict === 'Unused' && seen.verdict === 'Excepted')) seen.verdict = p.verdict;
-      if (p.verdict === 'Used' || p.verdict === 'Unobservable') seen.fresh = seen.fresh && fresh && [seen.fresh, fresh].sort(byLatest)[0];
+      if (VERDICTS.indexOf(p.verdict) < VERDICTS.indexOf(seen.verdict)) { seen.verdict = p.verdict; seen.fresh = fresh; }
+      else if (p.verdict === seen.verdict) seen.fresh = seen.fresh && fresh && [seen.fresh, fresh].sort(byLatest)[0];
       // a rule that names its objects is less dangerous than one that does not
       if (danger && (!seen.danger || danger.level === 'Critical')) seen.danger = danger;
     }
