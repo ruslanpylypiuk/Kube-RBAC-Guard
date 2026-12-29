@@ -54,7 +54,7 @@ check "webhook NodePort is 30443" \
 	test "$(yq 'select(.kind == "Service" and .spec.type == "NodePort") | .spec.ports[0].nodePort' <<<"$hook")" = 30443
 check "webhook without TLS or insecureHTTP is refused" \
 	bash -c "! helm template kbg '$CHART' --set mode=webhook >/dev/null 2>&1"
-check "webhook asks for no client certificate by default" bash -c '! grep -q client-ca <<<"$1"' _ "$hook"
+check "webhook asks for no client certificate by default" bash -c "! grep -q client-ca <<<\"\$1\"" _ "$hook"
 check "webhook.tls.clientCASecret is mounted and passed" \
 	test "$(helm template kbg "$CHART" --set mode=webhook --set webhook.tls.secretName=s --set webhook.tls.clientCASecret.name=c --set webhook.tls.clientCASecret.key=k |
 		yq -N -o=json -I=0 '.spec.template.spec | [.volumes[] | select(.name == "client-ca") | .secret, .containers[0].args[] | select(test("client-ca")),
