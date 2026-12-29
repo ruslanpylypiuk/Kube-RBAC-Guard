@@ -282,7 +282,7 @@ func (st *grantState) noteUpkeep(u rbac.Usage, upkeep map[rbac.AccessKey]uint8) 
 
 // noteApply records the create request that a patch may be. A server-side
 // apply creates the object when it is missing, after a second check for
-// create that has the object's name. Metadata does not tell an apply from
+// create that has the object's name. A usage row does not tell an apply from
 // another patch, and the 201 of one that created shows only in a window in
 // which the object was missing (createdObject in package audit).
 func (st *grantState) noteApply(u rbac.Usage) {

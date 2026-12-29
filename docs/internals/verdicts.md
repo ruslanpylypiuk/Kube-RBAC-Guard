@@ -177,7 +177,7 @@ Some requests happen rarely by design, and a healthy workload can go a whole win
 |---|---|---|
 | A `watch` on a resource | `list` on the same resource | Clients list before they watch, at startup and when a watch expires. A window with no restart shows the watch alone. Remove `list`, and the workload fails at its next restart |
 | A `get` and an `update` of the same object by the same subject | `create` on that resource | Leader election and create-or-update logic get an object, update it, and create it only when it is missing. Remove `create`, and the workload fails the next time the object is deleted or the cluster is rebuilt |
-| A `patch` of an object | `create` on that resource, under the object's name | A server-side apply is a `patch` that creates the object when it is missing, after a second check for `create`. `kubectl apply`, Helm and `CreateOrPatch` get the object and then create or patch it. The log at Metadata level does not tell an apply from another patch, so any patch counts |
+| A `patch` of an object | `create` on that resource, under the object's name | A server-side apply is a `patch` that creates the object when it is missing, after a second check for `create`. `kubectl apply`, Helm and `CreateOrPatch` get the object and then create or patch it. The recorded usage does not tell an apply from another patch, so any patch counts |
 
 An implied permission reads `Unobservable` with that explanation (`impliedReasons`), and a narrowed rule keeps it.
 
