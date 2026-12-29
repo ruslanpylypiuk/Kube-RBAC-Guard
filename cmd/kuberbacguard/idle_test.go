@@ -175,7 +175,7 @@ func TestIdleReadsAsThePageByTheHistory(t *testing.T) {
 			}
 			line := ""
 			if preset == "" {
-				line = "1 permission reads Unobservable because its role or binding was created or changed inside the 30d window. " +
+				line = "1 permission reads Unobservable because its role, binding or ServiceAccount was created or changed inside the 30d window. " +
 					"A report without --idle reads the whole window, where that never ends: pass --idle 168h to judge the last 7 days alone."
 			}
 			if got := strings.Join(youngLines(r), "\n"); got != line {
@@ -235,7 +235,7 @@ func readsAsThePage(t *testing.T, args []string) map[string]report.Report {
 // shows nothing Unused.
 func TestIdleJudgesTheLastDaysAlone(t *testing.T) {
 	// get and list for carol, and list for bob, who only gets
-	const line = "3 permissions read Unobservable because their role or binding was created or changed inside the 30d window. " +
+	const line = "3 permissions read Unobservable because their role, binding or ServiceAccount was created or changed inside the 30d window. " +
 		"A report without --idle reads the whole window, where that never ends: pass --idle 168h to judge the last 7 days alone."
 	for _, c := range []struct {
 		name       string

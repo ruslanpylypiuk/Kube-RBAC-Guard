@@ -83,7 +83,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 | `internal/audit` | Turning one audit event into access keys: stage pairing, the allow decision, impersonation, implied checks, and text escaping (`normalize.go`). Decoding a log line that was cut short (`decode.go`) | yes |
 | `internal/source` | Reading a log file, receiving webhook batches, or searching CloudWatch Logs, and producing `(event, cursor)` pairs | no |
 | `internal/collect` | The in-memory counts between flushes, the observation window delta, the flush schedule, and the commit a webhook waits for | no |
-| `internal/store` | Persisted counts, windows, cursors, exceptions, RBAC snapshots, and RBAC histories, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
+| `internal/store` | Persisted counts, windows, cursors, exceptions, RBAC snapshots, RBAC histories, and ServiceAccount creations, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
 | `internal/kube` | Listing RBAC objects from the API or reading them from a file. Listing pods and resolving each to its top owner | no |
 | `internal/analyze` | `Analyze` and `Generate`, and the tables that say what the audit log cannot show (`tables.go`) | yes |
 | `internal/risk` | The catalogue of dangerous permissions | yes |

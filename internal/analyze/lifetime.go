@@ -103,6 +103,7 @@ type dating struct {
 	// its subject for every rule, and a role of its rule for every binding.
 	subjects map[holding]claim
 	rules    map[rbac.RuleRef][]claim
+	births   map[rbac.Subject]time.Time
 }
 
 func newDating(s rbac.Snapshot, w rbac.Window, dates *rbac.History) *dating {
@@ -111,9 +112,12 @@ func newDating(s rbac.Snapshot, w rbac.Window, dates *rbac.History) *dating {
 		dates = &own
 	}
 	d := &dating{w: w, dates: *dates, objects: make(map[rbac.ObjectRef]lifetime, len(dates.Objects)),
-		subjects: map[holding]claim{}, rules: map[rbac.RuleRef][]claim{}}
+		subjects: map[holding]claim{}, rules: map[rbac.RuleRef][]claim{}, births: make(map[rbac.Subject]time.Time, len(dates.Births))}
 	for _, o := range dates.Objects {
 		d.objects[o.Ref] = lifetime{ObjectHistory: o}
+	}
+	for _, b := range dates.Births {
+		d.births[rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: b.Namespace, Name: b.Name}] = b.At
 	}
 	return d
 }
@@ -152,6 +156,19 @@ func (d *dating) creation(l lifetime) claim {
 		return claim{}
 	}
 	return claim{since: born, at: l.created, why: l.Ref.String() + " was created at " + stamp(l.created) + ", so it existed for only " + d.span(l.created)}
+}
+
+// birth claims what the log's record of the creation of s says of all it
+// holds. Without a record it claims nothing: the log may have missed it.
+func (d *dating) birth(s rbac.Subject) claim {
+	sa := s.Requester()
+	born, ok := d.births[sa]
+	since := rbac.Date{At: born, By: rbac.ByLog}
+	if !ok || !d.inside(since) {
+		return claim{}
+	}
+	return claim{since: since, at: born, why: string(sa.Kind) + " " + sa.Namespace + "/" + sa.Name + " was created at " + stamp(born) +
+		", so it existed for only " + d.span(born)}
 }
 
 // partial reports whether a date of l is of some of its atoms alone: a
@@ -250,7 +267,7 @@ func (l lifetime) dated(i int) rbac.Date {
 	return l.Dated[i].Since
 }
 
-// subject claims what g's binding says of its subject.
+// subject claims what g's binding, and the log, say of its subject.
 func (d *dating) subject(g rbac.Grant) claim {
 	k := holding{g.Binding, g.Subject}
 	c, ok := d.subjects[k]
@@ -265,7 +282,7 @@ func (d *dating) subject(g rbac.Grant) claim {
 	if g.Subject.Namespace != "" {
 		name = g.Subject.Namespace + "/" + name
 	}
-	c = d.claim(l, l.dated(i), i == 0, phrase{what: string(g.Subject.Kind) + " " + name, subject: true})
+	c = d.claim(l, l.dated(i), i == 0, phrase{what: string(g.Subject.Kind) + " " + name, subject: true}).and(d.birth(g.Subject))
 	d.subjects[k] = c
 	return c
 }

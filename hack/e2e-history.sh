@@ -127,6 +127,7 @@ sleep 5
 start() {
 	local log=$WORK/$1.log
 	metrics=""
+	: >"$log"
 	env -u PGPASSWORD "$BIN" collect --mode webhook --insecure-http --listen 127.0.0.1:0 --context "$CTX" --cluster "$CLUSTER" \
 		--snapshot-refresh 5s --metrics-listen 127.0.0.1:0 --db "$2" "${@:3}" >"$log" 2>&1 &
 	pid=$!
@@ -264,8 +265,8 @@ new=("$ROOT/charts/kuberbacguard" --set image.repository="${IMAGE%:*}" --set ima
 
 step "release $OLD_VERSION: its tables, its guide's logins, a collector and a central page"
 owner_starts "$OLD_IMAGE:$OLD_VERSION"
-# The guide of 0.3.0 had the same SQL and no table history.
-guide_sql "### A login for each component" | sed 's/, history//' | sql kuberbacguard
+# The guide of 0.3.0 had the same SQL and neither new table.
+guide_sql "### A login for each component" | sed 's/, history, births//' | sql kuberbacguard
 secrets "$COLLECT_NS"
 secrets "$CENTRAL_NS"
 k -n "$COLLECT_NS" create secret tls kbg-webhook-tls --cert="$WORK/.kind-webhook/tls.crt" --key="$WORK/.kind-webhook/tls.key" >/dev/null
@@ -315,7 +316,7 @@ pods() { k -n "$COLLECT_NS" get pod -l app.kubernetes.io/instance=kbg -o name | 
 [[ $(until_is 1 60 pods) == 1 ]] || fail "the collector of $OLD_VERSION does not stop"
 pod=$(k -n "$COLLECT_NS" get pod -l app.kubernetes.io/instance=kbg -o jsonpath='{.items[0].metadata.name}')
 errors=$(audit_errors)
-check "helm's notes name the grants" "$(grep -c 'GRANT .* ON history TO' "$WORK/upgrade-kbg.txt")" 2
+check "helm's notes name the grants" "$(grep -c 'GRANT .* ON history, births TO' "$WORK/upgrade-kbg.txt")" 2
 grant="GRANT SELECT, INSERT, UPDATE ON history TO krg_collector"
 
 # degraded checks a collector that keeps no history and does the rest.

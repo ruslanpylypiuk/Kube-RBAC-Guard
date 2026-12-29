@@ -364,9 +364,9 @@ names_grants() { # release, its flags...
 	local release=$1
 	shift
 	# shellcheck disable=SC2016
-	check "NOTES of an upgrade name the grants on history, those of an install do not ($release)" \
-		bash -c 'grep -q "GRANT SELECT, INSERT, UPDATE ON history TO krg_collector;" <<<"$1" && grep -q "GRANT SELECT ON history TO krg_report, krg_ui;" <<<"$1" &&
-			grep -q "publishSnapshot=true\|is collecting" <<<"$2" && ! grep -q history <<<"$2"' _ \
+	check "NOTES of an upgrade name the grants on the new tables, those of an install do not ($release)" \
+		bash -c 'grep -q "GRANT SELECT, INSERT, UPDATE ON history, births TO krg_collector;" <<<"$1" && grep -q "GRANT SELECT ON history, births TO krg_report, krg_ui;" <<<"$1" &&
+			grep -q "publishSnapshot=true\|is collecting" <<<"$2" && ! grep -q "history\|births" <<<"$2"' _ \
 		"$(notes_of --is-upgrade "$@")" "$(notes_of "$@")"
 }
 names_grants ha "${ha[@]}"

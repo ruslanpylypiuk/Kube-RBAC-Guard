@@ -162,6 +162,54 @@ func TestReportsGoByTheStoredHistory(t *testing.T) {
 	})
 }
 
+// What a ServiceAccount holds is as new as its creation in the log, whatever
+// the RBAC is read from, and a plan keeps it.
+func TestReportsGoByTheBirthOfAServiceAccount(t *testing.T) {
+	eachStore(t, func(t *testing.T, db string) {
+		end := time.Now()
+		seedStored(t, db, end, end)
+		w, err := store.Open(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		born := end.Add(-2 * time.Hour).UTC()
+		if err := w.RecordBirths(t.Context(), "fixture", "uid-a", []rbac.Birth{{Namespace: "demo", Name: "excess", At: born}}); err != nil {
+			t.Fatal(err)
+		}
+		why := "ServiceAccount demo/excess was created at " + born.Format(time.RFC3339) + ", so it existed for only 2h of the "
+		for from, args := range map[string][]string{"stored RBAC": {"--rbac", "stored"}, "a file": {"--snapshot-file", fixtureSnapshot}} {
+			out, err := runJSON("report", db, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r report.Report
+			if err := json.Unmarshal([]byte(out), &r); err != nil {
+				t.Fatal(err)
+			}
+			unused, used := ofPod(r, "create"), ofPod(r, "get")
+			if unused.Verdict != rbac.Unobservable || !strings.HasPrefix(unused.Reason, why) || unused.HeldSince != (rbac.Date{At: born, By: rbac.ByLog}) {
+				t.Errorf("%s: create pods: %+v, want Unobservable since %v", from, unused, born)
+			}
+			if used.Verdict != rbac.Used {
+				t.Errorf("%s: get pods: %+v, want Used", from, used)
+			}
+			if out, err = runJSON("generate", db, args...); err != nil {
+				t.Fatal(err)
+			}
+			var ps report.Plans
+			if err := json.Unmarshal([]byte(out), &ps); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range ps.Plans {
+				if p.Subject.Name == "excess" && len(p.Dropped) > 0 {
+					t.Errorf("%s: the plan drops %+v", from, p.Dropped)
+				}
+			}
+		}
+	})
+}
+
 // A window that begins after the collector's first read has nothing that rests
 // on the objects' own times.
 func TestReportOfAKnownWindowNamesNoDating(t *testing.T) {

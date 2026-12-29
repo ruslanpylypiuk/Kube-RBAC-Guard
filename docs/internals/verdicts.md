@@ -139,13 +139,16 @@ Three reasons can apply to every permission of a grant at once.
 
 A rule added to a role that is a year old is as new as a role created today. Kubernetes dates neither a rule nor a subject. It dates the object, in `creationTimestamp`, and the last write of each of the object's managers, in `managedFields`. So a collector keeps [the history of the cluster's RBAC](store.md#rbac-history): since when each role holds each permission, and each binding each subject.
 
-Every reader adds what it sees now to that history (`History.ReadBy` in [`internal/rbac/history.go`](../../internal/rbac/history.go)) and writes nothing. `dating` in [`internal/analyze/lifetime.go`](../../internal/analyze/lifetime.go) then gives each permission of a grant the latest of four dates: when the role was created, when the binding was created, since when the role holds the permission, and since when the binding holds the subject. A permission whose date is before the window's start is judged by its usage. Any other reads `Unobservable`, with the date in its reason and in `heldSince` of the JSON.
+A binding can also be older than the ServiceAccount it names. RBAC does not know that, but the audit log holds the request that created the ServiceAccount, so the collector keeps [the time of it](store.md#serviceaccount-creations).
+
+Every reader adds what it sees now to that history (`History.ReadBy` in [`internal/rbac/history.go`](../../internal/rbac/history.go)) and writes nothing. `dating` in [`internal/analyze/lifetime.go`](../../internal/analyze/lifetime.go) then gives each permission of a grant the latest of five dates: when the role was created, when the binding was created, since when the role holds the permission, since when the binding holds the subject, and when the log shows the subject created, if it is a ServiceAccount. A permission whose date is before the window's start is judged by its usage. Any other reads `Unobservable`, with the date in its reason and in `heldSince` of the JSON.
 
 | Inside the window | Reads `Unobservable` |
 |---|---|
 | A permission was first read in a role | That permission. The role's others are judged by their usage |
 | A subject was first read in a binding | What the binding gives that subject. Its other subjects are judged by their usage |
 | The role or the binding was created | All it grants |
+| The ServiceAccount was created, by the audit log | All that a binding gives it by name, whatever the age of the binding |
 | A label or an annotation was written, as a Helm upgrade does, or a rule or a subject was removed | Nothing |
 | The role or the binding was written while no collector read the cluster's RBAC, or it does not say when its rules or subjects were last written | All it grants |
 
@@ -156,6 +159,7 @@ Every reader adds what it sees now to that history (`History.ReadBy` in [`intern
 | `read` | The collector's read that found it new |
 | `unread` | The first read after a stretch that no collector read, in which the object changed or may have |
 | `own` | The object's own time: its creation, or `managedFields`. It is a whole second, and counts as the end of it |
+| `log` | The audit log's record of the creation of the ServiceAccount |
 | `reader` | None. The collector has not read it yet, because it came after the collector's last read |
 | `none` | None. Nothing dates the object |
 
@@ -172,7 +176,12 @@ While such a part is in the window, the report's `dating` holds the time of the 
 
 **Without a history,** as for RBAC from a file, or before a collector of this version has read the cluster, the object is dated as a whole. One new rule then makes every unused rule of its role `Unobservable`, and so does a new label. An object with no `managedFields`, or with no time on an entry that owns its `rules` or `subjects`, stays `Unobservable`. The first read of a collector dates such an object, and it is judged once the window starts after that read. Each unread stretch dates it again.
 
-**What no history shows.** A permission that was gone and back between two reads, 5 minutes apart by default, keeps its older date. So does a subject. A ServiceAccount or a namespace created after a binding that names it is not dated at all. Either can read `Unused` before it had a whole window to be used. Every report says so in a confidence line.
+**What no history shows.** A permission that was gone and back between two reads, 5 minutes apart by default, keeps its older date. So does a subject. Two more things have no date:
+
+- A ServiceAccount whose creation is not in the log a collector of this version read: it came before the log, in a gap, or with a generated name.
+- A namespace created after a binding to its group, `system:serviceaccounts:<namespace>`.
+
+Each can read `Unused` before it had a whole window to be used. Every report says so in a confidence line. No creation in the log is never proof that a ServiceAccount is old.
 
 ### Rules about the whole window
 

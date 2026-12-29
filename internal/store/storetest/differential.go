@@ -29,9 +29,10 @@ var (
 )
 
 // StoresAgree applies 200 random sequences of flushes, cursor moves,
-// exception writes and RBAC reads to two stores, each sequence to a cluster of
-// its own, and after each sequence compares what they return: usage, window,
-// cursors, exceptions, the history and the cluster list, in the same order.
+// exception writes, RBAC reads and births to two stores, each sequence to a
+// cluster of its own, and after each sequence compares what they return: usage,
+// window, cursors, exceptions, the history, the births and the cluster list, in
+// the same order.
 func StoresAgree(t *testing.T, newA, newB NewDB) {
 	ctx := context.Background()
 	targets := [2]string{newA(t), newB(t)}
@@ -71,7 +72,7 @@ func StoresAgree(t *testing.T, newA, newB NewDB) {
 		var ids []string
 		began := time.Now().Add(-3 * time.Hour)
 		for step := range 1 + rng.IntN(8) {
-			switch rng.IntN(8) {
+			switch rng.IntN(9) {
 			case 0:
 				e := randomException(rng, pick, cluster, fmt.Sprintf("%s%d-%d", pick([]string{"a", "B", "é", "_"}), seq, step))
 				ids = append(ids, e.ID)
@@ -99,6 +100,16 @@ func StoresAgree(t *testing.T, newA, newB NewDB) {
 				if results[0] != results[1] {
 					t.Fatalf("read %d of cluster %q: %s is %s, %s is %s", step, cluster, targets[0], results[0], targets[1], results[1])
 				}
+			case 5:
+				at := map[[2]string]time.Time{}
+				for range rng.IntN(6) {
+					at[[2]string{pick(names), pick(names)}] = t0.Add(time.Duration(rng.IntN(60)) * time.Second)
+				}
+				var births []rbac.Birth
+				for k, t := range at {
+					births = append(births, rbac.Birth{Namespace: k[0], Name: k[1], At: t})
+				}
+				both("births", func(i int) error { return writers[i].RecordBirths(ctx, cluster, fmt.Sprintf("uid-%d", seq), births) })
 			default:
 				deltas, w, c := randomFlush(rng, pick, cluster, seq)
 				both("flush", func(i int) error { return writers[i].Flush(ctx, deltas, w, c) })
@@ -131,8 +142,12 @@ func StoresAgree(t *testing.T, newA, newB NewDB) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			births, err := readers[i].Births(ctx, cluster)
+			if err != nil {
+				t.Fatal(err)
+			}
 			checked[i], h.CheckedAt = h.CheckedAt, time.Time{}
-			got[i] = []any{us, w, win, cursors, es, clusters, found, ranked(h)}
+			got[i] = []any{us, w, win, cursors, es, clusters, found, ranked(h), births}
 		}
 		if checked[0].Sub(checked[1]).Abs() > 10*time.Second {
 			t.Fatalf("sequence %d: the history was checked at %v and %v", seq, checked[0], checked[1])

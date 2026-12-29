@@ -454,17 +454,17 @@ func (s *pgStore) Observe(ctx context.Context, r RBACRead) Observed {
 
 func (s *pgStore) historyState(ctx context.Context, cluster string) (historyState, error) {
 	st, err := queryHistoryState(ctx, s.db, postgresNow, cluster)
-	return st, s.noHistory(err)
+	return st, s.withheld(err, "history")
 }
 
 func (s *pgStore) readHistory(ctx context.Context, cluster string) (historyRow, time.Time, error) {
 	r, now, err := queryHistory(ctx, s.db, postgresNow, cluster)
-	return r, now, s.noHistory(err)
+	return r, now, s.withheld(err, "history")
 }
 
 func (s *pgStore) writeHistory(ctx context.Context, tx *sql.Tx, was historyState, r historyRow) (bool, error) {
 	written, err := execWriteHistory(ctx, tx, was, r)
-	return written, s.noHistory(err)
+	return written, s.withheld(err, "history")
 }
 
 func (s *pgStore) History(ctx context.Context, cluster string) (rbac.History, time.Duration, bool, error) {

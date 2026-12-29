@@ -1,6 +1,6 @@
 # The store
 
-The store keeps six things: usage counts, one observation window per cluster, one cursor per audit source, exceptions, one [RBAC snapshot](#rbac-snapshots) per cluster whose collector publishes it, and one [RBAC history](#rbac-history) per cluster whose collector reads RBAC. It has two implementations, SQLite and Postgres, behind one boundary.
+The store keeps seven things: usage counts, one observation window per cluster, one cursor per audit source, exceptions, one [RBAC snapshot](#rbac-snapshots) per cluster whose collector publishes it, one [RBAC history](#rbac-history) per cluster whose collector reads RBAC, and the [ServiceAccounts seen created](#serviceaccount-creations). It has two implementations, SQLite and Postgres, behind one boundary.
 
 Three properties matter for trust, and this page explains how the code holds each one.
 
@@ -16,11 +16,11 @@ The code is in [`internal/store`](../../internal/store).
 
 | Handle | Opened by | Can do | Opened with |
 |---|---|---|---|
-| `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor, `Observe` a read of the RBAC: fold it into the history and store the snapshot | `store.Open`, which creates the database, the schema, and any missing columns |
-| `Reader` | `report`, `generate`, `serve` | Read the window alone or usage with its window, list clusters, read exceptions, read the RBAC snapshot and the RBAC history with their ages | `store.OpenReadOnly`, which never creates or changes anything |
+| `Writer` | `collect` | `Flush`, read the window and cursors, move a cursor, `Observe` a read of the RBAC: fold it into the history and store the snapshot, `RecordBirths`: store when ServiceAccounts were created | `store.Open`, which creates the database, the schema, and any missing columns |
+| `Reader` | `report`, `generate`, `serve` | Read the window alone or usage with its window, list clusters, read exceptions, read the RBAC snapshot and the RBAC history with their ages, read when ServiceAccounts were created | `store.OpenReadOnly`, which never creates or changes anything |
 | `ExceptionWriter` | `serve`, when someone adds or removes an exception | `Put` and `Delete` exceptions, each call in one transaction | `store.OpenExceptionWriter`, which never creates anything |
 
-The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, a cursor, a snapshot, or a history.
+The split exists so that the part of the tool that faces a browser cannot change evidence. The UI holds a `Reader` and an `ExceptionWriter`. Neither interface has a method that touches a count, a window, a cursor, a snapshot, a history, or a birth.
 
 On SQLite the connection enforces the read-only handle as well: `openSQLiteReadOnly` opens the file with `mode=ro` and `query_only(1)`. On Postgres the code opens an ordinary connection for each handle, so the database role you give each command decides what that connection may do. [Security model](security.md#database-credentials) covers the roles.
 
@@ -36,6 +36,7 @@ On SQLite the connection enforces the read-only handle as well: `openSQLiteReadO
 | `exceptions` | `id` | Cluster, target (subject, binding, role, scope), end time, reason, author, creation time |
 | `snapshots` | `cluster` | `taken_at`, `checked_at`, `sha256` of the RBAC, `rbac` and `workloads` as gzipped JSON, `workloads_read` |
 | `history` | `cluster` | `from_at`, `unbroken_at`, `checked_at`, `gap`, `sha256` of the last read folded, `body`: the dates of every object as gzipped JSON |
+| `births` | `(cluster, resource, namespace, name)` | `born_at`. `resource` is always `serviceaccounts` |
 
 A usage row is one `rbac.Usage`: one subject, one request shape, and how often and when it was seen. There is no row per request. The table grows with the number of distinct request shapes, not with traffic.
 
@@ -210,9 +211,27 @@ A role is the product of its lists, so one that fits in a request can mean billi
 
 The snapshot and the history are written in one transaction, so stored RBAC is the last read the history knows. If the history cannot be read or written, the snapshot goes in a transaction of its own, and the other way round. The collector logs why the history is not kept once, counts each read in `kuberbacguard_rbac_reads_total`, and goes on.
 
-On Postgres only the login that owns `windows` creates the table (`pgStore.migrate`). Any other collector's login could create it too, and would own it: the owner of the other tables would then be refused every read of it. [The deployment guide](../deploy.md#grant-the-history-after-an-upgrade) has the order and the grants. A reader whose login has no `SELECT` on the table gets an error that names the grant, not "no history".
+On Postgres only the login that owns `windows` creates the table (`pgStore.migrate`). Any other collector's login could create it too, and would own it: the owner of the other tables would then be refused every read of it. `births` is created the same way. [The deployment guide](../deploy.md#grant-the-history-after-an-upgrade) has the order and the grants. A reader whose login has no `SELECT` on the table gets an error that names the grant, not "no history".
 
 `copy` carries the row as it is, hash included, in the one transaction that reads the source and the one that writes the target. So a collector that goes on in the target compares its first read with the last one in the source. It judges by the target's clock whether the read is watched, as after any stop. A copy never drops a history in silence: it fails when the login may not read it, or when the target cannot take it. Without the history every date would fall back to the object's own time.
+
+## ServiceAccount creations
+
+A ServiceAccount made after a binding that names it holds the grant only from then on. The history cannot tell, since the binding did not change. The audit log can, at `Metadata` level and with no new permission. `audit.Born` in [`births.go`](../../internal/audit/births.go) decides which events count, and the table `births` holds one row for each ServiceAccount: the latest time the log showed it created. The code is in [`internal/store/births.go`](../../internal/store/births.go).
+
+| Event | Counts |
+|---|---|
+| `create` with a 2xx, a 5xx or no code | Yes. After a 5xx the object may be there |
+| `patch` with a 201 or no code | Yes: a server-side apply of an object that was missing |
+| `create` of the subresource `token` | No. Every kubelet and controller asks for tokens under the ServiceAccount's name |
+| A dry run, a 4xx, any other `patch`, an `update`, a `delete` | No |
+
+- **Births are stored before the flush that counts their events**, in a transaction of their own. After a crash between the two the events are read again, and the same births change nothing. The other way round a restart would lose them, and what the new ServiceAccount holds would read `Unused`.
+- **The latest time wins**, by the event's own `stageTimestamp`. So the order in which collectors write does not matter, and a ServiceAccount deleted and made again is dated by the last creation.
+- **A database that takes no births does not stop the collector.** On Postgres that is a login without the table or [its grant](../deploy.md#grant-the-history-after-an-upgrade). The collector logs it once, keeps up to 20,000 births in memory, and tries again once a minute.
+- **A reader reads the births last**, after the usage. It gets an error that names the grant when its login has none, and no births from a database without the table.
+
+A row stays when the ServiceAccount is gone, as its usage does. `copy` carries the rows.
 
 ## Schema changes
 
@@ -241,6 +260,8 @@ Only the collector creates or migrates a schema. A reader that finds no schema y
 | `ReadEqualToTheCollectorsOwnLastIsFolded` | A collector compares a read with the store, not with its own last read |
 | `HistoryOfAnotherClusterIsRefused` | A read of another cluster changes neither the history nor the snapshot |
 | `MisdatedHistoryIsNotFrozen` | A database clock set back does not stop the history |
+| `BirthsKeepTheLatest` | Collectors that store the births of the same ServiceAccounts at once, in any order, leave the latest of each |
+| `BirthsOfAnotherClusterAreRefused` | A birth never stands beside another cluster's usage |
 | `StoresAgree` | Random sequences of flushes and RBAC reads applied to both stores leave equal usage, windows, cursors, cluster lists, exceptions, and histories |
 
 The Postgres half runs when `KRG_TEST_POSTGRES` is set. [Contributing](../contributing.md#postgres-tests) shows how.

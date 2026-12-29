@@ -2022,12 +2022,12 @@ A permission can still read `Unused` too early in these cases. Each is stated to
 | A permission removed and added back between two reads that are at most the gap apart. It keeps its old date | It was gone for 17.5 minutes at most by default, and an hour at most with a long refresh | The standing confidence line |
 | A change before the cluster's first read, whose time a later write set back. This is 7.1's limit, and it is all there is with `--snapshot-file`, `--no-snapshot` and a store that no collector with 7.4 wrote | Until the window's start is after the first read: one idle threshold | The dating line, while it lasts |
 | A permission removed and added back inside a stretch that no collector read, when a later write returned the object's time to the second the history had stored | Until the window's start is after the stretch's end. With a refresh above an hour every read ends such a stretch | The dating line, while it lasts |
-| A ServiceAccount, or its namespace, created after a binding that names it. The binding and the role are old, and the tool lists no ServiceAccount. A user or a group has no object at all | For good | The standing confidence line, and [out of scope](#out-of-scope-for-phase-7) |
+| A ServiceAccount created after a binding that names it, when no collector with [7.8](#78-a-serviceaccount-is-dated-by-its-creation-in-the-log) read its creation in the log. A namespace created after a binding that names its group. A user or another group has no object at all | Until the window's start is after the creation | The standing confidence line |
 | A database clock that is behind the API server's | It hides at most the audit lag | [Clocks](#clocks) |
 
 ### PRs of phase 7
 
-Landing order: 7.1 to 7.7, by number. 7.1 closes most of the hole with no store, and is merged. 7.2 lets `report` and `generate` judge by a threshold, so that 7.1's doubt ends. 7.3 and 7.4 build the history and change no verdict. 7.5 makes `copy` carry it. 7.6 makes the verdicts read it. 7.7 follows.
+Landing order: 7.1 to 7.8, by number. 7.1 closes most of the hole with no store, and is merged. 7.2 lets `report` and `generate` judge by a threshold, so that 7.1's doubt ends. 7.3 and 7.4 build the history and change no verdict. 7.5 makes `copy` carry it. 7.6 makes the verdicts read it. 7.7 follows. 7.8 was added on 29 Dec 2026, after the test of option H.
 
 ```mermaid
 flowchart LR
@@ -2036,7 +2036,7 @@ flowchart LR
   q4 --> q6
 ```
 
-A solid arrow means the later PR needs the earlier change. A dotted arrow means the later one branches from the earlier for another reason. 7.3 shares `analyze.go` with 7.2. 7.6 shares `report.go` and `generate.go` with 7.2, and lands after 7.5 so that no release has verdicts that read a history which `copy` drops. So the seven are built one after another.
+A solid arrow means the later PR needs the earlier change. A dotted arrow means the later one branches from the earlier for another reason. 7.3 shares `analyze.go` with 7.2. 7.6 shares `report.go` and `generate.go` with 7.2, and lands after 7.5 so that no release has verdicts that read a history which `copy` drops. So the seven are built one after another, and 7.8 after them.
 
 | PR | Change | Needs | After, for files or the release | Files it may touch |
 |---|---|---|---|---|
@@ -2047,6 +2047,7 @@ A solid arrow means the later PR needs the earlier change. A dotted arrow means 
 | 7.5 | `copy` carries the history | 7.4 | none | `internal/store/copy.go` and its tests in the suite, `hack/e2e-copy.sh`, `docs/deploy.md` |
 | 7.6 | Verdicts read the history | 7.4 | 7.2, 7.5 | `internal/store/{store.go,postgres_test.go}`, `internal/analyze/`, `internal/rbac/types.go`, `internal/report/`, `internal/ui/{ui,clusters,summary}.go`, `internal/mcpserver/`, `cmd/kuberbacguard/{report,generate,mcp,serve}.go`, `hack/e2e-rule-added.sh`, `README.md`, `docs/internals/{verdicts,window}.md`, `docs/plan.md` (the observability table) |
 | 7.7 | The page says what is new, and what the dates rest on | 7.6 | none | `internal/ui/`, `hack/e2e-ui.sh` |
+| 7.8 | A ServiceAccount is dated by its creation in the log | 7.6 | 7.5, 7.7 | `internal/audit/births.go`, `internal/rbac/history.go`, `internal/store/`, `internal/collect/collect.go`, `internal/analyze/lifetime.go`, `internal/report/`, `internal/ui/web/model.js`, `charts/` (the upgrade note), `hack/e2e-births.sh`, `docs/` |
 
 The rules for every box are phase 6's: the baseline first, what trunk does in every live box, one cluster at a time, and the owner ticks the boxes after the merge.
 
@@ -2131,14 +2132,79 @@ The rules for every box are phase 6's: the baseline first, what trunk does in ev
 - [ ] Perf: page weight, fails above 2 KB gzipped more than 7.6. First request for a preset: the step of 6.5. Measured: the files under `internal/ui/web` without the icons are 89,609 bytes gzipped in 7.6 and 91,645 in 7.7, 2,036 more. First request on the VM of 6.15, medians of 40 starts in turn: 37 to 43 ms in 7.6 and 39 to 42 ms in 7.7. No server code changed.
 - [ ] Waits for the operator's review: new text on the page.
 
+#### 7.8 A ServiceAccount is dated by its creation in the log
+
+A ServiceAccount made after the binding that names it holds the grant only from then on. The binding and the role are old, so without this step its permissions read `Unused` for a time in which it did not exist. The audit log holds the creation, at `Metadata` level and with no new Kubernetes permission. Option H of the [open questions](#open-product-questions-of-phase-7) was tested for it on kind 1.35.0 and 1.31.14, 62 kinds of write under the audit policies of this repository, EKS and GKE. The two other signals of that test stay out: the last write to a role or a binding, and a rule gone and back between two reads.
+
+**Data shape**
+
+```
+Birth          {namespace, name, at}     a ServiceAccount, and when the log last showed it created. at is stageTimestamp
+History        += births[]               filled by UsageAfter after the reader's fold. Fold neither reads nor keeps it
+Date.by        += log                    the audit log's record of the ServiceAccount's creation
+table births   (cluster, resource, namespace, name) PK, born_at
+               resource is serviceaccounts. It is in the key so that a later step can keep namespaces here with no new
+               table, which on Postgres is a new grant
+store.Writer   += RecordBirths(cluster, uid, births)
+store.Reader   += Births(cluster)
+store.Export   += births
+```
+
+**What counts as a creation**
+
+| Event | Counts | Why |
+|---|---|---|
+| `create serviceaccounts`, code 2xx | Yes | `kubectl create`, client-side apply, Helm 3, the namespace's `default` |
+| `patch serviceaccounts`, code 201 | Yes | Server-side apply of a missing object: Helm 4, Flux, Argo CD |
+| `create` with a 5xx or no code, `patch` with no code | Yes | The object may have been stored. A date too late is doubt, and one too early is a false `Unused` |
+| `patch` with any other code, `update` | No | It changed a ServiceAccount that was there. An update cannot create one |
+| `create serviceaccounts/token`, or any subresource | No | Every kubelet and controller mints tokens, under the ServiceAccount's name and with code 201. Counted, every running ServiceAccount would look new |
+| Any with `dryRun` in `requestURI` | No | Nothing was stored |
+| Code 4xx, or the decision `forbid` | No | Refused |
+| Stage `RequestReceived` | No | It has no code yet. EKS logs this stage |
+| `delete` | No | At `Metadata` level a dry run of a delete looks like a delete. A ServiceAccount made again has a `create` of its own |
+| No name, as `generateName` leaves at `Metadata` level, or a name the API does not accept | No | A binding made earlier cannot name it. The check also keeps a forged webhook event from holding a key the database refuses |
+
+**Rules**
+
+1. The date of a grant to a ServiceAccount is the latest of the dates it had and the birth. A birth only makes a date later, so it can turn `Unused` into `Unobservable` and nothing else. `Used` is not touched.
+2. No birth says nothing. It never vouches that a ServiceAccount is old.
+3. The latest birth of a name counts. The merge is a maximum, so any number of collectors, in any order, and the same event twice give the same row.
+4. The reader applies it, in `dating.subject`. The fold cannot: at its start a collector reads the RBAC before the backlog, so the births of an unread stretch are not known then.
+5. It applies whatever the RBAC was read from: live, stored, a file, and with no history at all. The log dates the ServiceAccount, not the read.
+6. A binding that names the ServiceAccount by its username, as `kind: User`, is dated too.
+7. The collector stores births just before the flush of their events, in a transaction of their own under the cluster's lock. A crash between the two reads the events again, which changes nothing. So no counted event ever stands without its birth.
+
+**Limits.** Each leaves the verdict as it was before this step.
+
+- A creation the collector did not read: in a gap of the log, before the log began, or read by a collector without this step. The log a store already holds is not read again.
+- A creation that is not flushed yet. The verdict is right from the next flush.
+- A server-side apply that stored the ServiceAccount and answered 5xx.
+- The groups `system:serviceaccounts:<namespace>`, when the namespace is younger than the binding. Users and other groups have no object.
+
+**Grants on Postgres.** As for `history`: only the login that owns `windows` creates the table, `krg_collector` needs `SELECT, INSERT, UPDATE`, and `krg_report` and `krg_ui` need `SELECT`. It ships in the release of 7.4 to 7.6, so the operator runs the grants once. A collector without the table or the grant goes on counting. It keeps the births in memory, 20,000 at most, tries again once a minute, and logs once what is missing. A reader without its grant stops with an error that names it, since falling back in silence would call `Unused` what the collector saw created. A reader of a database with no such table has no births.
+
+**Growth.** One row for each ServiceAccount name ever seen created, also after it is gone. The rows of its usage stay as well. A cluster that makes a namespace for each CI run gains a row for each `default`.
+
+- [x] Depends on: 7.6.
+- [x] Files: `internal/audit/births.go` (new), `internal/rbac/history.go`, `internal/store/` (`births.go` new, the schema, `copy.go`, `store.go`, `postgres.go`, the suite), `internal/collect/collect.go`, `internal/analyze/lifetime.go`, `internal/report/report.go`, `internal/ui/web/model.js`, `charts/` (the upgrade note), `hack/e2e-births.sh` (new), `docs/`.
+- [x] You see: `ServiceAccount demo/late was created at 2026-12-29T10:05:00Z, so it existed for only 2h of the 7d window`.
+- [x] Unit: every row of the table above. A birth before the window, at its start and inside it. The dates of 7.6 and a birth, in either order. The property test of 7.6 gains births: what a ServiceAccount born inside the window holds never reads `Unused` and is in no removal, narrowed rule, `dropped`, `Risks.Remove` or `Risks.Narrow`. With births before the window every report is what it is without them.
+- [x] Unit, the suite, on both stores: births round-trip, the latest wins from two writers at once, another cluster's identity is refused, an old database has none. A copy carries them either way, and is refused by a target that holds one. The guide's logins, with and without the grant.
+- [x] Unit, the collector: a birth is stored before its event is counted. A store that refuses births does not stop the counting, and gets them once it accepts them.
+- [x] Live, on kind: `hack/e2e-births.sh`. Bindings are made first, and their ServiceAccounts inside the window, by `kubectl create`, by a server-side apply and with a namespace. The merge base reads their grants `Unused`. An old ServiceAccount whose token is requested all the time still reads `Unused`, and so does one labelled inside the window and one created again as a dry run. Passed. The merge base fails 16 of the script's checks: all the grants of the new ServiceAccounts read `Unused`, 6 of them are in the removals, and `generate` drops 3 permissions. The three controls read `Unused` in both. `hack/e2e-history.sh` passes with the grants on both tables.
+- [x] Perf: flush p50 on both stores and `report` wall time, merge base first. Fails above the baseline plus 10%. A read of 15,400 births, recorded here. Measured on the VM of 6.15, both builds in turn. Flush p50 into 20,000 rows: Postgres 26.4 to 26.2 ms with 400 keys and 222.0 to 224.1 ms with 5,000, SQLite 54.8 to 55.3 ms and 656.8 to 657.2 ms. A flush that has births takes a second transaction: one birth 2.4 ms on SQLite and 3.1 ms on Postgres, 1,000 births 65 ms and 31 ms. A read of 15,400 births: 24 ms and 48 ms. `report` on 15,400 objects and 20,000 rows: 6.72 to 6.80 s with no births, 6.74 to 6.83 s with 15,400 of them. Collecting a log of 200,000 events, one in ten a token request: 3.94 to 3.85 s with no births in it, and 3.87 to 4.10 s (+6%) and 43 to 46 MiB with 4,000.
+- [ ] Waits for the operator's review: it changes verdicts, and on Postgres with the guide's logins it needs a grant.
+
 ### Review gates of phase 7
 
-7.2, 7.4, 7.6 and 7.7 change what the operator sees and wait for review before merge. 7.1 waited too, and is merged.
+7.2, 7.4, 7.6, 7.7 and 7.8 change what the operator sees and wait for review before merge. 7.1 waited too, and is merged.
 
 - 7.2 adds a flag to two commands and one confidence line.
 - 7.4 adds a table, a write of a few kilobytes when RBAC changes, and a metric, and changes no report. On Postgres with logins that do not own the tables it needs a grant. The draft said it needed none, and that was wrong: the guide's `krg_collector` owns no table, so it is refused on a table the owner created, and it would own, alone, a table it created first.
 - 7.6 changes verdicts, reasons and the report's JSON, and a reader on Postgres needs its grant.
 - 7.7 adds text to the page.
+- 7.8 changes verdicts and adds a table, and on Postgres its grants.
 
 7.3 changes no report. 7.5 changes what `copy` moves, and its login's grant comes with 7.4's.
 
@@ -2162,7 +2228,7 @@ No run settles these. Each has a recommendation, and the plan above assumes it.
 | `generate` and a new permission in an old role: carry it, or keep the old binding | Carry it. It grants less than the binding, and the next run settles it |
 | A file beside a stored history | The file is dated by itself, as in 7.1. It has no read time, so nothing ties it to the history's last read |
 | The first window after the upgrade rests on `managedFields` | Accept, and show the line. After one idle threshold it is gone |
-| A date for the subject itself: a ServiceAccount created after its binding | Not in this phase. It needs `list` on ServiceAccounts for the chart's role. State the limit, and take it up if the permission is acceptable |
+| A date for the subject itself: a ServiceAccount created after its binding | Not by a `list`, which needs a permission for the chart's role. The audit log has the creation, and [7.8](#78-a-serviceaccount-is-dated-by-its-creation-in-the-log) dates by it |
 | On Postgres with a login for each component, the upgrade needs an administrator to run three grants | Accept. It is what logins that own no table cost at every new table. The collector goes on without the history meanwhile, and a reader stops with the grant named |
 | The strip on the page | Yes, quiet and dismissible. Decide its words in 7.7's review |
 | Test option H next | Yes, after 7.6. It is what could close the hole case where the log is whole |
@@ -2184,10 +2250,10 @@ No run settles these. Each has a recommendation, and the plan above assumes it.
 ### Out of scope for phase 7
 
 - A watch on RBAC. It would see a rule gone and back between two reads.
-- Option H, the audit log's own record of RBAC writes. Every write to a Role or a binding is a request, so the log holds its time, on the window's clock, and no later write can set that back. It could vouch for a stretch that no collector read: no write to the object in the stretch, and no gap in the log there. The premises to test first on a cluster: that a server-side apply that changes nothing is logged as a `patch` like one that does, how often GitOps tools send one, whether a `create` carries the object's name at Metadata level, and whether the API server's own reconciliation of the default roles is logged.
+- The rest of option H, the audit log's own record of RBAC writes. It was tested on 24 Dec 2026, and [7.8](#78-a-serviceaccount-is-dated-by-its-creation-in-the-log) takes the creation of ServiceAccounts from it. The time of the last write to a role or a binding would close the case of an own time that a later write set back. Its price is that a server-side apply with nothing changed is logged at `Metadata` level like a change, and Argo CD, Helm 4 and `kubectl apply --server-side` send those.
 - Counting writes between two reads to rule out a rule gone and back. It needs option H.
 - A history of what a role held in the past. Only dates are kept.
-- A date for the subject itself. A ServiceAccount, or its namespace, created after a binding that names it reads as old as the binding, and so can read `Unused` on its first day. Checked on kind: creating the ServiceAccount leaves the binding's `resourceVersion` and times as they were. Kubernetes dates the ServiceAccount, and the tool does not list it.
+- A date for a namespace, for the groups `system:serviceaccounts:<namespace>` of a binding that is older. The log has the creation of namespaces too, and the table of 7.8 has room for it.
 - A date for a group's members. Membership is the identity provider's.
 - A new atom that takes the date of an older atom covering it, such as `get pods` after `get *`.
 - A default threshold for `report` and `generate`.

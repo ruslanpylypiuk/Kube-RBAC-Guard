@@ -120,7 +120,7 @@ func TestCopyReportsAsTheSource(t *testing.T) {
 }
 
 // The log of a copy says since when the history it carried goes back, or that
-// the source keeps none.
+// the source keeps none, and how many births it carried.
 func TestCopyLogsTheHistoryItCarried(t *testing.T) {
 	dir, from := t.TempDir(), seedFixture(t)
 	logs := func(to, want string) {
@@ -129,7 +129,7 @@ func TestCopyLogsTheHistoryItCarried(t *testing.T) {
 			t.Errorf("exit %d, stderr %q; want it to end with %q", code, stderr, want)
 		}
 	}
-	logs("without.db", "1 exceptions, no RBAC history")
+	logs("without.db", "1 exceptions, 0 ServiceAccount creations, no RBAC history")
 
 	st, err := store.Open(from)
 	if err != nil {
@@ -139,11 +139,14 @@ func TestCopyLogsTheHistoryItCarried(t *testing.T) {
 	if o := st.Observe(context.Background(), store.RBACRead{Snapshot: store.Snapshot{Cluster: "fixture"}, ClusterUID: "uid", Began: time.Now()}); o.History != nil {
 		t.Fatal(o.History)
 	}
+	if err := st.RecordBirths(context.Background(), "fixture", "uid", []rbac.Birth{{Namespace: "demo", Name: "late", At: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
 	x, err := store.ExportCluster(context.Background(), from, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	logs("with.db", "1 exceptions, RBAC history since "+x.HistoryFrom().Format(time.RFC3339))
+	logs("with.db", "1 exceptions, 1 ServiceAccount creations, RBAC history since "+x.HistoryFrom().Format(time.RFC3339))
 }
 
 // Missing flags are a usage error, and a copy that cannot read its source,

@@ -18,9 +18,11 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
-// past is a cluster's stored history and the read that follows it.
+// past is a cluster's stored history, the births beside it, and the read that
+// follows.
 type past struct {
 	stored rbac.History
+	births []rbac.Birth
 	began  time.Time
 	age    time.Duration
 }
@@ -31,6 +33,7 @@ func (c cluster) dates() *rbac.History {
 		return nil
 	}
 	h := c.past.stored.ReadBy(c.snap, c.past.began, c.past.age)
+	h.Births = c.past.births
 	return &h
 }
 
@@ -55,7 +58,8 @@ func meta(s *rbac.Snapshot, f func(ref rbac.ObjectRef, m *metav1.ObjectMeta, fie
 }
 
 // genPast gives c's objects times of their own around the window's start, and
-// folds up to four reads of what the cluster may have been before.
+// some of its ServiceAccounts a birth, and folds up to four reads of what the
+// cluster may have been before.
 func genPast(rng *rand.Rand, c cluster) cluster {
 	c = c.clone()
 	around := func() time.Time {
@@ -74,6 +78,11 @@ func genPast(rng *rand.Rand, c cluster) cluster {
 		}
 	})
 	p := &past{}
+	for _, s := range requesters {
+		if s.Kind == rbac.KindServiceAccount && rng.Intn(5) == 0 {
+			p.births = append(p.births, rbac.Birth{Namespace: s.Namespace, Name: s.Name, At: around()})
+		}
+	}
 	at := start.Add(-time.Duration(rng.Intn(4)) * time.Hour)
 	for range 1 + rng.Intn(4) {
 		was := c.clone()
@@ -98,8 +107,8 @@ func genPast(rng *rand.Rand, c cluster) cluster {
 	return c
 }
 
-// newest is since when the grant g holds p, by the history and by the
-// creation of its objects, looked up atom by atom.
+// newest is since when the grant g holds p, by the history, by the creation of
+// its objects and by the birth of its subject, looked up atom by atom.
 func newest(c cluster, dates *rbac.History, g rbac.Grant, p rbac.Permission) rbac.Date {
 	out := dates.Held(g.Binding, g.Subject)
 	later := func(d rbac.Date) {
@@ -116,6 +125,11 @@ func newest(c cluster, dates *rbac.History, g rbac.Grant, p rbac.Permission) rba
 			later(rbac.Date{At: m.CreationTimestamp.UTC(), By: rbac.ByOwn})
 		}
 	})
+	for _, b := range dates.Births {
+		if g.Subject.Username() == "system:serviceaccount:"+b.Namespace+":"+b.Name {
+			later(rbac.Date{At: b.At, By: rbac.ByLog})
+		}
+	}
 	return out
 }
 
@@ -464,6 +478,59 @@ func TestSubjectAddedToAnOldBinding(t *testing.T) {
 		plan := Generate(tc.now.snapshot(), nil, w, Options{Dates: &dates}, []rbac.Subject{res.Findings[len(res.Findings)-1].Grant.Subject, sa("demo", "late")})
 		if p := plan[1]; len(p.Keep) != 1 || !strings.HasSuffix(p.Keep[0].Why, "pass --idle 168h to judge the last 7 days alone") || len(p.Leave)+len(p.Roles) > 0 {
 			t.Errorf("the plan of the new subject: %+v", p)
+		}
+	}
+}
+
+// What a ServiceAccount holds is dated by its birth when that is later than
+// what the RBAC tells, also under the name it makes requests by, and with no
+// history. Its birth never makes a date older, and no other subject goes by it.
+func TestServiceAccountBornInsideTheWindow(t *testing.T) {
+	const h, ns = time.Hour, time.Nanosecond
+	late := []rbacv1.Subject{saSubject("demo", "late")}
+	named := []rbacv1.Subject{userSubject("system:serviceaccount:demo:late")}
+	others := []rbacv1.Subject{saSubject("demo", "app"), saSubject("other", "late"), userSubject("late"), {Kind: rbacv1.GroupKind, Name: "system:serviceaccounts:demo"}}
+	changed := metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{rbactest.Entry(window().Start.Add(12*h), "subjects")}}
+	const born = "ServiceAccount demo/late was created at 2026-12-01T22:00:00Z, so it existed for only 2h of the 24h window"
+	const bound = "RoleBinding demo/grows last changed at 2026-12-01T12:00:00Z, maybe in its subjects, so this grant may have existed for only 12h of the 24h window"
+	for _, tc := range []struct {
+		name string
+		d    demo
+		born time.Duration
+		// want is the reason, "" when the permission reads Unused.
+		want string
+		by   rbac.DatedBy
+	}{
+		{"inside the window", demo{subjects: late}, 22 * h, born, rbac.ByLog},
+		{"under its username", demo{subjects: named}, 22 * h, born, rbac.ByLog},
+		{"at the start of the window", demo{subjects: late}, 0, "so it existed for only 24h of the 24h window", rbac.ByLog},
+		{"just before the window", demo{subjects: late}, -ns, "", ""},
+		{"after its binding changed", demo{subjects: late, binding: changed}, 22 * h, born, rbac.ByLog},
+		{"before its binding changed", demo{subjects: late, binding: changed}, 2 * h, bound, rbac.ByOwn},
+		{"other subjects", demo{subjects: others}, 22 * h, "", ""},
+	} {
+		tc.d.rules = []rbacv1.PolicyRule{podsRead}
+		s, w := tc.d.snapshot(), window()
+		read := collected(map[time.Duration]demo{-2 * h: tc.d}).ReadBy(s, w.Start.Add(-2*h), 0)
+		for from, dates := range map[string]rbac.History{"a history": read, "no history": rbac.OwnDates(s)} {
+			t.Run(tc.name+" with "+from, func(t *testing.T) {
+				dates.Births = []rbac.Birth{{Namespace: "demo", Name: "early", At: w.Start.Add(-h)}, {Namespace: "demo", Name: "late", At: w.Start.Add(tc.born)}}
+				res := Analyze(s, nil, w, Options{Dates: &dates})
+				if len(res.Findings) != len(tc.d.subjects) {
+					t.Fatalf("findings %+v, want one for each subject", res.Findings)
+				}
+				for _, f := range res.Findings {
+					for _, p := range f.Permissions {
+						if tc.want == "" && (p.Verdict != rbac.Unused || p.HeldSince != rbac.Date{}) ||
+							tc.want != "" && (p.Verdict != rbac.Unobservable || !strings.Contains(p.Reason, tc.want) || p.HeldSince.By != tc.by) {
+							t.Errorf("%s of %s: %s (%q) %v, want %q by %q", p.Verb, f.Grant.Subject, p.Verdict, p.Reason, p.HeldSince, tc.want, tc.by)
+						}
+					}
+				}
+				if proposed := len(res.Removals) > 0; proposed != (tc.want == "") {
+					t.Errorf("removals %+v", res.Removals)
+				}
+			})
 		}
 	}
 }

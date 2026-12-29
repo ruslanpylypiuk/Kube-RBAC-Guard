@@ -108,6 +108,13 @@ const maxBackdate = 10 * time.Minute
 // workloads. The source starts only after the first.
 const readTimeout = 2 * time.Minute
 
+// While the database takes no births, they are offered again once in
+// birthsRetry, and no more than maxBirths of them are kept meanwhile.
+const (
+	birthsRetry = time.Minute
+	maxBirths   = 20_000
+)
+
 type Collector struct {
 	cfg   Config
 	store store.Writer
@@ -131,6 +138,13 @@ type Collector struct {
 	noHistory string
 	// busy counts the flushes in a row that found the store busy.
 	busy int
+	// births are the ServiceAccounts seen created and not stored yet, each at
+	// the latest time.
+	births map[rbac.Subject]time.Time
+	// noBirths is the last error of a database that takes none, got at
+	// birthsTried. It is empty while the database takes them.
+	noBirths    string
+	birthsTried time.Time
 	// failed is the first store error. After it nothing is committed again,
 	// so no event emitted before it can be acknowledged by a later flush. It
 	// is atomic so that Err, which /healthz calls, never waits for a flush.
@@ -255,6 +269,7 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	c.rebuildPatterns()
 	c.normalizer = audit.NewNormalizer(c.cfg.Cluster, c.keepName, from.Pending, c.cfg.PendingCap)
 	c.usage = map[rbac.AccessKey]*rbac.Usage{}
+	c.births = map[rbac.Subject]time.Time{}
 	c.cursor = from
 	c.resetDelta()
 	c.mu.Unlock()
@@ -403,6 +418,12 @@ func (c *Collector) emit(ctx context.Context, ev *auditv1.Event, cursor rbac.Cur
 			}
 		}
 	}
+	if sa, ok := audit.Born(ev); ok && !at.IsZero() {
+		was, kept := c.births[sa]
+		if kept || c.noBirths == "" || len(c.births) < maxBirths {
+			c.births[sa] = latest(was, at)
+		}
+	}
 	c.cfg.Observer.PendingKeys(len(c.usage))
 	return nil
 }
@@ -485,7 +506,10 @@ func (c *Collector) flush(ctx context.Context) error {
 	w.NamedResources = slices.Clone(c.patterns)
 	w.ClusterUID = c.clusterUID
 	began := time.Now()
-	err := c.store.Flush(ctx, deltas, w, cursor)
+	err := c.recordBirths(ctx)
+	if err == nil {
+		err = c.store.Flush(ctx, deltas, w, cursor)
+	}
 	c.cfg.Observer.Flushed(time.Since(began), err)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -508,6 +532,36 @@ func (c *Collector) flush(ctx context.Context) error {
 	c.resetDelta()
 	c.dirty = false
 	c.cfg.Observer.PendingKeys(0)
+	return nil
+}
+
+// recordBirths stores the ServiceAccounts seen created. It comes before the
+// flush that counts their events: were that lost after it, the events are read
+// again. A database that takes no births does not stop the counting.
+func (c *Collector) recordBirths(ctx context.Context) error {
+	if len(c.births) == 0 || c.noBirths != "" && time.Since(c.birthsTried) < birthsRetry {
+		return nil
+	}
+	births := make([]rbac.Birth, 0, len(c.births))
+	for sa, at := range c.births {
+		births = append(births, rbac.Birth{Namespace: sa.Namespace, Name: sa.Name, At: at})
+	}
+	err := c.store.RecordBirths(ctx, c.cfg.Cluster, c.clusterUID, births)
+	switch {
+	case store.NeedsGrant(err):
+		c.birthsTried = time.Now()
+		if err.Error() != c.noBirths {
+			c.noBirths = err.Error()
+			c.cfg.Logf("the creation of ServiceAccounts in cluster %q is not stored, so a grant to a new one can read Unused: %v", c.cfg.Cluster, err)
+		}
+		return nil
+	case err != nil:
+		return err
+	case c.noBirths != "":
+		c.noBirths = ""
+		c.cfg.Logf("the creation of ServiceAccounts in cluster %q is stored from here on", c.cfg.Cluster)
+	}
+	clear(c.births)
 	return nil
 }
 

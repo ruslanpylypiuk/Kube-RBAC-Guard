@@ -98,6 +98,14 @@ func TestMisdatedHistoryIsNotFrozen(t *testing.T) { each(t, storetest.MisdatedHi
 func TestLabelAloneIsAFold(t *testing.T)          { each(t, storetest.LabelAloneIsAFold) }
 func TestUsageAfterDatesTheRBAC(t *testing.T)     { each(t, storetest.UsageAfterDatesTheRBAC) }
 
+func TestBirthsRoundTrip(t *testing.T)        { each(t, storetest.BirthsRoundTrip) }
+func TestBirthsKeepTheLatest(t *testing.T)    { each(t, storetest.BirthsKeepTheLatest) }
+func TestUsageAfterHasTheBirths(t *testing.T) { each(t, storetest.UsageAfterHasTheBirths) }
+func TestBirthsOfAnotherClusterAreRefused(t *testing.T) {
+	each(t, storetest.BirthsOfAnotherClusterAreRefused)
+}
+func TestDatabaseWithoutBirths(t *testing.T) { each(t, storetest.DatabaseWithoutBirths) }
+
 // The flush keeps its promises beside another collector of the cluster that
 // writes the history in a loop.
 func TestFlushesWhileAnotherCollectorFolds(t *testing.T) {
@@ -125,6 +133,11 @@ func BenchmarkFlushWhileAnotherCollectorFolds(b *testing.B) {
 	b.Run("postgres", func(b *testing.B) {
 		storetest.BenchmarkFlush(b, storetest.WhileFoldingALargeCluster(storetest.Postgres))
 	})
+}
+
+func BenchmarkBirths(b *testing.B) {
+	b.Run("sqlite", func(b *testing.B) { storetest.BenchmarkBirths(b, newSQLite) })
+	b.Run("postgres", func(b *testing.B) { storetest.BenchmarkBirths(b, storetest.Postgres) })
 }
 
 func BenchmarkHistory(b *testing.B) {

@@ -185,7 +185,7 @@ rules() { # namespace/serviceaccount, namespace
 rows() { # cluster; prints its rows in each table
 	sql kuberbacguard <<<"SELECT concat_ws(' ', (SELECT count(*) FROM windows WHERE cluster = '$1'), (SELECT count(*) FROM usage WHERE cluster = '$1'),
 		(SELECT count(*) FROM cursors WHERE cluster = '$1'), (SELECT count(*) FROM snapshots WHERE cluster = '$1'), (SELECT count(*) FROM history WHERE cluster = '$1'),
-		(SELECT count(*) FROM exceptions WHERE cluster = '$1'))"
+		(SELECT count(*) FROM births WHERE cluster = '$1'), (SELECT count(*) FROM exceptions WHERE cluster = '$1'))"
 }
 
 for tool in docker "$RUNTIME" kubectl helm jq openssl curl; do
@@ -267,9 +267,9 @@ verdict "memory.peak" "$peak MiB (bound $MAX_CENTRAL_MIB)" test "$peak" -gt 0 -a
 check "restarts of the central pod" "$(k -n "$CENTRAL_NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].restartCount}')" 0
 
 step "removing cluster a with the SQL of docs/deploy.md"
-echo "  rows of a in windows, usage, cursors, snapshots, history, exceptions: $(rows a)"
+echo "  rows of a in windows, usage, cursors, snapshots, history, births, exceptions: $(rows a)"
 guide_sql "### Remove a retired cluster" | sed "s/'old-prod'/'a'/" | sql kuberbacguard
-check "rows of a" "$(rows a)" "0 0 0 0 0 0"
+check "rows of a" "$(rows a)" "0 0 0 0 0 0 0"
 check "clusters listed" "$(clusters | jq -c '[.clusters[].name]')" '["b"]'
 # A page still open on a keeps its last view for up to ui.refresh.
 check "a page still open on a: Unused" "$(api "view?" a | jq -c '[.. | strings | select(. == "Unused")] | length')" 0

@@ -41,6 +41,14 @@ type Writer interface {
 	// one where a flush with it is refused. A failure of the history does not
 	// stop the snapshot.
 	Observe(ctx context.Context, r RBACRead) Observed
+	// RecordBirths stores when each ServiceAccount was created, once for each,
+	// unless a later time is stored. uid is the cluster's identity, checked
+	// and claimed as by a flush. The collector calls it before the Flush that
+	// counts the events of the births, so none is missing beside its count.
+	// Storing the same births again changes nothing. An error with NeedsGrant
+	// says that the database holds none for now, and is no reason to stop.
+	// Any other is as one of Flush.
+	RecordBirths(ctx context.Context, cluster, uid string, births []rbac.Birth) error
 	Close() error
 }
 
@@ -70,6 +78,9 @@ type Reader interface {
 	// is false when no collector kept a history, or the database has no table
 	// for it.
 	History(ctx context.Context, cluster string) (h rbac.History, age time.Duration, found bool, err error)
+	// Births returns the ServiceAccounts of the cluster that the log showed
+	// created, by namespace and name. A database without the table has none.
+	Births(ctx context.Context, cluster string) ([]rbac.Birth, error)
 	Close() error
 }
 
@@ -94,11 +105,12 @@ type Dated struct {
 }
 
 // UsageAfter calls readRBAC and then reads the cluster's usage and window, and
-// last its history. What compares them must read them through it: RBAC read
-// after the usage could hold a permission granted, or first used, between the
-// two reads, and that would look unused. A history read before the RBAC could
-// hold the old date of a permission that was then taken away and given back,
-// while a later one can only date it later, or lack it.
+// last its history and its births. What compares them must read them through
+// it: RBAC read after the usage could hold a permission granted, or first used,
+// between the two reads, and that would look unused. A history read before the
+// RBAC could hold the old date of a permission that was then taken away and
+// given back, while a later one can only date it later, or lack it. Births read
+// before the usage could lack one that the window covers.
 //
 // Nothing is compared while the window credits no request, so readRBAC is
 // then not called and there is no usage.
@@ -115,6 +127,9 @@ func UsageAfter(ctx context.Context, r Reader, cluster string, readRBAC func(con
 	}
 	if d.Usage, d.Window, err = r.Usage(ctx, cluster); err == nil {
 		d.Dates, err = datesOf(ctx, r, cluster, current, began)
+	}
+	if err == nil {
+		d.Dates.Births, err = r.Births(ctx, cluster)
 	}
 	if err != nil {
 		return Dated{Window: d.Window}, err
