@@ -173,17 +173,26 @@ func (c *Collector) Advance(cursor rbac.Cursor, settled time.Time) {
 	c.dirty = true
 }
 
-// RecordBatch counts a webhook delivery in the window. Call it for an
-// accepted batch before the flush that commits its events, so the count
-// commits with them.
-func (c *Collector) RecordBatch(accepted bool) {
+// CommitBatch is Flush for a webhook delivery whose events were emitted. It
+// counts the delivery in the same transaction, and only if that commits: the
+// sender retries a batch whose commit failed.
+func (c *Collector) CommitBatch(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if accepted {
-		c.delta.WebhookBatches.Received++
-	} else {
-		c.delta.WebhookBatches.Rejected++
+	c.delta.WebhookBatches.Received++
+	c.dirty = true
+	err := c.flush(ctx)
+	if err != nil {
+		c.delta.WebhookBatches.Received--
 	}
+	return err
+}
+
+// RecordRejected counts a webhook delivery refused for what it holds.
+func (c *Collector) RecordRejected() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.delta.WebhookBatches.Rejected++
 	c.dirty = true
 }
 
@@ -414,6 +423,10 @@ func (c *Collector) recordQuiet(ctx context.Context, at time.Time) {
 func (c *Collector) Flush(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.flush(ctx)
+}
+
+func (c *Collector) flush(ctx context.Context) error {
 	if err := c.Err(); err != nil {
 		return err
 	}

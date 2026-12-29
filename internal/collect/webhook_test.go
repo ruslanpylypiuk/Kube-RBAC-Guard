@@ -52,7 +52,7 @@ func startWebhook(t *testing.T, st store.Writer, opts ...func(*source.Webhook)) 
 		o(w)
 	}
 	c := New(Config{Cluster: "kind", SourceID: w.ID(), FlushInterval: time.Hour}, st)
-	w.Commit, w.Batch, w.Throttled = c.Flush, c.RecordBatch, c.RecordThrottled
+	w.Commit, w.Rejected, w.Throttled = c.CommitBatch, c.RecordRejected, c.RecordThrottled
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &webhookRun{url: "http://" + ln.Addr().String() + "/", stop: cancel, done: make(chan error, 1)}
 	go func() { r.done <- c.Run(ctx, w) }()
@@ -336,4 +336,7 @@ func TestWebhookBusyStoreIsRetried(t *testing.T) {
 	run.finish(t)
 	gotU, gotW := result(t, st.dbStore)
 	compare(t, gotU, withoutBatches(gotW), wantU, wantW)
+	if gotW.WebhookBatches.Received != 2 {
+		t.Errorf("received %d batches, want the 2 that were acknowledged", gotW.WebhookBatches.Received)
+	}
 }

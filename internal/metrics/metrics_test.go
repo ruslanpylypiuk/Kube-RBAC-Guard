@@ -159,7 +159,7 @@ func TestWebhookRunMetricsEqualWindow(t *testing.T) {
 	}
 	w := &source.Webhook{Listener: ln, Answered: m.WebhookBatch, Redelivered: m.Redelivered}
 	c := collect.New(collect.Config{Cluster: "kind", SourceID: w.ID(), Observer: m, FlushInterval: time.Hour}, st)
-	w.Commit, w.Batch = c.Flush, c.RecordBatch
+	w.Commit, w.Rejected = c.CommitBatch, c.RecordRejected
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx, w) }()

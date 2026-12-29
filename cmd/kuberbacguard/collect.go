@@ -147,8 +147,8 @@ func runCollect(ctx context.Context, args []string) error {
 		cfg.QuietGap = *quietGap
 		src, what = w, "audit webhook on "+*listen
 		wire = func(c *collect.Collector) {
-			w.Commit = c.Flush
-			w.Batch = c.RecordBatch
+			w.Commit = c.CommitBatch
+			w.Rejected = c.RecordRejected
 			w.Throttled = c.RecordThrottled
 		}
 	case "eks":
