@@ -1,6 +1,8 @@
 package analyze
 
 import (
+	"fmt"
+	"math/rand"
 	"slices"
 	"strings"
 	"testing"
@@ -196,5 +198,75 @@ func TestExceptionKeepsASharedRule(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"b"}) {
 		t.Errorf("removable %v, want only b", names)
+	}
+}
+
+// Following the report shifts the rules after the one it removes. What a
+// person excepted there stays excepted: it must not come up for removal next.
+func TestExceptionOutlivesARemovedRule(t *testing.T) {
+	configMaps := rbacv1.PolicyRule{Verbs: []string{"list"}, APIGroups: []string{""}, Resources: []string{"configmaps"}}
+	secrets := rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"secrets"}}
+	s := rbac.Snapshot{
+		ClusterRoles: []rbacv1.ClusterRole{clusterRole("app", configMaps, secrets)},
+		RoleBindings: []rbacv1.RoleBinding{roleBinding("demo", "app", "app", saSubject("demo", "app"))},
+	}
+	getSecrets, _ := rbac.PermissionScope(1, "get", "", "secrets", "")
+	opts := Options{Exceptions: []rbac.Exception{exceptionFor("monthly", findings(Analyze(s, nil, window(), Options{}), "app")[1], getSecrets)}}
+	before := findings(Analyze(s, nil, window(), opts), "app")
+	if narrowedTo(before[0]) != "remove" || before[1].Verdict != rbac.Excepted {
+		t.Fatalf("rule 0: %s, rule 1: %v, want a rule to remove and an excepted one", narrowedTo(before[0]), before[1].Verdict)
+	}
+	s.ClusterRoles[0].Rules = s.ClusterRoles[0].Rules[1:]
+	res := Analyze(s, nil, window(), opts)
+	if f := findings(res, "app")[0]; f.Verdict != rbac.Excepted || f.Permissions[0].Exception != "monthly" || len(res.Removals) != 0 {
+		t.Errorf("get secrets reads %v once rule 0 is gone, removals %+v", f.Verdict, res.Removals)
+	}
+}
+
+// The order of a role's rules grants nothing, so no verdict goes by it, not
+// even that of an excepted permission.
+func TestExceptedPermissionsIgnoreTheOrderOfRules(t *testing.T) {
+	t.Parallel()
+	const seed, cases = 20261229, 200
+	p := newPipeline(t)
+	excepted := 0
+	lines := func(res Result) []string {
+		var out []string
+		for _, f := range res.Findings {
+			for _, perm := range f.Permissions {
+				out = append(out, fmt.Sprintf("%s %s %s %v: %s %s.%s%s %s", f.Grant.Subject, f.Grant.Binding, f.Grant.Role, f.Grant.Rule,
+					perm.Verb, perm.Resource, perm.APIGroup, perm.NonResourceURL, perm.Verdict))
+				if perm.Verdict == rbac.Excepted {
+					excepted++
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	for i := range int64(cases) {
+		c := genPlanCluster(rand.New(rand.NewSource(seed + i)))
+		usage, w := p.collect(c)
+		opts := Options{IncludeSystem: true}
+		opts.Exceptions = someExceptions(rand.New(rand.NewSource(i)), Analyze(c.snap, usage, w, opts))
+		before := lines(Analyze(c.snap, usage, w, opts))
+		// clones: other tests share some of the rules
+		for i := range c.snap.ClusterRoles {
+			c.snap.ClusterRoles[i].Rules = slices.Clone(c.snap.ClusterRoles[i].Rules)
+			slices.Reverse(c.snap.ClusterRoles[i].Rules)
+		}
+		for i := range c.snap.Roles {
+			c.snap.Roles[i].Rules = slices.Clone(c.snap.Roles[i].Rules)
+			slices.Reverse(c.snap.Roles[i].Rules)
+		}
+		after := lines(Analyze(c.snap, usage, w, opts))
+		for j := range before {
+			if before[j] != after[j] {
+				t.Fatalf("seed %d: with the rules of every role reversed\n  %s\nreads\n  %s", seed+i, before[j], after[j])
+			}
+		}
+	}
+	if excepted == 0 {
+		t.Error("no permission was excepted")
 	}
 }

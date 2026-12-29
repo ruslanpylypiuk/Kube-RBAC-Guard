@@ -622,6 +622,8 @@ Every response carries `Content-Security-Policy: default-src 'self'; frame-ances
 
 A permission used less often than the window, such as by a monthly backup, reads as never used. Click its amber cell in the panel and choose "1 week", "1 month" or "Never warn", with an optional reason: it reads Excepted, grey with a clock, instead of being proposed for removal, for everyone who opens the page and in `report`, until it lapses. A rule, a role or every finding of a workload ("Except all for this workload") can be excepted the same way, also from a never-used chip in the pinned chain. "Exceptions (N)" in the header lists the active ones with who created them, and the panel lists a subject's, both with Remove. A permission that was used, or cannot be observed, is never excepted. Roles Kubernetes manages offer no action.
 
+An excepted permission stays excepted in any rule of that role, so you can remove, split or reorder the role's rules. A rule is excepted by its position. After you remove or add a rule before it, remove that exception and except the rule again.
+
 ```
 GET    /api/v1/exceptions        the active ones
 POST   /api/v1/exceptions        {"subject": {...}, "binding": {...}, "role": {...},

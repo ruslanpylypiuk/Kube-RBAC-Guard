@@ -1230,7 +1230,7 @@ function fillExceptions() {
   excList.querySelector('ol').innerHTML = list.length ? list.map(e => {
     const n = nodeOfSubject(e.subject), s = e.subject, identity = `${s.kind} ${s.namespace ? s.namespace + '/' : ''}${s.name}`;
     const what = e.scope.kind === 'subject' ? 'All findings, in every binding'
-      : (e.scope.kind === 'binding' ? 'Everything unused in' : e.scope.kind === 'rule' ? `Rule ${e.scope.ruleIndex} of` : scopeText(e.scope).replace(/, rule (\d+)$/, ', rule $1 of'))
+      : (e.scope.kind === 'binding' ? 'Everything unused in' : e.scope.kind === 'rule' ? `Rule ${e.scope.ruleIndex} of` : `${scopeText(e.scope)} in`)
         + ` ${e.role.kind} ${e.role.name}`;
     const when = [e.reason && `“${e.reason}”`, `by ${e.createdBy || 'unknown'}`, `created ${dateText(e.createdAt)}`, e.until ? `expires ${dateText(e.until)}` : 'never expires'];
     return `<li><button type="button" class="go"${n ? ` data-id="${esc(n.id)}"` : ' disabled'} title="${esc(grantText(e))}">${iconHtml(n ? n.kind : s.kind)}<span>`

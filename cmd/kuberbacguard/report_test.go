@@ -93,7 +93,7 @@ func TestReportHonoursExceptions(t *testing.T) {
 		"| 1 | `get on secrets` | Excepted | 0 |  |  |",
 		"- Rule 1, get secrets: Excepted until 2026-12-21 by alice (monthly backup).",
 		"## Exceptions",
-		"| ServiceAccount:demo/excess | RoleBinding demo/excess → Role demo/excess | get secrets in rule 1 | Excepted until 2026-12-21 by alice (monthly backup) | alice | 2026-12-14 |",
+		"| ServiceAccount:demo/excess | RoleBinding demo/excess → Role demo/excess | get secrets | Excepted until 2026-12-21 by alice (monthly backup) | alice | 2026-12-14 |",
 		"19 grants: 10 used, 4 unused, 3 unobservable, 1 redundant, 1 excepted.",
 	} {
 		if !strings.Contains(md, want) {
