@@ -87,6 +87,8 @@ const (
 	// ByReader is the read of a report or a page, which found the atom new
 	// after the last collector's. It has no time.
 	ByReader DatedBy = "reader"
+	// ByLog is the audit log's record of the creation of a ServiceAccount.
+	ByLog DatedBy = "log"
 	// ByNone is no time of any kind, as in a file without managedFields.
 	ByNone DatedBy = "none"
 )
@@ -174,6 +176,18 @@ type History struct {
 	Gap time.Duration
 	// Objects are sorted by Ref, each once.
 	Objects []ObjectHistory
+	// Births are the ServiceAccounts that the audit log shows created. No read
+	// of the RBAC tells them, so no Fold has them: store.UsageAfter adds them
+	// to what the verdicts go by.
+	Births []Birth
+}
+
+// Birth is when the audit log last showed a ServiceAccount created. A
+// ServiceAccount without one may be of any age.
+type Birth struct {
+	Namespace string    `json:"namespace"`
+	Name      string    `json:"name"`
+	At        time.Time `json:"at"`
 }
 
 // ObjectHistory is the dates of what one object grants. Its JSON is the

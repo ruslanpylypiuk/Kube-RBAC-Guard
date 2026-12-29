@@ -35,7 +35,7 @@ func runCopy(ctx context.Context, args []string) error {
 	if at := x.HistoryFrom(); !at.IsZero() {
 		history = "RBAC history since " + at.Format(time.RFC3339)
 	}
-	log.Printf("copied cluster %q from %s to %s: %d usage rows, %d events seen, %d cursors, %d exceptions, %s",
-		*cluster, *from, *to, len(x.Usage), x.Window.EventsSeen, len(x.Cursors), len(x.Exceptions), history)
+	log.Printf("copied cluster %q from %s to %s: %d usage rows, %d events seen, %d cursors, %d exceptions, %d ServiceAccount creations, %s",
+		*cluster, *from, *to, len(x.Usage), x.Window.EventsSeen, len(x.Cursors), len(x.Exceptions), len(x.Births), history)
 	return nil
 }

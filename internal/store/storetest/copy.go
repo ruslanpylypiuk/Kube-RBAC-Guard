@@ -36,6 +36,7 @@ type clusterState struct {
 	Cursors    []rbac.Cursor
 	Exceptions []rbac.Exception
 	History    rbac.History
+	Births     []rbac.Birth
 	Clusters   []string
 }
 
@@ -64,6 +65,9 @@ func stateOfCluster(t *testing.T, target, cluster string) clusterState {
 	if s.History, _, _, err = r.History(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
+	if s.Births, err = r.Births(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
 	if s.Clusters, err = r.Clusters(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +90,10 @@ func putExceptions(t *testing.T, target string, es ...rbac.Exception) {
 }
 
 // CopyKeepsEverything fills a database with two clusters from random
-// flushes, 2,500 more rows, cursor moves, exceptions and reads of the RBAC,
-// copies one cluster to another database, and reads back the same usage,
-// window, cursors, exceptions and history from both, in the same order. The
-// other cluster stays behind.
+// flushes, 2,500 more rows, as many births, cursor moves, exceptions and reads
+// of the RBAC, copies one cluster to another database, and reads back the same
+// usage, window, cursors, exceptions, history and births from both, in the same
+// order. The other cluster stays behind.
 func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 	ctx := context.Background()
 	src, dst := from(t), to(t)
@@ -110,6 +114,9 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 		for i := range 10 {
 			began := time.Now().Add(time.Duration(i-10) * time.Minute)
 			observe(t, s, store.RBACRead{Snapshot: randomRBAC(rng, pick, cluster), ClusterUID: fmt.Sprintf("uid-%d", seq), Began: began, Gap: time.Hour})
+		}
+		if err := s.RecordBirths(ctx, cluster, fmt.Sprintf("uid-%d", seq), manyBirths(2500, t0)); err != nil {
+			t.Fatal(err)
 		}
 	}
 	// More rows than one statement of an import writes.
@@ -134,9 +141,9 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 		t.Fatal(err)
 	}
 	want, got := stateOfCluster(t, src, "prod"), stateOfCluster(t, dst, "prod")
-	if len(want.Usage) < 2550 || len(want.Cursors) < 2 || len(want.Exceptions) == 0 || want.Window.ClusterUID == "" {
-		t.Fatalf("too little to copy: %d rows, %d cursors, %d exceptions, identity %q",
-			len(want.Usage), len(want.Cursors), len(want.Exceptions), want.Window.ClusterUID)
+	if len(want.Usage) < 2550 || len(want.Cursors) < 2 || len(want.Exceptions) == 0 || len(want.Births) != 2500 || want.Window.ClusterUID == "" {
+		t.Fatalf("too little to copy: %d rows, %d cursors, %d exceptions, %d births, identity %q",
+			len(want.Usage), len(want.Cursors), len(want.Exceptions), len(want.Births), want.Window.ClusterUID)
 	}
 	dates := map[rbac.Date]bool{}
 	for _, o := range want.History.Objects {
@@ -151,15 +158,15 @@ func CopyKeepsEverything(t *testing.T, from, to NewDB) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("copy of %s in %s:\n %+v\nthe source:\n %+v", "prod", dst, got, want)
 	}
-	if other := stateOfCluster(t, dst, "other"); len(other.Usage) != 0 || len(other.Cursors) != 0 || len(other.Exceptions) != 0 || !other.History.CheckedAt.IsZero() {
+	if other := stateOfCluster(t, dst, "other"); len(other.Usage) != 0 || len(other.Cursors) != 0 || len(other.Exceptions) != 0 || len(other.Births) != 0 || !other.History.CheckedAt.IsZero() {
 		t.Fatalf("the other cluster was copied too: %+v", other)
 	}
 }
 
 // CopyRefusesATargetThatHoldsTheCluster copies into a database that holds
 // the cluster's window, into one that holds only an exception of it, only its
-// history or only its snapshot, and a second time into one it copied to. Each
-// is refused and leaves the target as it was.
+// history, only its snapshot or only a birth in it, and a second time into one
+// it copied to. Each is refused and leaves the target as it was.
 func CopyRefusesATargetThatHoldsTheCluster(t *testing.T, from, to NewDB) {
 	src := from(t)
 	if err := flushAs(t, open(t, src), uid, "1"); err != nil {
@@ -181,12 +188,17 @@ func CopyRefusesATargetThatHoldsTheCluster(t *testing.T, from, to NewDB) {
 	put(t, open(t, published), clusterSnapshot("kind", "get"), time.Now())
 	execSQL(t, published, `DELETE FROM windows`)
 	execSQL(t, published, `DELETE FROM history`)
+	born := to(t)
+	if err := open(t, born).RecordBirths(context.Background(), "kind", uid, manyBirths(1, t0)); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, born, `DELETE FROM windows`)
 	copied := to(t)
 	if err := copyCluster(src, copied, "kind"); err != nil {
 		t.Fatal(err)
 	}
 
-	for name, dst := range map[string]string{"a window": flushed, "an exception": excepted, "a history": read, "a snapshot": published, "a copy": copied} {
+	for name, dst := range map[string]string{"a window": flushed, "an exception": excepted, "a history": read, "a snapshot": published, "a birth": born, "a copy": copied} {
 		before := stateOfCluster(t, dst, "kind")
 		err := copyCluster(src, dst, "kind")
 		if err == nil {
@@ -216,6 +228,9 @@ func CopyThatFailsWritesNothing(t *testing.T, from, to NewDB) {
 	}
 	putExceptions(t, src, exception("x", rbac.BindingScope(), time.Time{}))
 	folds(t, open(t, src), unpublished(granting(ownTime, "get"), time.Now()), store.ReadFolded)
+	if err := open(t, src).RecordBirths(context.Background(), "kind", uid, manyBirths(1, t0)); err != nil {
+		t.Fatal(err)
+	}
 	taken := exception("x", rbac.BindingScope(), time.Time{})
 	taken.Cluster = "prod"
 	putExceptions(t, dst, taken)

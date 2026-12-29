@@ -184,6 +184,9 @@ func TestPostgresSchema(t *testing.T) {
 // SQLite takes it (TestFlushWithoutAnIdentity).
 func TestPostgresFlushWithoutAnIdentity(t *testing.T) {
 	s := openPG(t, pgTarget(t))
+	if err := s.RecordBirths(context.Background(), "kind", "", []rbac.Birth{{Namespace: "demo", Name: "late", At: t0}}); err == nil || temporaryOf(err) || !strings.Contains(err.Error(), "no cluster identity") {
+		t.Errorf("a birth with no identity: %v, want a permanent refusal", err)
+	}
 	err := s.Flush(context.Background(), []rbac.Usage{usage("get", 1, t0)}, rbac.Window{Cluster: "kind", EventsSeen: 1}, rbac.Cursor{Source: "webhook"})
 	if err == nil || temporaryOf(err) || !strings.Contains(err.Error(), "no cluster identity") {
 		t.Fatalf("flush with no identity: %v, want a permanent refusal", err)
@@ -224,8 +227,8 @@ func TestPostgresMigrationsAtOnce(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT count(*) FROM meta`).Scan(&versions); err != nil {
 		t.Fatal(err)
 	}
-	if tables != 7 || versions != 1 {
-		t.Errorf("%d tables and %d meta rows, want 7 and 1", tables, versions)
+	if tables != 8 || versions != 1 {
+		t.Errorf("%d tables and %d meta rows, want 8 and 1", tables, versions)
 	}
 }
 
@@ -368,6 +371,9 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		if err := publish(s, oneRole(login), "uid-a", time.Now()); err != nil {
 			t.Fatalf("store RBAC as %s: %v", login, err)
 		}
+		if err := s.RecordBirths(context.Background(), "kind", "uid-a", []rbac.Birth{{Namespace: "demo", Name: login, At: t0.Add(time.Duration(i))}, {Namespace: "demo", Name: "late", At: t0.Add(time.Duration(i))}}); err != nil {
+			t.Fatalf("store births as %s: %v", login, err)
+		}
 	}
 	collect(owner, 1)
 	run(db, guideSQL(t, "### A login for each component")...)
@@ -394,6 +400,9 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		if h, _, found, err := r.History(ctx, "kind"); err != nil || !found || h.Objects[0].Ref.Name != collector {
 			t.Errorf("%s: history found %v, %v, %+v; want the last collector's", r.name, found, err, h)
 		}
+		if births, err := r.Births(ctx, "kind"); err != nil || len(births) != 3 || !births[2].At.Equal(t0.Add(2)) {
+			t.Errorf("%s: births %v, %v; want those of both collectors", r.name, births, err)
+		}
 		if infos, err := r.ClusterInfos(ctx); err != nil || len(infos) != 1 || infos[0].RBACCheckedAt.IsZero() {
 			t.Errorf("%s: clusters %+v, %v; want one with stored RBAC", r.name, infos, err)
 		}
@@ -415,7 +424,8 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 		s := open(openPostgresReadOnly, login)
 		for _, q := range []string{`UPDATE usage SET count = 0`, `DELETE FROM usage`, `UPDATE windows SET events_counted = 0`,
 			`DELETE FROM cursors`, `UPDATE snapshots SET checked_at = 0`, `UPDATE history SET checked_at = 0`,
-			`DELETE FROM history`, `INSERT INTO history SELECT * FROM history`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
+			`DELETE FROM history`, `INSERT INTO history SELECT * FROM history`, `UPDATE births SET born_at = 0`,
+			`DELETE FROM births`, `INSERT INTO births SELECT * FROM births`, `UPDATE meta SET value = 0`, `CREATE TABLE t (x int)`} {
 			_, err := s.db.Exec(q)
 			refused(q+" as "+login, err)
 		}
@@ -454,23 +464,23 @@ func TestPostgresLoginsOfTheDeploymentGuide(t *testing.T) {
 }
 
 // An upgrade from 0.3.0 by the deployment guide. A collector whose login does
-// not own the tables creates no table history, and until it has its grant it
-// stores its snapshot, keeps no history and says what is missing. It needs no
-// restart after the guide's SQL.
+// not own the tables creates neither table history nor births, and until it
+// has its grants it counts and stores its snapshot, keeps no history and no
+// birth, and says what is missing. It needs no restart after the guide's SQL.
 func TestPostgresUpgradeOfTheDeploymentGuide(t *testing.T) {
 	ctx := context.Background()
 	g := newGuideDB(t)
 	g.open(openPostgres, g.owner)
-	// 0.3.0 had the same SQL and no table history.
-	g.run(g.db, `DROP TABLE history`)
+	// 0.3.0 had the same SQL and neither table.
+	g.run(g.db, `DROP TABLE history, births`)
 	for _, q := range guideSQL(t, "### A login for each component") {
-		g.run(g.db, strings.Replace(q, ", history", "", 1))
+		g.run(g.db, strings.Replace(q, ", history, births", "", 1))
 	}
 	tables := func(want int) {
 		t.Helper()
 		var n int
-		if err := g.db.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'history' AND tableowner = $1`, g.owner).Scan(&n); err != nil || n != want {
-			t.Fatalf("%d tables history of the owner, %v; want %d", n, err, want)
+		if err := g.db.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('history', 'births') AND tableowner = $1`, g.owner).Scan(&n); err != nil || n != want {
+			t.Fatalf("%d tables history and births of the owner, %v; want %d", n, err, want)
 		}
 		if err := g.db.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner <> $1`, g.owner).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("%d tables of another owner, %v", n, err)
@@ -505,19 +515,28 @@ func TestPostgresUpgradeOfTheDeploymentGuide(t *testing.T) {
 		if snap, found, err := reader.Snapshot(ctx, "kind"); err != nil || !found || snap.RBAC.ClusterRoles[0].Name != role {
 			t.Errorf("stored RBAC found %v, %v, %+v; want %s", found, err, snap.RBAC, role)
 		}
+		born := s.RecordBirths(ctx, "kind", "uid-a", []rbac.Birth{{Namespace: "demo", Name: "late", At: t0}})
+		if !NeedsGrant(born) || temporaryOf(born) || sqlState(born) != state {
+			t.Errorf("a birth: %v, want %s", born, state)
+		}
+		for _, w := range append(says, "GRANT SELECT, INSERT, UPDATE ON history TO "+g.collector+" (docs/deploy.md)") {
+			if w = strings.ReplaceAll(w, "history", "births"); !strings.Contains(born.Error(), w) {
+				t.Errorf("%q does not say %q", born, w)
+			}
+		}
 		if err := pgFlush(s, 1, 2); err != nil {
 			t.Errorf("a flush beside it: %v", err)
 		}
 	}
 	refused("a", "42P01", "there is no table history")
 	read(func(login string, d Dated, err error) {
-		if err != nil || d.Dates.From.By != rbac.ByNone {
-			t.Errorf("%s without the table: %+v, %v; want the objects' own dates", login, d.Dates, err)
+		if err != nil || d.Dates.From.By != rbac.ByNone || d.Dates.Births != nil {
+			t.Errorf("%s without the tables: %+v, %v; want the objects' own dates", login, d.Dates, err)
 		}
 	})
 
 	g.open(openPostgres, g.owner)
-	tables(1)
+	tables(2)
 	refused("b", "42501", "permission denied for table history: ")
 	read(func(login string, d Dated, err error) {
 		if err == nil || err.Error() != "permission denied for table history: GRANT SELECT ON history TO "+login+" (docs/deploy.md)" || d.Usage != nil {
@@ -525,13 +544,28 @@ func TestPostgresUpgradeOfTheDeploymentGuide(t *testing.T) {
 		}
 	})
 
+	// The grants of the history alone are not enough for a reader either.
+	g.run(g.db, `GRANT SELECT ON history TO krg_report, krg_ui`)
+	read(func(login string, d Dated, err error) {
+		if err == nil || err.Error() != "permission denied for table births: GRANT SELECT ON births TO "+login+" (docs/deploy.md)" || d.Usage != nil {
+			t.Errorf("%s without the grant on births: %+v, %v; want it refused with the grant", login, d, err)
+		}
+	})
+	g.run(g.db, `GRANT SELECT ON cursors TO krg_report`)
+	if _, err := ExportCluster(ctx, g.url(url.User(g.report)), "kind", PasswordFile(g.opts.passwordFile)); err == nil || !strings.Contains(err.Error(), "GRANT SELECT ON births TO "+g.report) {
+		t.Errorf("a copy by a login without the grant on births: %v, want it refused with the grant", err)
+	}
+
 	g.run(g.db, guideSQL(t, "### Grant the history after an upgrade")...)
 	if err := publish(s, oneRole("c"), "uid-a", time.Now()); err != nil {
 		t.Errorf("after the grant: %v", err)
 	}
+	if err := s.RecordBirths(ctx, "kind", "uid-a", []rbac.Birth{{Namespace: "demo", Name: "late", At: t0}}); err != nil {
+		t.Errorf("a birth after the grant: %v", err)
+	}
 	read(func(login string, d Dated, err error) {
-		if err != nil || d.Dates.From.By != rbac.ByRead || len(d.Dates.Objects) != 1 || len(d.Usage) == 0 {
-			t.Errorf("%s with the grant: %+v, %v; want the collector's history", login, d, err)
+		if err != nil || d.Dates.From.By != rbac.ByRead || len(d.Dates.Objects) != 1 || len(d.Dates.Births) != 1 || len(d.Usage) == 0 {
+			t.Errorf("%s with the grants: %+v, %v; want the collector's history and birth", login, d, err)
 		}
 	})
 }
@@ -549,6 +583,9 @@ func TestPostgresRetiredClusterOfTheDeploymentGuide(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := publish(s, snap, "uid-"+cluster, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordBirths(ctx, cluster, "uid-"+cluster, []rbac.Birth{{Namespace: "demo", Name: "late", At: t0}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Put(ctx, e); err != nil {
@@ -587,7 +624,7 @@ func TestPostgresRetiredClusterOfTheDeploymentGuide(t *testing.T) {
 	if _, err := s.db.Exec(strings.Join(guideSQL(t, "### Remove a retired cluster"), ";\n")); err != nil {
 		t.Fatal(err)
 	}
-	if got := rows(); len(got) != 12 || !maps.Equal(got, want) {
+	if got := rows(); len(got) != 14 || !maps.Equal(got, want) {
 		t.Errorf("rows left %v, want %v", got, want)
 	}
 }

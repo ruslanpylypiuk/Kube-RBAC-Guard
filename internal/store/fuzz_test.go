@@ -20,8 +20,8 @@ import (
 )
 
 // Random bytes in every string field of an audit event go through the
-// normalizer and one flush into each store. No flush fails, and the stores
-// return equal rows. Postgres takes part when KRG_TEST_POSTGRES names a
+// normalizer and one flush into each store, and the birth it tells, if any,
+// before it. No write fails, and the stores return equal rows. Postgres takes part when KRG_TEST_POSTGRES names a
 // server.
 func FuzzEventFlush(f *testing.F) {
 	f.Add("alice", "ops", "", "", "", "", "get", "/api/v1/namespaces/a/pods/p", "", "pods", "", "a", "p")
@@ -29,6 +29,8 @@ func FuzzEventFlush(f *testing.F) {
 	f.Add("ops", "", "system:serviceaccount:n\x00s:b", "g\x00", "k\x00", "v\x00", "get", "/api/v1/namespaces/a/pods/p", "", "pods", "s\x00", "a\x00", "p\x00")
 	f.Add("system:serviceaccount:d\xffemo:w\xfe", "\xed\xa0\x80", "", "", "", "", "li\xc3(st", "/apis/x\xff/v1", "x\xff", "w\x80dgets", "st\x00atus", "n\xff", "Ünï\x00")
 	f.Add("ops", "", "carol", "", "scopes\xff", "a\x00", "create", "/api/v1/namespaces/a/configmaps", "", "configmaps", "", "a", "")
+
+	f.Add("ops", "", "", "", "", "", "create", "/api/v1/namespaces/a/serviceaccounts", "", "serviceaccounts", "", "a", "late")
 
 	ctx := context.Background()
 	targets := []string{newSQLite(f)}
@@ -91,7 +93,16 @@ func FuzzEventFlush(f *testing.F) {
 		}
 		w := rbac.Window{Cluster: cluster, ClusterUID: "uid", Start: at, End: at, EventsSeen: 1, EventsCounted: 1, Sources: []string{"webhook"}}
 		var rows [][]rbac.Usage
+		sa, born := audit.Born(ev)
 		for i, s := range writers {
+			if born {
+				if err := s.RecordBirths(ctx, cluster, "uid", []rbac.Birth{{Namespace: sa.Namespace, Name: sa.Name, At: at}}); err != nil {
+					t.Fatalf("birth of %s into %s: %v", sa, targets[i], err)
+				}
+				if got, err := readers[i].Births(ctx, cluster); err != nil || len(got) != 1 || got[0].Name != sa.Name {
+					t.Fatalf("births in %s: %v, %v; want %s", targets[i], got, err, sa)
+				}
+			}
 			if err := s.Flush(ctx, deltas, w, rbac.Cursor{Source: "webhook", Position: []byte("1")}); err != nil {
 				t.Fatalf("flush into %s: %v", targets[i], err)
 			}

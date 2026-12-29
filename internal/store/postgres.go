@@ -221,8 +221,8 @@ func (s *pgStore) check(ctx context.Context, q querier) (map[string]bool, error)
 
 // migrate creates the schema and adds the columns later versions introduced.
 // The advisory lock is a statement of its own, so no read of the schema
-// comes before it. A login that does not own the table windows creates no
-// table history.
+// comes before it. A login that does not own the table windows creates none
+// of ownersTables.
 func (s *pgStore) migrate(ctx context.Context) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -261,8 +261,8 @@ func (s *pgStore) migrate(ctx context.Context) (err error) {
 		return fmt.Errorf("read the owner of the table windows: %w", err)
 	}
 	if owner {
-		if _, err := tx.ExecContext(ctx, postgresDDL(historyTable)); err != nil {
-			return fmt.Errorf("create the table history: %w", err)
+		if _, err := tx.ExecContext(ctx, postgresDDL(ownersTables)); err != nil {
+			return fmt.Errorf("create the tables history and births: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -286,7 +286,7 @@ func (s *pgStore) Close() error { return s.db.Close() }
 // COMMIT, a refused identity and data Postgres refuses are permanent.
 func (s *pgStore) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window, c rbac.Cursor) error {
 	if w.ClusterUID == "" {
-		return fmt.Errorf("flush of cluster %q into %s carries no cluster identity: pass --cluster-uid, or let collect read RBAC", w.Cluster, s.name)
+		return s.noIdentity(w.Cluster)
 	}
 	err := flush(ctx, s.db, s, s.name, deltas, w, c)
 	var commit commitError
@@ -296,12 +296,23 @@ func (s *pgStore) Flush(ctx context.Context, deltas []rbac.Usage, w rbac.Window,
 	switch {
 	case err == nil || errors.As(err, &commit):
 		return err
-	case lostConnection(err) || pq.As(err, "40001", "40P01", "55P03") != nil:
+	case mayPass(err):
 		return temporaryError{err}
 	case strings.HasPrefix(sqlState(err), "22"):
 		return fmt.Errorf("%w%s", err, notText(deltas, w, c))
 	}
 	return err
+}
+
+func (s *pgStore) noIdentity(cluster string) error {
+	return fmt.Errorf("flush of cluster %q into %s carries no cluster identity: pass --cluster-uid, or let collect read RBAC", cluster, s.name)
+}
+
+// mayPass reports an error of a write that wrote nothing and may succeed when
+// tried again: a lost connection, a lock wait past busyTimeout, a deadlock or
+// a serialization failure.
+func mayPass(err error) bool {
+	return lostConnection(err) || pq.As(err, "40001", "40P01", "55P03") != nil
 }
 
 // lostConnection reports an error of a connection that failed or ended
@@ -335,8 +346,16 @@ type guideError struct {
 	err error
 }
 
-func (e guideError) Error() string { return e.msg }
-func (e guideError) Unwrap() error { return e.err }
+func (e guideError) Error() string  { return e.msg }
+func (e guideError) Unwrap() error  { return e.err }
+func (guideError) NeedsGrant() bool { return true }
+
+// NeedsGrant reports an error that lasts until the owner of a Postgres
+// database creates a table or grants the login its use. The error says how.
+func NeedsGrant(err error) bool {
+	var g interface{ NeedsGrant() bool }
+	return errors.As(err, &g) && g.NeedsGrant()
+}
 
 // refused gives an error of a login without a privilege the SQL that grants
 // it, and leaves any other error as it is.
@@ -348,13 +367,14 @@ func (s *pgStore) refused(err error, privileges string) error {
 	return guideError{fmt.Sprintf("%s: GRANT %s TO %s (docs/deploy.md)", e.Message, privileges, roleName(s.login)), err}
 }
 
-// noHistory says what keeps the collector's login from the table history.
-func (s *pgStore) noHistory(err error) error {
+// withheld says what keeps the collector's login from table, one of
+// ownersTables.
+func (s *pgStore) withheld(err error, table string) error {
 	if undefinedTable(err) {
-		return guideError{fmt.Sprintf("there is no table history, and %s does not create it, since another login owns the table windows: "+
-			"start a collector of this version once with that login, then GRANT SELECT, INSERT, UPDATE ON history TO %[1]s (docs/deploy.md)", roleName(s.login)), err}
+		return guideError{fmt.Sprintf("there is no table %s, and %s does not create it, since another login owns the table windows: "+
+			"start a collector of this version once with that login, then GRANT SELECT, INSERT, UPDATE ON %[1]s TO %[2]s (docs/deploy.md)", table, roleName(s.login)), err}
 	}
-	return s.refused(err, "SELECT, INSERT, UPDATE ON history")
+	return s.refused(err, "SELECT, INSERT, UPDATE ON "+table)
 }
 
 var plainRole = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)

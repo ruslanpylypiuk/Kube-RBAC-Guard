@@ -10,7 +10,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
-// schema is the store's tables, all but history, as SQLite takes them.
+// schema is the store's tables, all but ownersTables, as SQLite takes them.
 // postgresSchema renders the same text for Postgres.
 const schema = `
 CREATE TABLE IF NOT EXISTS usage (
@@ -90,10 +90,10 @@ CREATE TABLE IF NOT EXISTS snapshots (
 	workloads_read BOOLEAN NOT NULL
 );`
 
-// historyTable is the last of the store's tables. It is apart because on
-// Postgres only the login that owns windows creates it: any other would own
+// ownersTables are the last of the store's tables. They are apart because on
+// Postgres only the login that owns windows creates them: any other would own
 // the table and lock the owner of the rest out of it.
-const historyTable = `
+const ownersTables = `
 CREATE TABLE IF NOT EXISTS history (
 	cluster     TEXT   NOT NULL PRIMARY KEY,
 	from_at     BIGINT NOT NULL,
@@ -102,6 +102,14 @@ CREATE TABLE IF NOT EXISTS history (
 	gap         BIGINT NOT NULL,
 	sha256      BLOB   NOT NULL,
 	body        BLOB   NOT NULL
+);
+CREATE TABLE IF NOT EXISTS births (
+	cluster   TEXT   NOT NULL,
+	resource  TEXT   NOT NULL,
+	namespace TEXT   NOT NULL,
+	name      TEXT   NOT NULL,
+	born_at   BIGINT NOT NULL,
+	PRIMARY KEY (cluster, resource, namespace, name)
 );`
 
 const usageKey = `PRIMARY KEY (cluster, subject_kind, subject_namespace, subject_name, verb, api_group,

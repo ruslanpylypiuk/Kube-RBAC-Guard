@@ -66,7 +66,7 @@ func openSQLite(path string) (*sqliteStore, error) {
 }
 
 func createSchema(db *sql.DB) error {
-	if _, err := db.Exec(schema + historyTable); err != nil {
+	if _, err := db.Exec(schema + ownersTables); err != nil {
 		return fmt.Errorf("create schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
