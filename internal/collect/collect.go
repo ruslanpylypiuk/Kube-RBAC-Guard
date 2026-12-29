@@ -98,6 +98,10 @@ const quietMsg = "no audit record was written: the API server was stopped or was
 // after the store waited for the lock, before the collector stops.
 const maxBusyFlushes = 3
 
+// readTimeout bounds one read of the cluster's RBAC, and one of its
+// workloads. The source starts only after the first.
+const readTimeout = 2 * time.Minute
+
 type Collector struct {
 	cfg   Config
 	store store.Writer
@@ -259,30 +263,22 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 	c.mu.Lock()
 	c.stop = cancel
 	c.mu.Unlock()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		flush := time.NewTicker(c.cfg.FlushInterval)
-		defer flush.Stop()
-		refresh := time.NewTicker(c.cfg.SnapshotRefresh)
-		defer refresh.Stop()
-		for {
-			select {
-			case <-runCtx.Done():
-				return
-			case <-flush.C:
-				c.Flush(runCtx) // a store error is kept in c.failed and cancels runCtx
-			case <-refresh.C:
-				c.refreshSnapshot(runCtx)
-			}
-		}
-	}()
+	// The two tickers have a goroutine each, so a slow read of the RBAC delays
+	// no flush.
+	var tickers sync.WaitGroup
+	tickers.Go(func() {
+		// a store error is kept in c.failed and cancels runCtx
+		every(runCtx, c.cfg.FlushInterval, func() { c.Flush(runCtx) })
+	})
+	tickers.Go(func() {
+		every(runCtx, c.cfg.SnapshotRefresh, func() { c.refreshSnapshot(runCtx) })
+	})
 
 	runErr := src.Run(runCtx, from, func(ev *auditv1.Event, cursor rbac.Cursor) error {
 		return c.emit(runCtx, ev, cursor)
 	})
 	cancel()
-	<-done
+	tickers.Wait()
 	if err := c.Err(); err != nil {
 		return fmt.Errorf("flush: %w", err)
 	}
@@ -296,6 +292,20 @@ func (c *Collector) Run(ctx context.Context, src Source) error {
 		return fmt.Errorf("final flush: %w", err)
 	}
 	return runErr
+}
+
+// every calls f at each interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, f func()) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			f()
+		}
+	}
 }
 
 // adopt returns the cursor a picks among those saved under other source IDs,
@@ -493,7 +503,7 @@ func (c *Collector) refreshSnapshot(ctx context.Context) {
 		return
 	}
 	began := time.Now()
-	snap, err := c.cfg.Snapshot(ctx)
+	snap, err := bounded(ctx, c.cfg.Snapshot)
 	if err != nil {
 		c.cfg.Logf("RBAC snapshot unavailable, object names are recorded only for known patterns: %v", err)
 		if ctx.Err() == nil {
@@ -505,6 +515,13 @@ func (c *Collector) refreshSnapshot(ctx context.Context) {
 	c.observe(ctx, snap, began)
 }
 
+// bounded calls read with readTimeout.
+func bounded[T any](ctx context.Context, read func(context.Context) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	return read(ctx)
+}
+
 // observe folds snap, read from began on, into the cluster's history, and
 // stores it with the cluster's workloads when the collector publishes. It
 // does not hold the collector's lock, so events are taken in meanwhile.
@@ -512,7 +529,7 @@ func (c *Collector) observe(ctx context.Context, snap rbac.Snapshot, began time.
 	r := store.RBACRead{Snapshot: store.Snapshot{Cluster: c.cfg.Cluster, RBAC: snap}, Began: began,
 		Gap: rbac.GapFor(c.cfg.SnapshotRefresh), Publish: c.cfg.Workloads != nil}
 	if r.Publish {
-		workloads, err := c.cfg.Workloads(ctx)
+		workloads, err := bounded(ctx, c.cfg.Workloads)
 		if err != nil {
 			c.cfg.Logf("workloads unavailable, storing the RBAC snapshot without them: %v", err)
 		} else {
