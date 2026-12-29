@@ -11,7 +11,8 @@ hack/chart-upgrade.sh fails for a value that is missing here. */}}
     "url" ""
     "passwordSecret" (dict "name" "" "key" "password")
     "caSecret" (dict "name" "" "key" "ca.crt"))
-  "webhook" (dict "replicas" 1)) -}}
+  "webhook" (dict "replicas" 1)
+  "ui" (dict "maxRBACAge" "")) -}}
 {{- end -}}
 
 {{- define "kuberbacguard.name" -}}
@@ -182,6 +183,9 @@ pod out of the webhook Service. */}}
     - {{ printf "--listen=%s" (include "kuberbacguard.uiListen" .) | quote }}
     - {{ printf "--health-listen=:%v" .Values.ui.healthPort | quote }}
     - {{ printf "--refresh=%s" .Values.ui.refresh | quote }}
+    {{- with .Values.ui.maxRBACAge }}
+    - {{ printf "--max-rbac-age=%s" . | quote }}
+    {{- end }}
     - {{ printf "--auth=%s" $a.mode | quote }}
     {{- if .Values.ui.readOnly }}
     - "--read-only"
