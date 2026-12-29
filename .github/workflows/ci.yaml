@@ -114,6 +114,20 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: make lint-tidy lint-shell lint-actions lint-chart
+  # A release ships macOS and Windows binaries, which no other job compiles.
+  cross-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
+        with:
+          cache: cross-build
+      - run: GOOS=windows GOARCH=amd64 go build ./...
+      - run: GOOS=darwin GOARCH=arm64 go build ./...
   vulncheck:
     runs-on: ubuntu-latest
     permissions:

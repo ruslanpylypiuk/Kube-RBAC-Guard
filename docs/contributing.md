@@ -165,6 +165,7 @@ k3s differs from kind in ways the tool already accounts for.
 |---|---|---|
 | `test` | `go test -race` over every package, with a Postgres service, and coverage counted across packages | A test fails, or total coverage is below the floor of 89.5% (`COVER_FLOOR`) |
 | `lint` | `gofmt`, `golangci-lint`, `go mod tidy -diff`, `shellcheck`, `actionlint`, `kubeconform` | Any of them reports a problem |
+| `cross-build` | `go build ./...` for Windows on amd64 and macOS on arm64 | The code does not compile there |
 | `vulncheck` | `govulncheck` | A known vulnerability is reachable from the binary |
 | `zizmor` | A security audit of the workflow files | A workflow has an unsafe pattern |
 | `dependency-review` | A review of changed dependencies | A change adds a dependency with a high-severity advisory |
