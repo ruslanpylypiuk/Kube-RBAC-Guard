@@ -32,7 +32,6 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
@@ -50,8 +49,10 @@ type View struct {
 	Report report.Report `json:"report"`
 	// Unusable says why the stored events, which credited no request, give
 	// no report.
-	Unusable  string          `json:"unusable,omitempty"`
-	Workloads []kube.Workload `json:"workloads"`
+	Unusable string `json:"unusable,omitempty"`
+	// Workloads are those with pods. Of one without any the page has only the
+	// reason it gives its ServiceAccount's permissions.
+	Workloads []Workload `json:"workloads"`
 	// WorkloadsRead is false when the workloads were not listed: RBAC came
 	// from a file, or listing them failed. An identity without a workload
 	// then may still run pods.
@@ -80,6 +81,25 @@ type View struct {
 	OtherClusters []string `json:"otherClusters,omitempty"`
 	// Held is set only on a view that proposes nothing, and says why.
 	Held *Held `json:"held,omitempty"`
+}
+
+// Workload is a node of the page's map.
+type Workload struct {
+	Namespace      string   `json:"namespace"`
+	Kind           string   `json:"kind"`
+	Name           string   `json:"name"`
+	ServiceAccount string   `json:"serviceAccount"`
+	Pods           []string `json:"pods"`
+}
+
+func nodes(workloads []rbac.Workload) []Workload {
+	out := make([]Workload, 0, len(workloads))
+	for _, w := range workloads {
+		if len(w.Pods) > 0 {
+			out = append(out, Workload{w.Namespace, w.Kind, w.Name, w.ServiceAccount, w.Pods})
+		}
+	}
+	return out
 }
 
 // Held says why a view proposes nothing. Its reasons name times, not ages,
@@ -190,9 +210,7 @@ type Inputs struct {
 	// Dates are since when Snapshot grants what it grants. Every view goes by
 	// them.
 	Dates     *rbac.History
-	Workloads []kube.Workload
-	// WorkloadsRead is set when the workloads were listed.
-	WorkloadsRead bool
+	Workloads rbac.Workloads
 	// OtherClusters are set only while the cluster has no events.
 	OtherClusters []string
 	// At is when they were read: views are dated by it and exceptions lapse by it.
@@ -216,7 +234,7 @@ type Loader struct {
 	// FromFile is set when Snapshot reads a file.
 	FromFile bool
 	// Workloads may be nil (no API access); the view then has none.
-	Workloads func(ctx context.Context) ([]kube.Workload, error)
+	Workloads func(ctx context.Context) (rbac.Workloads, error)
 	Now       func() time.Time
 	Logf      func(format string, args ...any)
 
@@ -229,7 +247,7 @@ type Loader struct {
 // hold only the cluster's name and window, and neither the snapshot nor the
 // workloads are read.
 func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
-	in := Inputs{Cluster: l.Cluster, Window: rbac.Window{Cluster: l.Cluster}, Workloads: []kube.Workload{}, At: l.Now().UTC()}
+	in := Inputs{Cluster: l.Cluster, Window: rbac.Window{Cluster: l.Cluster}, At: l.Now().UTC()}
 	st, err := store.OpenReadOnly(l.DB, store.PasswordFile(l.PasswordFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return in, nil
@@ -271,7 +289,7 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 func (l *Loader) readCluster(ctx context.Context, in *Inputs) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var workloads []kube.Workload
+	var workloads rbac.Workloads
 	var werr error
 	var wg sync.WaitGroup
 	if l.Workloads != nil {
@@ -286,16 +304,11 @@ func (l *Loader) readCluster(ctx context.Context, in *Inputs) error {
 	if err != nil {
 		return &readError{what: "the cluster's RBAC", err: err}
 	}
-	switch {
-	case l.Workloads == nil:
-	case werr != nil:
+	if werr != nil {
 		l.Logf("view without workloads: %v", werr)
-	default:
-		in.WorkloadsRead = true
-		if workloads != nil {
-			in.Workloads = workloads
-		}
+		return nil
 	}
+	in.Workloads = workloads
 	return nil
 }
 
@@ -321,7 +334,7 @@ func (in Inputs) View(idle time.Duration) View { return in.view(idle, nil) }
 
 // view derives the view, which proposes nothing when held is set.
 func (in Inputs) view(idle time.Duration, held *Held) (v View) {
-	v = View{Workloads: in.Workloads, WorkloadsRead: in.WorkloadsRead, Coverage: coverage(in.Window), GeneratedAt: in.At,
+	v = View{Workloads: nodes(in.Workloads.Items), WorkloadsRead: in.Workloads.Read, Coverage: coverage(in.Window), GeneratedAt: in.At,
 		IdlePresets: idleList, DefaultIdle: defaultIdle(in.Window), ExceptionDurations: durationList}
 	defer func() {
 		if in.Warning == "" {
@@ -345,7 +358,7 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 		hold, v.Held = held.Reasons, held
 	}
 	usage, older, window := analyze.Recent(in.Usage, in.Window, idle)
-	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold, Dates: in.Dates})
+	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold, Dates: in.Dates, Workloads: in.Workloads})
 	v.Report = report.Build(res, in.At)
 	markSystem(v.Report.Subjects)
 	v.DataLoss = report.DataLoss(window)

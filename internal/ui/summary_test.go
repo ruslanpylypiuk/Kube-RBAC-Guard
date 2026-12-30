@@ -12,7 +12,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
@@ -22,7 +21,7 @@ import (
 // among them, in bindings of their own and of Kubernetes, some used, some
 // lately, some excepted, and accounts that several workloads share.
 func madeUp(rnd *rand.Rand) Inputs {
-	in := Inputs{Cluster: "kind", At: t0, WorkloadsRead: true,
+	in := Inputs{Cluster: "kind", At: t0, Workloads: rbac.Workloads{Read: true},
 		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0.Add(-time.Duration(1+rnd.Intn(20)) * 24 * time.Hour), End: t0, EventsSeen: 9, EventsCounted: 9})}
 	account := func(ns, name string) rbac.Subject {
 		return rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: ns, Name: name}
@@ -77,7 +76,11 @@ func madeUp(rnd *rand.Rand) Inputs {
 	in.Snapshot = rbactest.Dated(in.Snapshot)
 	for _, s := range append(subjects[:5:5], account("demo", "bare")) {
 		for i := range rnd.Intn(3) {
-			in.Workloads = append(in.Workloads, kube.Workload{Namespace: s.Namespace, Kind: "Deployment", Name: fmt.Sprint(s.Name, i), ServiceAccount: s.Name, Pods: []string{"p"}})
+			l := rbac.Workload{Namespace: s.Namespace, Kind: "Deployment", Name: fmt.Sprint(s.Name, i), ServiceAccount: s.Name, Pods: []string{"p"}}
+			if rnd.Intn(8) == 0 {
+				l.Kind, l.Schedule, l.Suspended, l.Pods = "CronJob", "@daily", true, nil
+			}
+			in.Workloads.Items = append(in.Workloads.Items, l)
 		}
 	}
 	return in

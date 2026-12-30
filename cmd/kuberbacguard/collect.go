@@ -220,7 +220,7 @@ func runCollect(ctx context.Context, args []string) error {
 			cfg.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
 			cfg.Identity = kube.Identity
 			if *publish {
-				cfg.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
+				cfg.Workloads = func(ctx context.Context) (rbac.Workloads, error) { return kube.ListWorkloads(ctx, cs) }
 			}
 		}
 	}

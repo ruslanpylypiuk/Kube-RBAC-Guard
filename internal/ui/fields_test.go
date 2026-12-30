@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
@@ -36,7 +35,7 @@ func TestFetchReadsSnapshotAndWorkloadsAtOnce(t *testing.T) {
 		snapSaw = together(snapStarted, workStarted)
 		return snapshot(ctx)
 	}
-	l.Workloads = func(ctx context.Context) ([]kube.Workload, error) {
+	l.Workloads = func(ctx context.Context) (rbac.Workloads, error) {
 		workSaw = together(workStarted, snapStarted)
 		return workloads(ctx)
 	}
@@ -44,8 +43,8 @@ func TestFetchReadsSnapshotAndWorkloadsAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !snapSaw || !workSaw || len(in.Workloads) != 1 {
-		t.Errorf("snapshot saw the workloads read %v, workloads saw the snapshot read %v, %d workloads", snapSaw, workSaw, len(in.Workloads))
+	if !snapSaw || !workSaw || len(in.Workloads.Items) != 1 {
+		t.Errorf("snapshot saw the workloads read %v, workloads saw the snapshot read %v, %d workloads", snapSaw, workSaw, len(in.Workloads.Items))
 	}
 }
 
@@ -54,12 +53,14 @@ func TestFetchReadsSnapshotAndWorkloadsAtOnce(t *testing.T) {
 func TestViewSaysWhetherWorkloadsWereRead(t *testing.T) {
 	db := collected(t)
 	for name, c := range map[string]struct {
-		workloads func(context.Context) ([]kube.Workload, error)
+		workloads func(context.Context) (rbac.Workloads, error)
 		want      bool
 	}{
 		"listed":        {nil, true},
-		"snapshot file": {func(context.Context) ([]kube.Workload, error) { panic("not set") }, false},
-		"list failed":   {func(context.Context) ([]kube.Workload, error) { return nil, errors.New("pods is forbidden") }, false},
+		"snapshot file": {func(context.Context) (rbac.Workloads, error) { panic("not set") }, false},
+		"list failed": {func(context.Context) (rbac.Workloads, error) {
+			return rbac.Workloads{}, errors.New("pods is forbidden")
+		}, false},
 	} {
 		l := loader(t, db)
 		switch name {

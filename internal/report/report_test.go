@@ -98,6 +98,28 @@ func TestGoldenMarkdown(t *testing.T) {
 	golden(t, "report.golden.md", buf.Bytes())
 }
 
+// The same cluster with its workloads: ci/deployer is a monthly CronJob's,
+// kube-system/coredns a Deployment's at zero, demo/excess one's that started
+// before the window, and web/app a Deployment's that the window saw start.
+func fixtureWorkloads() rbac.Workloads {
+	at := func(day int) time.Time { return time.Date(2026, 11, day, 3, 0, 0, 0, time.UTC) }
+	return rbac.Workloads{Read: true, Unlisted: []string{"statefulsets"}, Items: []rbac.Workload{
+		{Namespace: "ci", Kind: "CronJob", Name: "release", ServiceAccount: "deployer", Schedule: "0 3 1 * *", Created: at(-90), LastRun: at(1)},
+		{Namespace: "demo", Kind: "Deployment", Name: "excess", ServiceAccount: "excess", Pods: []string{"excess-1"}, Started: at(20), Replicas: new(int32(1))},
+		{Namespace: "kube-system", Kind: "Deployment", Name: "coredns", ServiceAccount: "coredns", Replicas: new(int32(0))},
+		{Namespace: "web", Kind: "Deployment", Name: "app", ServiceAccount: "app", Pods: []string{"app-1"}, Started: at(33), Replicas: new(int32(1))},
+	}}
+}
+
+func TestGoldenWorkloads(t *testing.T) {
+	r := fixtureReportWith(t, analyze.Options{IncludeSystem: true, Workloads: fixtureWorkloads()})
+	var buf bytes.Buffer
+	if err := WriteMarkdown(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "workloads.golden.md", buf.Bytes())
+}
+
 // RBAC takes "get,list" for one verb, which no request has. In text it is
 // quoted, so that who follows a suggestion by hand does not write two.
 func TestAValueWithACommaReadsAsOneValue(t *testing.T) {
@@ -159,7 +181,7 @@ func TestIncludeSystemFlagsSubjectsOnly(t *testing.T) {
 // The API server retries a rejected batch and then drops it; the report must
 // not claim it is never retried.
 func TestConfidenceWebhookRejections(t *testing.T) {
-	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Rejected: 2}}, analyze.Dating{}), "\n")
+	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Rejected: 2}}, analyze.Dating{}, rbac.Workloads{}), "\n")
 	if strings.Contains(got, "does not retry") || !strings.Contains(got, "2 distinct webhook batches were rejected") ||
 		!strings.Contains(got, "retries") {
 		t.Fatalf("confidence:\n%s", got)
@@ -168,7 +190,7 @@ func TestConfidenceWebhookRejections(t *testing.T) {
 
 // A delivery refused with 429 is retried; one refused every time is dropped.
 func TestConfidenceWebhookThrottled(t *testing.T) {
-	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Throttled: 3}}, analyze.Dating{}), "\n")
+	got := strings.Join(confidence(rbac.Window{WebhookBatches: rbac.WebhookBatches{Throttled: 3}}, analyze.Dating{}, rbac.Workloads{}), "\n")
 	if !strings.Contains(got, "3 webhook deliveries were refused with 429") {
 		t.Fatalf("confidence:\n%s", got)
 	}

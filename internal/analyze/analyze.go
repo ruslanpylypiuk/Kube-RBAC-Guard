@@ -44,6 +44,11 @@ type Options struct {
 	// history with the read that gave the snapshot folded in. Without them the
 	// objects date themselves.
 	Dates *rbac.History
+	// Workloads run as the ServiceAccounts. They only add doubt: one that did
+	// not run in the window leaves its ServiceAccount's permissions
+	// Unobservable where they would read Unused. Those not read, the zero
+	// value, change no verdict.
+	Workloads rbac.Workloads
 }
 
 // Recent keeps the usage last seen within idle of covered time before the
@@ -102,6 +107,8 @@ type Result struct {
 	Untracked bool
 	// Dating is what the dates of the grants rest on.
 	Dating Dating
+	// Workloads are Options.Workloads.
+	Workloads rbac.Workloads
 	// Idle is Options.Idle.
 	Idle time.Duration
 	// Young counts the permissions of Findings that would read Unused if
@@ -159,7 +166,7 @@ type grantState struct {
 	// or the zero Date.
 	since []rbac.Date
 	// lasting is set when waiting does not cure one of whole: Kubernetes does
-	// not date the grant, or no request can match it.
+	// not date the grant, no request can match it, or a workload has to run.
 	lasting bool
 	uses    []tupleUse
 	// implied holds the requests the rule allows and seen requests imply,
@@ -421,6 +428,8 @@ type pass struct {
 	// untracked is Result.Untracked, and rests Result.Dating.
 	untracked bool
 	rests     Dating
+	// doubts are what the workloads tell of the window.
+	doubts doubts
 	// unread is why the whole window cannot vouch for anything, if it cannot.
 	unread []string
 	// idle and hold are those of Options.
@@ -481,6 +490,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	srcPlatforms := platforms(w)
 	silent := silences(w)
 	unread := Unvouched(w, opts.Idle)
+	doubts := newDoubts(opts.Workloads, w)
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	bounded := make([]bool, len(usage))
@@ -490,7 +500,8 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
 		unmatched := textReason(g)
-		always := slices.Concat(nameReason(g.Rule, w), unmatched)
+		unrun := doubts.of(g.Subject)
+		always := slices.Concat(nameReason(g.Rule, w), unmatched, unrun)
 		reasons := func(c claim) []string {
 			if c.why == "" {
 				return slices.Concat(unread, always)
@@ -499,7 +510,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		}
 		held := dates.subject(g)
 		whole := held.and(dates.role(g))
-		st.whole, st.lasting = reasons(whole), whole.undated || len(unmatched) > 0
+		st.whole, st.lasting = reasons(whole), whole.undated || len(unmatched)+len(unrun) > 0
 		// A tuple has the reasons of the grant, and in place of the grant's date
 		// its own when that is later.
 		why, age := make([][]string, len(st.tuples)), make([]string, len(st.tuples))
@@ -592,7 +603,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		states[gi] = st
 	}
 	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
-		untracked: untracked, rests: dates.rests(), unread: unread, idle: opts.Idle, hold: opts.Hold}
+		untracked: untracked, rests: dates.rests(), doubts: doubts, unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
@@ -606,7 +617,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 	locations := locate(states, ps.aggregated)
 	suggestions, notes := suggest(states, locations, bootstrap, coveredBy, !held)
 
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Dating: ps.rests, Idle: opts.Idle, Held: opts.Hold}
+	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Dating: ps.rests, Workloads: opts.Workloads, Idle: opts.Idle, Held: opts.Hold}
 	unreadNote := unreadNotes(w, usage)
 	for gi, st := range states {
 		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
@@ -628,8 +639,12 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			Suggestion:    suggestions[gi],
 			System:        system,
 		}
-		if n := unreadNote(st.grant.Subject); n != "" && slices.ContainsFunc(f.Permissions, func(p rbac.Permission) bool { return p.Verdict == rbac.Unused }) {
-			f.Note = strings.TrimPrefix(f.Note+". "+n, ". ")
+		if slices.ContainsFunc(f.Permissions, func(p rbac.Permission) bool { return p.Verdict == rbac.Unused }) {
+			for _, n := range []string{unreadNote(st.grant.Subject), ps.doubts.note(st.grant.Subject)} {
+				if n != "" {
+					f.Note = strings.TrimPrefix(f.Note+". "+n, ". ")
+				}
+			}
 		}
 		res.Findings = append(res.Findings, f)
 	}

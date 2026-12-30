@@ -401,14 +401,20 @@ func TestSuggestedMaxAuditLagIsAccepted(t *testing.T) {
 	}
 }
 
-// changesLine is the confidence line added since the sums below were taken.
-var changesLine = regexp.MustCompile(`,?\n[ -]*"?A grant whose role or binding last changed inside the window.*#when-a-grant-last-changed"?`)
+// changesLine and workloadsLine are the confidence lines added since the sums
+// below were taken, and unrunCause what another one gained.
+var (
+	changesLine   = regexp.MustCompile(`,?\n[ -]*"?A grant whose role or binding last changed inside the window.*#when-a-grant-last-changed"?`)
+	workloadsLine = regexp.MustCompile(`,?\n[ -]*"?The cluster's workloads were not read, .*A snapshot file has none\."?`)
+)
+
+const unrunCause = " or from a workload that did not run"
 
 // seenField is what the fixture's window gained since then.
 var seenField = regexp.MustCompile(`(?s),\n    "seen": \{.*?\n    \}`)
 
 // lagSum is the sum of the JSON and the Markdown report at the clock at,
-// without changesLine and seenField.
+// without what was added since.
 func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
 	t.Helper()
 	var all []byte
@@ -420,6 +426,10 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 		if !changesLine.MatchString(out) {
 			t.Errorf("the %s report does not say which changes are missed", format)
 		}
+		if !workloadsLine.MatchString(out) || !strings.Contains(out, unrunCause) {
+			t.Errorf("the %s report does not say that it knows no workloads", format)
+		}
+		out = strings.Replace(workloadsLine.ReplaceAllString(out, ""), unrunCause, "", 1)
 		all = append(all, seenField.ReplaceAllString(changesLine.ReplaceAllString(out, ""), "")...)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(all))[:24]

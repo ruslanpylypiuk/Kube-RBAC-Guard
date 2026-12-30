@@ -46,7 +46,7 @@ func seedGrown(t *testing.T, db string) time.Time {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	o := w.Observe(t.Context(), store.RBACRead{Snapshot: store.Snapshot{Cluster: "fixture", RBAC: grownSnapshot(t), WorkloadsRead: true}, ClusterUID: "uid-a",
+	o := w.Observe(t.Context(), store.RBACRead{Snapshot: store.Snapshot{Cluster: "fixture", RBAC: grownSnapshot(t), Workloads: rbac.Workloads{Read: true}}, ClusterUID: "uid-a",
 		Began: at, Gap: time.Hour, Publish: true})
 	if err := errors.Join(o.History, o.Snapshot); err != nil {
 		t.Fatal(err)

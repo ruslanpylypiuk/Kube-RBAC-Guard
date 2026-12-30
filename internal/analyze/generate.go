@@ -201,6 +201,13 @@ func (ps *pass) plan(s rbac.Snapshot, id rbac.Subject) rbac.Plan {
 		return cmp.Or(rbac.CompareRefs(a.Binding, b.Binding), rbac.CompareSubjects(a.Subject, b.Subject))
 	})
 	p.Dropped, p.Narrowed = pl.diff()
+	if id.Kind == rbac.KindServiceAccount && len(p.Dropped)+len(p.Narrowed) > 0 {
+		for _, n := range []string{ps.doubts.note(id), ps.doubts.unlisted} {
+			if n != "" {
+				p.Notes = append(p.Notes, n)
+			}
+		}
+	}
 	if len(p.Roles) == 0 && len(p.Leave) == 0 {
 		p.Notes = append(p.Notes, "nothing to change")
 	}

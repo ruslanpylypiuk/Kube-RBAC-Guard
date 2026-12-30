@@ -82,7 +82,7 @@ func (ft *fleetTest) publishRBAC(t *testing.T, name, yaml string) {
 	}
 	st := ft.open(t)
 	defer st.Close()
-	if o := st.Observe(context.Background(), store.RBACRead{Snapshot: store.Snapshot{Cluster: name, RBAC: snap, WorkloadsRead: true},
+	if o := st.Observe(context.Background(), store.RBACRead{Snapshot: store.Snapshot{Cluster: name, RBAC: snap, Workloads: rbac.Workloads{Read: true}},
 		ClusterUID: "uid-" + name, Began: time.Now(), Publish: true}); o.Snapshot != nil {
 		t.Fatal(o.Snapshot)
 	}

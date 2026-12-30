@@ -42,6 +42,7 @@ type Check struct {
 	Grants   []analyze.NewGrant     `json:"newGrants"`
 	Losses   []analyze.Loss         `json:"losses"`
 	Unused   int                    `json:"unused"`
+	Notes    []analyze.SubjectNote  `json:"notes"`
 	Dangling []rbac.DanglingBinding `json:"danglingBindings"`
 	// Catalogue says what each ID of Grants gives.
 	Catalogue  map[string]string `json:"catalogue"`
@@ -61,7 +62,7 @@ func BuildCheck(c analyze.Change, rules CheckRules, fromFile bool, generatedAt t
 		Cluster: c.Window.Cluster, GeneratedAt: generatedAt.UTC(), Window: c.Window, IdleSeconds: int64(c.Idle / time.Second),
 		Result: CheckPasses, Reasons: append([]string{}, c.Held...), FailOn: rules.FailOn, Strict: rules.Strict,
 		Changes: append([]rbac.ObjectChange{}, c.Objects...), Replayed: c.Replayed, Refused: append([]analyze.Refusal{}, c.Refused...),
-		Grants: append([]analyze.NewGrant{}, c.Grants...), Losses: append([]analyze.Loss{}, c.Losses...), Unused: c.Unused,
+		Grants: append([]analyze.NewGrant{}, c.Grants...), Losses: append([]analyze.Loss{}, c.Losses...), Unused: c.Unused, Notes: append([]analyze.SubjectNote{}, c.Notes...),
 		Dangling: append([]rbac.DanglingBinding{}, c.Dangling...), Catalogue: map[string]string{},
 	}
 	if len(c.Held) > 0 {
@@ -74,7 +75,7 @@ func BuildCheck(c analyze.Change, rules CheckRules, fromFile bool, generatedAt t
 			r.Catalogue[id] = risk.Why(id)
 		}
 	}
-	r.Confidence = checkConfidence(c.Window, fromFile)
+	r.Confidence = checkConfidence(c.Window, c.Workloads, fromFile)
 	return r
 }
 
@@ -135,9 +136,9 @@ func broken(changes []rbac.ObjectChange, dangling []rbac.DanglingBinding) [][]st
 	return out
 }
 
-func checkConfidence(w rbac.Window, fromFile bool) []string {
-	first := fmt.Sprintf("Requests were recorded from %s (%s). One made less often than that, such as by a monthly CronJob or a disaster recovery runbook, may not be among them, and this check says nothing about it.",
-		period(w.Start, w.End), analyze.Short(w.End.Sub(w.Start)))
+func checkConfidence(w rbac.Window, workloads rbac.Workloads, fromFile bool) []string {
+	first := fmt.Sprintf("Requests were recorded from %s (%s). One made less often than that, such as by %s, may not be among them, and this check says nothing about it.",
+		period(w.Start, w.End), analyze.Short(w.End.Sub(w.Start)), rareUse(workloads))
 	if !w.ObservedFrom.IsZero() {
 		first = fmt.Sprintf("Only what was requested in the last %s before the window's end was replayed, from %s; the collector observed from %s. This check says nothing about anything else. Request counts include earlier requests of the same kind.",
 			analyze.Short(w.End.Sub(w.Start)), period(w.Start, w.End), Stamp(w.ObservedFrom))
@@ -148,6 +149,9 @@ func checkConfidence(w rbac.Window, fromFile bool) []string {
 	}
 	if fromFile {
 		out = append(out, "Today's RBAC was read from a file: what changed in the cluster since it was written is not in it.")
+	}
+	if s := analyze.Unlisted(workloads); s != "" {
+		out = append(out, s)
 	}
 	if s := unseenWarning(w); s != "" {
 		out = append(out, s)
@@ -166,6 +170,9 @@ type section struct {
 // maxRows keeps the output under the 65,536 characters GitHub takes for a
 // comment.
 const maxRows = 50
+
+// maxNotes are how many subjects have their note in the text.
+const maxNotes = 5
 
 // lead is the first line of c, and what it did.
 func (c Check) lead() (result string, reasons []string, facts []string) {
@@ -196,6 +203,12 @@ func (c Check) lead() (result string, reasons []string, facts []string) {
 	if c.Unused > 0 {
 		facts = append(facts, fmt.Sprintf("The change also takes away %s: no recorded request used %s.",
 			count(c.Unused, "permission that reads Unused", "permissions that read Unused"), map[bool]string{true: "it", false: "them"}[c.Unused == 1]))
+	}
+	for _, n := range c.Notes[:min(len(c.Notes), maxNotes)] {
+		facts = append(facts, "Of "+n.Subject.String()+": "+n.Note+".")
+	}
+	if n := len(c.Notes) - maxNotes; n > 0 {
+		facts = append(facts, fmt.Sprintf("And %s more in the JSON output.", count(n, "such subject", "such subjects")))
 	}
 	var left []string
 	if n := c.Replayed.Unmatched; n > 0 {

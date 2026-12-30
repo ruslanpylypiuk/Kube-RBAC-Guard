@@ -31,7 +31,7 @@ func planInputs(t *testing.T, end time.Time, usage ...rbac.Usage) Inputs {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Inputs{Cluster: "kind", Snapshot: snap, Usage: usage, Workloads: []kube.Workload{}, At: end,
+	return Inputs{Cluster: "kind", Snapshot: snap, Usage: usage, At: end,
 		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: end, EventsSeen: int64(len(usage)), EventsCounted: int64(len(usage))})}
 }
 
@@ -158,7 +158,7 @@ func TestPlanBeforeAnythingIsCounted(t *testing.T) {
 		{rbac.Window{Cluster: "kind"}, "no plan: no request has been recorded yet"},
 		{rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 20, EventsUndecided: 20}), "no plan: none of the 20 events"},
 	} {
-		s, _ := newServer(auth.None{}, static(Inputs{Cluster: "kind", Window: c.window, Workloads: []kube.Workload{}, At: t0}))
+		s, _ := newServer(auth.None{}, static(Inputs{Cluster: "kind", Window: c.window, At: t0}))
 		w := get(s.Handler(), planURL(excessSA.String(), ""))
 		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), c.error) {
 			t.Errorf("%+v: %d %s", c.window, w.Code, w.Body)

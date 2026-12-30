@@ -17,7 +17,6 @@ import (
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
@@ -71,7 +70,7 @@ type Config struct {
 	// cluster. A failure to list or to store them is logged and does not
 	// stop the collector: the stored snapshot grows old, and its readers
 	// refuse it.
-	Workloads func(ctx context.Context) ([]kube.Workload, error)
+	Workloads func(ctx context.Context) (rbac.Workloads, error)
 	// ClusterUID is the cluster's identity, sent with every window delta so
 	// the store refuses to merge another cluster's window under this name.
 	// When it is empty, Identity reads it from each snapshot.
@@ -133,9 +132,10 @@ type Collector struct {
 	opened     time.Time
 	backdated  bool // a record dated before the window was logged
 	clusterUID string
-	// noHistory is the last error of the history that was logged. Only
-	// refreshSnapshot uses it, without the lock.
-	noHistory string
+	// noHistory is the last error of the history that was logged, and unlisted
+	// the kinds of workload that were. Only refreshSnapshot uses them, without
+	// the lock.
+	noHistory, unlisted string
 	// busy counts the flushes in a row that found the store busy.
 	busy int
 	// births are the ServiceAccounts seen created and not stored yet, each at
@@ -615,7 +615,8 @@ func (c *Collector) observe(ctx context.Context, snap rbac.Snapshot, began time.
 		if err != nil {
 			c.cfg.Logf("workloads unavailable, storing the RBAC snapshot without them: %v", err)
 		} else {
-			r.Workloads, r.WorkloadsRead = workloads, true
+			r.Workloads = workloads
+			c.logUnlisted(workloads.Unlisted)
 		}
 	}
 	c.mu.Lock()
@@ -630,6 +631,16 @@ func (c *Collector) observe(ctx context.Context, snap rbac.Snapshot, began time.
 	if done.Snapshot != nil {
 		c.cfg.Logf("RBAC snapshot not stored, readers of the stored one will refuse it once it is too old: %v", done.Snapshot)
 	}
+}
+
+// logUnlisted logs which kinds of workload may not be listed once, not at
+// every read.
+func (c *Collector) logUnlisted(kinds []string) {
+	list := strings.Join(kinds, ", ")
+	if list != "" && list != c.unlisted {
+		c.cfg.Logf("this login may not list %s, so a permission that such a workload needs at its next run can read Unused: give it list on them, as the chart's ClusterRole does", list)
+	}
+	c.unlisted = list
 }
 
 // logHistory logs why the history is not kept once, not at every read: it can

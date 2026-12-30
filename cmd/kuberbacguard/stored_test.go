@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,27 +101,38 @@ func runStored(t *testing.T, cmd, db string, skew time.Duration, args ...string)
 	return runJSON(cmd, db, append([]string{"--rbac", "stored"}, args...)...)
 }
 
-// fakeAPI serves the RBAC snapshot and one pod, and counts the requests.
-func fakeAPI(t *testing.T, snap rbac.Snapshot) *httptest.Server {
+// fakeAPI serves the RBAC snapshot, a pod of demo/excess that a Deployment
+// started before the fixture's window, and a monthly CronJob of ci/deployer.
+func fakeAPI(t *testing.T, snap rbac.Snapshot, forbidden ...string) *httptest.Server {
 	t.Helper()
 	const group = "/apis/rbac.authorization.k8s.io/v1/"
+	created := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	monthly := batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "ci", Name: "release", CreationTimestamp: metav1.NewTime(created)}, Spec: batchv1.CronJobSpec{Schedule: "0 3 1 * *"}}
+	monthly.Spec.JobTemplate.Spec.Template.Spec.ServiceAccountName = "deployer"
 	lists := map[string]any{
 		group + "roles":               rbacv1.RoleList{Items: snap.Roles},
 		group + "clusterroles":        rbacv1.ClusterRoleList{Items: snap.ClusterRoles},
 		group + "rolebindings":        rbacv1.RoleBindingList{Items: snap.RoleBindings},
 		group + "clusterrolebindings": rbacv1.ClusterRoleBindingList{Items: snap.ClusterRoleBindings},
 		"/api/v1/pods": corev1.PodList{Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "excess-1"},
-			Spec: corev1.PodSpec{ServiceAccountName: "excess"}}}},
-		"/apis/apps/v1/replicasets": struct{}{},
-		"/apis/batch/v1/jobs":       struct{}{},
+			Spec: corev1.PodSpec{ServiceAccountName: "excess"}, Status: corev1.PodStatus{StartTime: new(metav1.NewTime(created))}}}},
+		"/apis/apps/v1/replicasets":  struct{}{},
+		"/apis/apps/v1/deployments":  struct{}{},
+		"/apis/apps/v1/statefulsets": struct{}{},
+		"/apis/apps/v1/daemonsets":   struct{}{},
+		"/apis/batch/v1/jobs":        struct{}{},
+		"/apis/batch/v1/cronjobs":    batchv1.CronJobList{Items: []batchv1.CronJob{monthly}},
+	}
+	for _, path := range forbidden {
+		delete(lists, path)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		list, ok := lists[r.URL.Path]
 		if !ok {
-			http.NotFound(w, r)
-			return
+			w.WriteHeader(http.StatusForbidden)
+			list = metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Reason: metav1.StatusReasonForbidden, Code: http.StatusForbidden}
 		}
-		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(list); err != nil {
 			t.Error(err)
 		}
@@ -177,8 +189,8 @@ func TestStoredRBACNeedsNoCluster(t *testing.T) {
 		seedStored(t, db, time.Now(), time.Time{})
 		api := fakeAPI(t, snap)
 		kubeconfig := writeFile(t, "kubeconfig", strings.Replace(fakeKubeconfig, "https://127.0.0.1:1", api.URL, 1))
-		if s := publish(t, db, kubeconfig); !s.WorkloadsRead || len(s.Workloads) != 1 || s.Workloads[0].ServiceAccount != "excess" {
-			t.Errorf("stored workloads %+v, read %v; want the pod of demo/excess", s.Workloads, s.WorkloadsRead)
+		if s := publish(t, db, kubeconfig); !s.Workloads.Read || len(s.Workloads.Items) != 2 || s.Workloads.Unlisted != nil {
+			t.Errorf("stored workloads %+v; want the CronJob of ci/deployer and the pod of demo/excess", s.Workloads)
 		}
 
 		at := time.Now()
@@ -193,6 +205,11 @@ func TestStoredRBACNeedsNoCluster(t *testing.T) {
 		if !strings.Contains(live["report"], `"Unused"`) || !strings.Contains(live["generate"], `"dropped"`) {
 			t.Fatal("the fixture has nothing Unused to report, or nothing to drop")
 		}
+		// Nothing of ci/deployer may go, so generate --all has no plan for it.
+		if note := "its Pod demo/excess-1 started before the window"; !strings.Contains(live["report"], "its CronJob ci/release ") ||
+			!strings.Contains(live["report"], note) || !strings.Contains(live["generate"], note) || strings.Contains(live["generate"], `"deployer"`) {
+			t.Error("the report or the plans do not heed the workloads")
+		}
 
 		api.Close()
 		for cmd, want := range live {
@@ -204,6 +221,49 @@ func TestStoredRBACNeedsNoCluster(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A login that may not list a kind of workload gets the report it can have,
+// from the API and from what a collector with that login stored, and both say
+// what is missing. The forbidden CronJob's verdicts are as if there were none.
+func TestForbiddenWorkloadsAreSaid(t *testing.T) {
+	snap, err := kube.ReadSnapshotFile(fixtureSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, want string
+		forbidden  []string
+	}{
+		{"cronjobs and deployments", "Of the cluster's workloads, cronjobs, deployments were not listed", []string{"/apis/batch/v1/cronjobs", "/apis/apps/v1/deployments"}},
+		{"pods", "The cluster's workloads were not read", []string{"/api/v1/pods"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := filepath.Join(t.TempDir(), "kbg.db")
+			seedStored(t, db, time.Now(), time.Time{})
+			kubeconfig := writeFile(t, "kubeconfig", strings.Replace(fakeKubeconfig, "https://127.0.0.1:1", fakeAPI(t, snap, tc.forbidden...).URL, 1))
+			publish(t, db, kubeconfig)
+			for _, args := range [][]string{{"--kubeconfig", kubeconfig}, {"--rbac", "stored"}} {
+				out, err := runJSON("report", db, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var r report.Report
+				if err := json.Unmarshal([]byte(out), &r); err != nil {
+					t.Fatal(err)
+				}
+				if said := strings.Join(r.Confidence, "\n"); !strings.Contains(said, tc.want) {
+					t.Errorf("%s: confidence %q lacks %q", args[0], said, tc.want)
+				}
+				if strings.Contains(out, "its CronJob") || r.Summary.Unused == 0 {
+					t.Errorf("%s: summary %+v, or a word of a CronJob nobody listed", args[0], r.Summary)
+				}
+				if out, err = runJSON("generate", db, args...); err != nil || !strings.Contains(out, tc.want) {
+					t.Errorf("generate %s: %v; it does not say %q", args[0], err, tc.want)
+				}
+			}
+		})
+	}
 }
 
 // RBAC read from the API longer ago than --max-rbac-age is refused with its

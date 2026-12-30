@@ -2372,7 +2372,7 @@ A permission reads `Unused` when no request of the window needed it. That says l
 Workload   {namespace, kind, name, serviceAccount, pods[]}, as before, and new
            started      when the newest of its unfinished pods started
            replicas     how many pods it asks for: Deployment, StatefulSet, DaemonSet. Absent when that is not known
-           suspended    CronJob, and a Job no CronJob made
+           suspended    CronJob, and a Job without an owner
            schedule, created, lastRun   CronJob
 Workloads  {read, items[], unlisted[]}. unlisted are the kinds the login may not list
 Options.Workloads   what Analyze, Generate and Check judge by. The zero value is: not read
@@ -2385,7 +2385,7 @@ A workload is now also listed when it has no pod. Its ServiceAccount is then tha
 | The ServiceAccount has | Effect on what no request used |
 |---|---|
 | A CronJob whose longest pause between two runs is longer than the window. With `--idle` the window is that long | `Unobservable`: "its CronJob ns/name runs less often than the window" |
-| A CronJob that is suspended, or a suspended Job that no CronJob made | `Unobservable`: "its CronJob ns/name is suspended" |
+| A CronJob that is suspended, or a suspended Job without an owner | `Unobservable`: "its CronJob ns/name is suspended" |
 | A CronJob whose last run is before the window, or that never ran | `Unobservable`: "its CronJob ns/name did not run in the window" |
 | Workloads scaled to zero, and none that runs | `Unobservable`: "its only workload, Deployment ns/name, is scaled to zero" |
 | A workload whose unfinished pods all started before the window | The verdict stays, with the note "startup-only calls are not in the window; restart before acting" |
@@ -2401,7 +2401,7 @@ A ServiceAccount also holds what is granted to its groups: `system:serviceaccoun
 
 **The last run.** `status.lastScheduleTime` is the last one only. When it is after the window's end, because the log lags, or in a stretch that was not read, an earlier run must be in the log: some stretch that was read, after the CronJob was created and before its last run, has to be as long as the longest pause. If none is, the rule applies.
 
-**The schedule** is parsed by `github.com/robfig/cron/v3`. It is a new dependency, and the only one: the CronJob controller and the validation of the API server use the same version of it (v3.0.1 in Kubernetes 1.35), so what the cluster accepts is read the same way, and it needs no module itself. Rejected: a parser of our own. Day of month and day of week are joined by "or" unless one is `*`, and names, steps, `?` and `@every` all have rules of their own. The longest pause is found by walking eight years of the schedule, day by day, in UTC. The time zone moves every run alike, except for the hour of a clock change. A schedule that cannot be read, or that never comes, makes the rule apply.
+**The schedule** is parsed by `github.com/robfig/cron/v3`. It is a new dependency, and the only one: the CronJob controller and the validation of the API server use the same version of it (v3.0.1 in Kubernetes 1.35), so what the cluster accepts is read the same way, and it needs no module itself. Rejected: a parser of our own. Day of month and day of week are joined by "or" unless one is `*`, and names, steps, `?` and `@every` all have rules of their own. The longest pause is found by walking four years of the schedule, day by day, in UTC. The time zone moves every run alike, except for the hour of a clock change. A schedule that cannot be read, or that never comes, makes the rule apply.
 
 **New permissions**
 

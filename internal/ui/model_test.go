@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
@@ -109,7 +108,7 @@ type modelNode struct {
 func modelNodes(t *testing.T, res analyze.Result) []modelNode {
 	t.Helper()
 	view := View{Report: report.Build(res, t0), GeneratedAt: t0,
-		Workloads: []kube.Workload{{Namespace: "ci", Kind: "Deployment", Name: "ci", ServiceAccount: "ci", Pods: []string{"ci-1"}}}}
+		Workloads: []Workload{{Namespace: "ci", Kind: "Deployment", Name: "ci", ServiceAccount: "ci", Pods: []string{"ci-1"}}}}
 	var nodes []modelNode
 	runModel(t, view, `const m = M.buildModel(view, '');
 out(m.nodes.map(n => ({ id: n.id, stats: n.stats, actions: n.actions })));`, &nodes)
@@ -315,7 +314,7 @@ items:
 	usage := []rbac.Usage{use(app, "get", "pods", "demo"), use(app, "create", "events", "demo")}
 	w := rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 3, EventsCounted: 3})
 	return View{Report: marked(analyze.Analyze(snap, usage, w, analyze.Options{IncludeSystem: true})), GeneratedAt: t0, Coverage: coverage(w),
-		Workloads: []kube.Workload{
+		Workloads: []Workload{
 			{Namespace: "demo", Kind: "Deployment", Name: "app", ServiceAccount: "app", Pods: []string{"app-1"}},
 			{Namespace: "ci", Kind: "Deployment", Name: "runner", ServiceAccount: "runner", Pods: []string{"runner-1"}},
 		}}

@@ -45,7 +45,7 @@ func watched(t *testing.T) (*Loader, func(rbac.Snapshot, time.Time)) {
 	}
 	observe := func(s rbac.Snapshot, began time.Time) {
 		t.Helper()
-		o := st.Observe(t.Context(), store.RBACRead{Snapshot: store.Snapshot{Cluster: "kind", RBAC: s, WorkloadsRead: true}, ClusterUID: "uid",
+		o := st.Observe(t.Context(), store.RBACRead{Snapshot: store.Snapshot{Cluster: "kind", RBAC: s, Workloads: rbac.Workloads{Read: true}}, ClusterUID: "uid",
 			Began: began, Gap: time.Hour, Publish: true})
 		if err := errors.Join(o.History, o.Snapshot); err != nil {
 			t.Fatal(err)
