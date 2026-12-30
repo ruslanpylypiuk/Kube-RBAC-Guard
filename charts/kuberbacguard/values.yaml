@@ -19,9 +19,9 @@ flushInterval: 10s
 snapshotRefresh: 5m
 # Store the cluster's RBAC and workloads in the database at every
 # snapshotRefresh, for the central page (central.enabled) and `report --rbac
-# stored`. The ClusterRole then also lists pods, ReplicaSets and Jobs. A
-# reader proposes nothing from RBAC older than 15m, so keep snapshotRefresh
-# well below that.
+# stored`. The ClusterRole then also lists pods, ReplicaSets, Deployments,
+# StatefulSets, DaemonSets, Jobs and CronJobs. A reader proposes nothing from
+# RBAC older than 15m, so keep snapshotRefresh well below that.
 publishSnapshot: false
 extraArgs: []
 

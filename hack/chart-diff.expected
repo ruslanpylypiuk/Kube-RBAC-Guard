@@ -1,0 +1,4 @@
+<     resources: [replicasets]
+>     resources: [replicasets, deployments, statefulsets, daemonsets]
+<     resources: [jobs]
+>     resources: [jobs, cronjobs]
