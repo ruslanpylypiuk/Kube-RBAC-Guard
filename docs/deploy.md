@@ -851,6 +851,8 @@ The [central page](#central-page) keeps the views of the three clusters opened l
 
 ## Report
 
+[`doctor`](guides/doctor.md#in-the-charts-pod) in the same pod checks first that the log, the RBAC, and the database hold all a report needs.
+
 ```bash
 POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
 kubectl -n kuberbacguard exec "$POD" -- kuberbacguard report \

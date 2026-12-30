@@ -153,7 +153,7 @@ func checkConfidence(w rbac.Window, workloads rbac.Workloads, fromFile bool) []s
 	if s := analyze.Unlisted(workloads); s != "" {
 		out = append(out, s)
 	}
-	if s := unseenWarning(w); s != "" {
+	if s := Unseen(w); s != "" {
 		out = append(out, s)
 	}
 	return append(out, DataLoss(w)...)

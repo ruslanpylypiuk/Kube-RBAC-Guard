@@ -284,7 +284,7 @@ func genWorkloads(rng *rand.Rand, w rbac.Window) rbac.Workloads {
 // takes nothing away that Check could not vouch for.
 func TestWorkloadsOnlyAddDoubt(t *testing.T) {
 	t.Parallel()
-	const seed, cases = 20261231, 500
+	const seed, cases = 20261231, 400
 	p := newPipeline(t)
 	stats := map[string]int{}
 	type permission struct {

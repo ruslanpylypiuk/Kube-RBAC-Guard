@@ -18,6 +18,7 @@ kuberbacguard <command> [flags]
 """
 SEE = {
     "demo": "[See a sample report](../getting-started.md#see-a-sample-report) says what to look for.",
+    "doctor": "[Check a setup](../guides/doctor.md) explains each check and lists the exit codes.",
     "collect": "[Turn on the audit log](../getting-started.md#turn-on-the-audit-log) and the [deployment guide](../deploy.md) show it in use.",
     "report": "[Review a report](../guides/review-a-report.md) shows it in use.",
     "check": "[Check a pull request](../guides/ci-gate.md) shows it in use and lists the exit codes.",

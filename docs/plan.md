@@ -2411,7 +2411,7 @@ A ServiceAccount also holds what is granted to its groups: `system:serviceaccoun
 
 The chart grants them where it grants the other three: with `ui.enabled` or `publishSnapshot`. The default ClusterRole stays as it is.
 
-Nothing fails without them. When one of the four new kinds is forbidden, the rest is used. When pods, ReplicaSets or Jobs cannot be listed, or for `--snapshot-file`, no workload is known. A confidence line then says which kinds were not listed and what can read `Unused` because of it.
+Nothing fails without them. When one of the four new kinds is forbidden, the rest is used. When pods, ReplicaSets or Jobs cannot be listed, or for `--snapshot-file`, no workload is known. A confidence line then says which kinds were not listed and what can read `Unused` because of it. `doctor` warns of them.
 
 **The store.** No new table, no new column and no new grant. The workloads are in the column `workloads` of `snapshots` already, as gzipped JSON, and older readers ignore the new fields. A reader must tell "no CronJob" from "written by a collector that lists none", so the kinds that were listed go into the comment of the gzip header, which older readers skip. Rejected: a column. On Postgres only the tables' owner can add one, and every other collector would stop at the upgrade until it has. It could also go stale: a collector of an older version writes the workloads and does not know the column.
 
@@ -2426,11 +2426,61 @@ Nothing fails without them. When one of the four new kinds is forbidden, the res
 
 **Checks**
 
-- [x] Property (`TestWorkloadsOnlyAddDoubt`), on generated clusters, whose requests went through the collector and a store, and generated workloads: with the workloads every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, no removal is new, following the report or a plan still allows each recorded request, and the count of permissions that are only too new does not grow. 500 clusters a run. Two runs of 4,000 on other seeds: 12,857 permissions went to `Unobservable`, 12,496 plans, no failure.
+- [x] Property (`TestWorkloadsOnlyAddDoubt`), on generated clusters, whose requests went through the collector and a store, and generated workloads: with the workloads every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, no removal is new, following the report or a plan still allows each recorded request, and the count of permissions that are only too new does not grow. 400 clusters a run. Two runs of 4,000 on other seeds: 12,857 permissions went to `Unobservable`, 12,496 plans, no failure.
 - [x] Unit: each rule in the report, the plan and the check at once (`TestWorkloadRules`), grants of groups, the schedules, against a walk of every run and by fuzzing, a kind that may not be listed, the stored form with a row of 0.4.0, the page's counts, `mcp` against the report, and a golden file.
 - [x] Live, on kind: `hack/e2e-cronjob.sh`. Of seven ServiceAccounts with one Role, those of a monthly CronJob, a suspended one and a Deployment at zero read `Unobservable`, 9 permissions that the merge base reads `Unused`. A CronJob of every minute, a Deployment and a ServiceAccount without a workload read as before. In the whole cluster `Unused` went from 62 to 50 permissions and `Unobservable` from 29 to 41: the other three are built-in grants of `system:authenticated`. Stored RBAC, `generate` and `check` agree. A login with 0.4.0's ClusterRole gets the old verdicts and a line that says so. After a run, a scale-up and a restart the three read like any other.
 
 `make chart-diff` fails when a default rendering changes, and `ui.enabled` renders the new permissions. So the lines that are meant to change are in `hack/chart-diff.expected`, and it passes only when they are the whole difference.
+
+### Phase 8.3: prove the log is complete
+
+`Unused` means that the log shows no use. That is worth something only if a use would have been logged, and until now the tool assumed it: "every request must be logged at `Metadata` level" was a line of text under Confidence. Many policies leave requests out: `level: None` for some users, resources, verbs, namespaces or URLs, or a stage left out that carries the outcome. The class silences of phase 7 notice a verb that nobody is ever seen to use. They do not notice a policy that drops the reads of one resource, or the requests of one user.
+
+Two parts, each in a pull request of its own:
+
+1. **`doctor`** checks a setup before anyone trusts its report, and needs a reader of audit policies for it. No verdict changes.
+2. **Verdicts by the policy.** With the policy at hand, a permission whose requests it may keep out of the log reads `Unobservable`, with the index of the rule. It only ever adds doubt.
+
+**The policy, evaluated as the API server does**
+
+```
+auditpolicy.Parse(bytes)      the strict decoder and the validation of k8s.io/apiserver. Anything the API server refuses is an error
+Policy.Evaluate(Request)      Decision{rule index or -1, level, omitted stages}: the first rule that matches decides, none is level None
+Decision.Keeps(longRunning)   whether an event that shows the outcome is logged
+```
+
+- The user of a request is the authenticated one. The audit filter runs after authentication and before impersonation (`DefaultBuildHandlerChain`), so what a proxy does for its users is judged by the rules for the proxy.
+- Stages. A request is counted at `ResponseStarted`, `ResponseComplete` or `Panic`. Only long-running requests (`watch`, `proxy`, `exec`, `attach`, `portforward`, `log`) have a `ResponseStarted`. So a policy that omits `ResponseComplete` hides every other request, and one that omits `RequestReceived` hides nothing.
+- `Metadata`, `Request` and `RequestResponse` are the same to the tool, and so is `omitManagedFields`: the decision is an annotation, which every level above `None` has.
+- A field the decoder does not know is an error here. The API server logs a warning and goes on without it. A selector that is left out makes a rule look wider than it is, which would hide the rules after it.
+- The evaluator is the tool's own, because the next part asks it about permissions, not only about requests. The API server's evaluator is the reference in the tests and is not linked into the binary.
+
+**What `doctor` checks**
+
+`kuberbacguard doctor` takes the flags of `collect` and `report`, writes nothing anywhere, and prints one line per check: `PASS`, `WARN` or `FAIL`, what it found, and what to do. It exits with 1 if a check failed, and with 0 on warnings.
+
+| Check | Fails | Warns |
+|---|---|---|
+| API and permissions | The API does not answer, or the identity may not list the four RBAC kinds (`SelfSubjectAccessReview`) | It may not list pods, ReplicaSets or Jobs |
+| `managedFields` | No RBAC object has them, so nothing can be dated and nothing reads `Unused` | Some objects lack them |
+| Audit log, by a sample of its end: the last 8 MiB of the file, or the last minutes in CloudWatch Logs | It cannot be read, or holds no event | Its last event is older than 15 minutes |
+| Decisions in the sample | Most requests carry no `authorization.k8s.io/decision` | |
+| Times in the sample | An event is dated in the future, which would make every permission look idle | An event is dated more than 10 minutes before one written earlier |
+| Webhook | The certificate or a CA file cannot be used, or has expired | It expires within 14 days, nothing listens, or any caller may send events |
+| Audit policy | It does not parse, it logs neither reads nor writes, or the sample holds an event that it would not have logged so, which means another policy is in force | Some rules keep requests out of the log |
+| Database | It cannot be read, a Postgres login lacks a grant (with the `GRANT` to run), or nothing in the window was credited | No collector wrote it yet, the window ended too long ago, or `report` would warn of lost data |
+| Chart, in a pod | | The Go memory limit is not below the container's, or the cluster is named `default` in a shared database |
+
+- In the collector's container the flags that are not given come from the collector itself, which is process 1 there. So `kubectl exec` with `kuberbacguard doctor` checks what the chart rendered, mounted and granted.
+- The comparison of the sample with the policy is exact: each event has its level and its stage, and the user, verb and object the API server asked the policy about.
+- Rejected: a test request that must then show in the log. It would prove more, but `doctor` would write to the cluster, and it would have to wait for the delivery of the log.
+
+**Checks**
+
+- [x] Differential: random policies, in every form a selector can take, and random requests. The bytes of each policy go through the API server's own loader and evaluator (`k8s.io/apiserver/pkg/audit/policy`) and through this one; the level and the omitted stages must be equal. 4,000 policies with 60 requests each on every run, and once 200,000 policies with 12 million requests: no difference. Taking any one form of a selector out of the evaluator makes the test fail.
+- [x] Unit: each check of `doctor` passes, warns and fails.
+- [x] Postgres: the logins of the deployment guide have what they need, and each grant taken away is named.
+- [x] Live, on kind (`hack/e2e-doctor.sh`, Kubernetes 1.35): a complete setup passes, and all 1,373 events in the log have the level and the stage that the evaluator gives them under a policy of 8 rules. The policy file of another cluster, an identity without `list`, and RBAC without `managedFields` fail, each with its reason. In the pod of the chart, with no flags, the setup passes with two warnings: no policy was given, and the collector may not list workloads.
 
 ## Later phases
 
