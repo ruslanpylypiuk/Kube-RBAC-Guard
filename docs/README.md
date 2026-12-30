@@ -15,6 +15,7 @@ This is the index for reading the pages in the repository. The same pages are a 
 
 | Page | Read it to |
 |---|---|
+| [Check a setup](guides/doctor.md) | Find out, before you trust a report, whether the audit log, the RBAC, and the database hold all it needs |
 | [Review a report](guides/review-a-report.md) | Decide what to remove, dangerous permissions first |
 | [Generate least-privilege roles](guides/generate-roles.md) | Move one identity to roles that hold what it used |
 | [Check a pull request](guides/ci-gate.md) | Fail a change of RBAC manifests in CI that would refuse a request your cluster makes |

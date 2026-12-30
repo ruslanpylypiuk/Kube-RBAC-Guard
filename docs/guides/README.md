@@ -4,6 +4,10 @@ Each guide solves one task. If you have no report yet, start with the [quick sta
 
 <div class="grid cards" markdown>
 
+- **[Check a setup](doctor.md)**
+
+    Find out, before you trust a report, whether the audit log, the RBAC, and the database hold all it needs.
+
 - **[Review a report](review-a-report.md)**
 
     Judge how far to trust a report, work through the dangerous permissions first, and keep the ones that are rare but needed.

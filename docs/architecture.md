@@ -18,11 +18,11 @@ This page describes the parts and how they connect. The [internals pages](intern
 | `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs. None with `--all-clusters` |
 | `mcp` | Answers an [AI assistant](mcp.md) from the report, over stdin and stdout | `store.Reader`, and `store.ExceptionWriter` for an exception with `--allow-writes` | The same as `report`. Nothing with `--all-clusters` |
 
-Three more commands do no job of their own. `demo` collects a sample cluster built into the binary into a temporary database, runs `report` or `serve` on it, and deletes it. `copy` moves one cluster to another database. `version` prints the build version.
+Four more commands do no job of their own. `doctor` [checks a setup](guides/doctor.md) and writes nothing. `demo` collects a sample cluster built into the binary into a temporary database, runs `report` or `serve` on it, and deletes it. `copy` moves one cluster to another database. `version` prints the build version.
 
 Of the commands above, only `collect` writes usage. The other commands open the store through handles that cannot change a count. [The store](internals/store.md#three-handles) explains the split.
 
-The tool never writes to the cluster. Every Kubernetes call is a `list` (`internal/kube/snapshot.go`, `internal/kube/workloads.go`).
+The tool never writes to the cluster. Every Kubernetes call is a `list` (`internal/kube/snapshot.go`, `internal/kube/workloads.go`). Only `doctor` makes others: a `SelfSubjectReview` and a `SelfSubjectAccessReview`, which ask the API server who the caller is and what it may do, and store nothing (`internal/doctor/cluster.go`).
 
 ## Components
 
@@ -81,6 +81,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 |---|---|---|
 | `internal/rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Gap`, `Cursor`, `Grant`, `Finding`, `Verdict`), the rule matcher vendored from the API server (`match.go`), grant expansion (`grants.go`), aggregated ClusterRole tracing (`aggregate.go`), and the dates of rules and subjects (`history.go`) | yes |
 | `internal/audit` | Turning one audit event into access keys: stage pairing, the allow decision, impersonation, implied checks, and text escaping (`normalize.go`). Decoding a log line that was cut short (`decode.go`) | yes |
+| `internal/auditpolicy` | Reading an audit policy, and deciding what it logs of a request as the API server does | no |
 | `internal/source` | Reading a log file, receiving webhook batches, or searching CloudWatch Logs, and producing `(event, cursor)` pairs | no |
 | `internal/collect` | The in-memory counts between flushes, the observation window delta, the flush schedule, and the commit a webhook waits for | no |
 | `internal/store` | Persisted counts, windows, cursors, exceptions, RBAC snapshots, RBAC histories, and ServiceAccount creations, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
@@ -91,6 +92,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 | `internal/ui` | The `serve` command: the cached view, the exceptions API, the plan API, security headers, and the embedded front end | no |
 | `internal/mcpserver` | The tools of `mcp`: which part of a report answers each question, pages, and size limits | no |
 | `internal/auth` | The sign-in modes of the UI: `none`, `basic`, `oidc`, and `proxy` | no |
+| `internal/doctor` | The checks of `doctor`: the RBAC, a sample of the audit log, the audit policy, the webhook, and the database | no |
 | `internal/metrics` | Prometheus metrics and `/healthz` for `collect` | no |
 
 Only `cmd/kuberbacguard` wires packages together. `analyze` depends on `rbac`, `audit` (for `audit.Text`), and `risk`, and on nothing that reads a file or a network.

@@ -19,6 +19,7 @@ const usage = `usage: kuberbacguard <command> [flags]
 
 commands:
   demo      report on a built-in sample cluster, or show it in the web UI with --serve
+  doctor    check that the cluster, the audit log, its policy and the database are ready, and explain what is not
   collect   read the audit log and record which permissions each subject used
   report    compare recorded usage with the cluster's RBAC
   check     replay recorded usage against changed RBAC manifests, to fail a pull request that would break a workload
@@ -63,6 +64,8 @@ func run() int {
 	switch os.Args[1] {
 	case "demo":
 		err = runDemo(ctx, os.Args[2:], os.Stdout)
+	case "doctor":
+		err = runDoctor(ctx, os.Args[2:], os.Stdout)
 	case "collect":
 		err = runCollect(ctx, os.Args[2:])
 	case "report":

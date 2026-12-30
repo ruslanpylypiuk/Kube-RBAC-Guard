@@ -197,6 +197,7 @@ Every rule gets one verdict:
 ```bash
 # kuberbacguard [command] [flags]
 kuberbacguard  demo     --serve                                            # a sample cluster in the web UI
+kuberbacguard  doctor   --audit-log /var/log/kubernetes/audit.log         # is everything there that a report needs?
 kuberbacguard  collect  --audit-log /var/log/kubernetes/audit.log         # tail a log file
 kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # receive the audit webhook
 kuberbacguard  report   --format markdown                                  # or --format json
@@ -234,7 +235,13 @@ kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod -
 
 # 3) Check what it has seen so far
 curl -s localhost:9090/metrics | grep kuberbacguard_events_total
+
+# 4) Check that the log leaves nothing out, and that the RBAC and the database can be read
+kuberbacguard doctor --audit-log /var/log/kubernetes/audit.log --cluster prod --db rbac.db \
+  --audit-policy-file /etc/kubernetes/audit-policy.yaml
 ```
+
+`doctor` prints a line for each thing a report depends on, and what to do about it. [Check a setup](docs/guides/doctor.md)
 
 Pick a window that covers your slowest cycle. A permission used only by a monthly CronJob shows as Unused in a one-week window.
 

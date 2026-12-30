@@ -289,9 +289,9 @@ func (s *pgStore) export(ctx context.Context, cluster string) (x Export, found b
 
 // has reports whether the database has the table, also when the login may not
 // read it. A query of a table that is not there would end the transaction.
-func (s *pgStore) has(ctx context.Context, tx *sql.Tx, table string) (bool, error) {
+func (s *pgStore) has(ctx context.Context, q querier, table string) (bool, error) {
 	var there bool
-	err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&there)
+	err := q.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&there)
 	return there, err
 }
 

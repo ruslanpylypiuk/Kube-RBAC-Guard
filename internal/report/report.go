@@ -146,7 +146,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	if w := Uncredited(res.Window); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
-	if w := unseenWarning(res.Window); w != "" {
+	if w := Unseen(res.Window); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
 	if w := unboundWarning(res.Unbound); w != "" {
@@ -469,8 +469,8 @@ func Uncredited(w rbac.Window) string {
 		w.EventsUndecided, requests, audit.DecisionAnnotation, decisionHint)
 }
 
-// unseenWarning names the kinds of request the window has none of.
-func unseenWarning(w rbac.Window) string {
+// Unseen names the kinds of request the window has none of.
+func Unseen(w rbac.Window) string {
 	verbs := w.Unseen()
 	if len(verbs) == 0 || w.EventsCounted == 0 {
 		return ""
