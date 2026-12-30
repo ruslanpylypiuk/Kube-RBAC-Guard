@@ -103,6 +103,25 @@ To check it against `checksums.txt`, use the commands of [The binaries](#the-bin
 
 `helm upgrade --reuse-values` keeps every value of the release, the old chart's defaults among them. A value the new chart added takes its default there. A default the new chart changed stays as it was: `--reset-then-reuse-values` (Helm 3.14 or later) keeps only the values you set, and takes every other from the new chart. CI renders the chart over the values of each earlier release (`make chart-upgrade`).
 
+## A policy that leaves requests out
+
+> [!NOTE]
+> `auditPolicy` and `--audit-policy-file` are on the `main` branch and not in version 0.4.0.
+
+A request that the audit policy does not log is a use that nobody sees, and the permission reads `Unused`. If your policy has rules with `level: None`, or omits the stage `ResponseComplete`, give it to the collector. What it may keep out of the log then reads `Unobservable`, with the index of the rule:
+
+```bash
+kubectl -n kuberbacguard create configmap kbg-audit-policy --from-file=policy.yaml=/etc/kubernetes/audit-policy.yaml
+helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --namespace kuberbacguard \
+  --reuse-values --set auditPolicy.configMap.name=kbg-audit-policy
+```
+
+The collector stores the policy in the database, so the UI, `report`, and the [central page](#central-page) need nothing more. It does not start with a file that the API server would refuse, or one with a field it does not know.
+
+To change the policy, change the API server's file first and restart the API server. Then replace the ConfigMap and restart the collector, which reads the file once, at its start. What either policy leaves out stays `Unobservable` while the window holds time from both. To see whether the log was written under the policy, run [`doctor`](guides/doctor.md) in the pod.
+
+On EKS there is no file to give. The tool has the rules of the EKS policy built in.
+
 ## File mode
 
 ```bash

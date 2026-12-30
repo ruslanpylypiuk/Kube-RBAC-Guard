@@ -125,6 +125,28 @@ An operator that creates a Role with `get secrets` for its workload therefore ne
 
 A `*` verb is marked for the missing verb only (`silenceSpots`).
 
+### Requests the audit policy leaves out
+
+A class silence needs a verb that nobody is seen to use. A policy that drops the reads of one resource, or the requests of one user, leaves the rest of the log as it was. So the tool reads the policy, when it is given: to `collect` with `--audit-policy-file`, which stores it with the [window](window.md#the-audit-policy), or to the command that makes the report.
+
+For each permission of a grant, `policies.ask` in [`internal/analyze/policy.go`](../../internal/analyze/policy.go) asks [`internal/auditpolicy`](../../internal/auditpolicy) which requests of it the policy may keep out of the log. The rules are read [as the API server reads them](../plan.md#phase-83-prove-the-log-is-complete): the first that matches decides, and no match means not logged. If there is such a request, the permission reads `Unobservable`, and the reason names the rule by its index:
+
+```
+the audit policy may keep get on secrets out of the log: rules[0] has level None
+```
+
+| Situation | Rule |
+|---|---|
+| The permission or the rule has wildcards, names, or a namespace | One request of each kind that the policy tells apart is asked about. One that may be lost is enough. A `*` is marked for the lost part only |
+| `ResponseComplete` is in `omitStages` | The outcome is lost, so the request is not counted. Watches and streams still are, by `ResponseStarted` |
+| The rule names a group (`userGroups`) | A ServiceAccount is in `system:authenticated`, `system:serviceaccounts` and that of its namespace, and in no other. Of a user, or of a member of a group, it is not known, so the rule may mean them, and so may the next one. The groups in the log do not settle it: the question is which requests the log lacks |
+| The subject may be impersonated by another one, through a rule with the verb `impersonate` | The policy is asked about the requests of that one too: it sees who signed in, not whom they act as |
+| The lost request would have been [evidence](#requests-that-seen-requests-imply) for another permission: a watch for `list`, a patch for `create`, a write of a role for [what it grants](#granting-what-one-holds), a carrier for the check inside it | The other permission reads `Unobservable` too |
+| Several policies were in force in the window | Each is asked |
+| The stored policy cannot be read by this version | Everything that would read `Unused` reads `Unobservable`, and `check` gives no answer |
+
+The policy only ever adds a reason. It credits nothing, and no permission reads `Unused` because of it.
+
 ### Rules about the whole grant
 
 Three reasons can apply to every permission of a grant at once.
@@ -281,7 +303,9 @@ The rules above remove the doubts the tool can detect. These are the ones it can
 | Limit | What the tool does |
 |---|---|
 | A permission used less often than the window is long, such as by a monthly CronJob | The first confidence line of every report states the window's length and this exact risk. Use an exception for a known rare use |
-| The audit policy skips some requests on a self-managed cluster | A confidence line states that the policy must log every request at Metadata level. The tool cannot read your policy. Only the EKS policy is in `platformRows` |
+| The audit policy skips some requests on a self-managed cluster, and was not given | A confidence line states that the policy must log every request at Metadata level, and how to [give it](#requests-the-audit-policy-leaves-out). Only the EKS policy is in `platformRows` |
+| The audit policy was given for a later part of the window only | A confidence line says since when it is known |
+| A subject may act as anyone by a wildcard (`*` on `*`, as a GitOps controller has), and the policy leaves out its requests | A confidence line names the subject. No verdict of others changes: every permission in the cluster would be in doubt |
 | An unread gap shorter than half of the window | A confidence line, and a note on each subject active on both sides of the gap. No verdict changes |
 | Webhook batches that were rejected or throttled on every attempt | A confidence line with the count. No gap, and no verdict changes |
 | EKS records that arrived later than `--late` minus `--margin` | A warning in the collector's log when records approach the bound |

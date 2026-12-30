@@ -2383,7 +2383,7 @@ Decision.Keeps(longRunning)   whether an event that shows the outcome is logged
 - Stages. A request is counted at `ResponseStarted`, `ResponseComplete` or `Panic`. Only long-running requests (`watch`, `proxy`, `exec`, `attach`, `portforward`, `log`) have a `ResponseStarted`. So a policy that omits `ResponseComplete` hides every other request, and one that omits `RequestReceived` hides nothing.
 - `Metadata`, `Request` and `RequestResponse` are the same to the tool, and so is `omitManagedFields`: the decision is an annotation, which every level above `None` has.
 - A field the decoder does not know is an error here. The API server logs a warning and goes on without it. A selector that is left out makes a rule look wider than it is, which would hide the rules after it.
-- The evaluator is the tool's own, because the next part asks it about permissions, not only about requests. The API server's evaluator is the reference in the tests and is not linked into the binary.
+- The evaluator is the tool's own, because the second part asks it about permissions, not only about requests. The API server's evaluator is the reference in the tests and is not linked into the binary.
 
 **What `doctor` checks**
 
@@ -2411,6 +2411,33 @@ Decision.Keeps(longRunning)   whether an event that shows the outcome is logged
 - [x] Unit: each check of `doctor` passes, warns and fails.
 - [x] Postgres: the logins of the deployment guide have what they need, and each grant taken away is named.
 - [x] Live, on kind (`hack/e2e-doctor.sh`, Kubernetes 1.35): a complete setup passes, and all 1,373 events in the log have the level and the stage that the evaluator gives them under a policy of 8 rules. The policy file of another cluster, an identity without `list`, and RBAC without `managedFields` fail, each with its reason. In the pod of the chart, with no flags, the setup passes with two warnings: no policy was given, and the collector may not list workloads.
+
+**Verdicts by the policy**
+
+`--audit-policy-file` on `collect` stores the policy with the window. On `report`, `generate`, `check`, `serve` and `mcp` it adds one for that reader. The chart mounts it from a ConfigMap (`auditPolicy.configMap`). A file that does not parse ends the command with 2: going on without it would be the mistake it is there to prevent.
+
+```
+Policy.For(who) View                   the rules that mean a user or a member of a group: yes, no, or maybe
+View.Hides(permission, scope) []Hidden   which requests of it may be missing, each with the rule's index, or -1 for no rule
+```
+
+- A permission is asked about by one request for each kind that the policy tells apart: every verb, group, resource, subresource, name, namespace and path that a rule names, and one that none names. A rule that may mean the subject counts, and the next rule is asked as well.
+- Groups come from what Kubernetes fixes: those of a ServiceAccount, of `system:anonymous`, and of the names it reserves. For anyone else every other group is a maybe. Rejected: the groups that the log shows. What is asked is which requests the log lacks, and a user seen without a group may have made the others with it.
+- What the tool infers from a request falls with the request. A lost watch puts `list` in doubt, a lost patch `create`, a lost write of a role everything the subject holds there, and a lost carrier write the check inside it.
+- The policy is asked about who signed in. So a holder of `impersonate` whose requests are lost puts those in doubt whom it may act as. A holder by wildcard, such as a GitOps controller with `*` on `*`, would put everyone in doubt. It gets a Confidence line and changes no verdict of others.
+- The policy is a column of `windows`, not a flag of the reader alone, because the central page has no cluster to ask and the person who runs `report` may not know the policy. The times it was given for are kept with it, so a change of the policy inside the window keeps the doubts of both.
+- Rejected: finding the policy by itself. It is a file of the control plane, no API serves it, and [`doctor`](guides/doctor.md) shows how to compare it with the log.
+
+**Checks**
+
+- [x] Property (`TestHidesIsWhatEvaluateLeavesOut`): for random policies, permissions and scopes, every request of a grid is asked of the evaluator. Whatever it does not keep is in an answer of `Hides`, and where no rule is a maybe, whatever is in an answer is not kept. 1,500 cases a run, and once 60,000 on another seed.
+- [x] Property (`TestAPolicyNeverMakesAnythingUnused`), on generated clusters whose requests go through a generated policy into the log: a policy turns `Unused` into `Unobservable` and changes nothing else. What reads `Unused` with the policy also reads `Unused` from the log that lacks nothing. Following every proposal refuses no request, those that were not logged included. 1,000 clusters a run, of which 574 lacked a request: 9,038 permissions doubted, 1,142 `Unused`. A policy that logs everything changes nothing.
+- [x] Taking each rule above out of the code fails a test. One does not: telling a write by someone who may grant only what it holds from any other write of a role. It only makes the doubt narrower.
+- [x] Unit: each command reads the file, refuses one that the API server would refuse, and refuses it with `--all-clusters`. The stored policy survives a flush, a merge in any order, `copy`, and both stores, and a database without the column reads as one without a policy.
+- [x] Live, on kind with Kubernetes 1.35: 8 random policies of 6 or 7 rules, one after the other in the same API server, and 400 marked requests under each, by two ServiceAccounts, an administrator and nobody. Of 3,200 requests, 1,862 had level `None`. Each was logged, or not logged, with the level and the stages that the evaluator gives it.
+- [x] Live (`hack/e2e-policy.sh`): the policy leaves out `get secrets` of one ServiceAccount, which reads a Secret three times. Of the cluster's 994 permissions one changes, from `Unused` to `Unobservable`, whether `collect` or `report` was given the policy. The same permission of another ServiceAccount stays `Unused`. Without the policy `generate` leaves the permission out of the new role, and with it keeps it.
+
+**Not covered.** A policy that nobody gave is not found out, and neither is one that is not the API server's: `doctor` compares the two. A webhook backend can drop events that the policy logs, which the gaps and the batch counters are for.
 
 ## Later phases
 

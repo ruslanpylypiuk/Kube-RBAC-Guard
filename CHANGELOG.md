@@ -4,8 +4,13 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ## Unreleased
 
+### Upgrade notes
+
+- **Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component):** start a collector of this version with the tables' owner first. It adds a column to the table `windows`. Until then a new collector with another login stops at its start with `must be owner of table windows`, and collectors of 0.4.0 go on as before. No new grant is needed. On SQLite, and on Postgres with one login, there is nothing to do.
+
 ### Added
 
+- `collect --audit-policy-file` reads the audit policy that the API server runs with, and stores it for every report. A permission whose requests the policy may keep out of the log then reads `Unobservable`, with the rule in the reason, where it read `Unused` before. `report`, `generate`, `check`, `serve` and `mcp` have the same flag, and the chart has `auditPolicy.configMap`. A file that the API server would refuse ends the command with 2. Without the flag no verdict changes. [A policy that leaves requests out](docs/deploy.md#a-policy-that-leaves-requests-out)
 - `kuberbacguard check --after <manifests>` is a gate for pull requests that change RBAC. It replays the recorded requests against the RBAC the cluster would have, and exits with 1 if one would be refused. `--fail-on critical` also fails on a new dangerous permission, and `--strict` on a permission taken away of which the log cannot say that nobody needs it. If the log cannot vouch, it exits with 2. The result is text, JSON, or Markdown for a comment. [Check a pull request](docs/guides/ci-gate.md)
 - `kuberbacguard doctor` checks a setup before you trust its report: that it may list the RBAC and can date it, that the audit log arrives and carries the authorizer's decisions, that the database can be used and which `GRANT` is missing. With `--audit-policy-file` it says what the API server's audit policy keeps out of the log, and whether the log was written under that policy. In the chart's pod it needs no flags. It writes nothing, and exits with 1 if a check failed. [Check a setup](docs/guides/doctor.md)
 - `report --fail-on critical`, `high` or `medium` exits with 1 when "Remove first" lists a permission of that level or worse, and with 2 when the log cannot vouch. Without it the exit codes are as before. [Fail on what is granted already](docs/guides/ci-gate.md#fail-on-what-is-granted-already)
