@@ -167,6 +167,36 @@ type Window struct {
 	// every record dated before it has been read. Records dated after it
 	// that reached the log late are read later.
 	Settled time.Time `json:"settled,omitzero"`
+	// AuditPolicies are the policies the API server logged by, as far as a
+	// collector or the reader was given them.
+	AuditPolicies []AuditPolicy `json:"-"`
+}
+
+// AuditPolicy is an audit policy, and the part of the log it is known to be
+// of.
+type AuditPolicy struct {
+	// First and Last are the times of the first and the last event that a
+	// collector read which was given this policy. Both are zero for one that
+	// was given to the reader.
+	First time.Time `json:"first,omitzero"`
+	Last  time.Time `json:"last,omitzero"`
+	// Policy is its text.
+	Policy string `json:"policy"`
+}
+
+// PoliciesInForce returns the audit policies of the window: those given to the
+// reader, those of a part of it, and the last one any collector was given,
+// which nothing says has changed since.
+func (w Window) PoliciesInForce() []AuditPolicy {
+	var last time.Time
+	for _, p := range w.AuditPolicies {
+		if p.Last.After(last) {
+			last = p.Last
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(w.AuditPolicies), func(p AuditPolicy) bool {
+		return !p.Last.IsZero() && p.Last.Before(w.Start) && p.Last.Before(last)
+	})
 }
 
 // Gap is a stretch of event time in which the log, or one class of request
