@@ -29,6 +29,7 @@ nav:
       - guides/README.md
       - Review a report: guides/review-a-report.md
       - Generate least-privilege roles: guides/generate-roles.md
+      - Check a pull request: guides/ci-gate.md
       - Run it in a cluster: deploy.md
       - Ask an AI assistant (MCP): mcp.md
   - Concepts:

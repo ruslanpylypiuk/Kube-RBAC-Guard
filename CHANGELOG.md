@@ -2,6 +2,13 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
+## Unreleased
+
+### Added
+
+- `kuberbacguard check --after <manifests>` is a gate for pull requests that change RBAC. It replays the recorded requests against the RBAC the cluster would have, and exits with 1 if one would be refused. `--fail-on critical` also fails on a new dangerous permission, and `--strict` on a permission taken away of which the log cannot say that nobody needs it. If the log cannot vouch, it exits with 2. The result is text, JSON, or Markdown for a comment. [Check a pull request](docs/guides/ci-gate.md)
+- `report --fail-on critical`, `high` or `medium` exits with 1 when "Remove first" lists a permission of that level or worse, and with 2 when the log cannot vouch. Without it the exit codes are as before. [Fail on what is granted already](docs/guides/ci-gate.md#fail-on-what-is-granted-already)
+
 ## 0.4.0 (2026-12-29)
 
 ### Upgrade notes, from 0.3.0

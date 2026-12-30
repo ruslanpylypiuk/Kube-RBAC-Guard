@@ -10,7 +10,7 @@ The tool never writes to the cluster. Every Kubernetes call it makes is a `list`
 
 | Reads | Who | Why | Code |
 |---|---|---|---|
-| Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | `collect`, `report`, `generate`, `serve`, `mcp` | The RBAC snapshot | `LoadSnapshot` in [`internal/kube/snapshot.go`](../../internal/kube/snapshot.go) |
+| Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | `collect`, `report`, `check`, `generate`, `serve`, `mcp` | The RBAC snapshot | `LoadSnapshot` in [`internal/kube/snapshot.go`](../../internal/kube/snapshot.go) |
 | Pods, ReplicaSets, Jobs | `serve`, and `collect` with `--publish-snapshot` | To show which workload runs as each ServiceAccount | `ListWorkloads` in [`internal/kube/workloads.go`](../../internal/kube/workloads.go) |
 
 `serve --all-clusters` and `mcp --all-clusters` make no Kubernetes call. They read what the collectors stored.
@@ -83,7 +83,7 @@ The three store handles map to three levels of access ([Three handles](store.md#
 | Command | Needs |
 |---|---|
 | `collect` | To create and alter the tables, and to read and write all of them |
-| `report`, `generate`, `serve`, and `mcp` for reading | `SELECT` |
+| `report`, `check`, `generate`, `serve`, and `mcp` for reading | `SELECT` |
 | `serve` and `mcp --allow-writes` for exceptions | `SELECT` on everything, and `INSERT` and `DELETE` on `exceptions` |
 
 On Postgres the code does not create these roles and does not check them. The read-only handle is an ordinary connection that happens to run only reads. If you give `serve` the collector's login, the Go types still stop the UI code from writing usage, but the database would not stop anything else that obtained that login. Create a separate login for each command and grant it only its row of the table. A collector's login that does not own the tables never creates the table `history`, which it would then own. The deployment guide has [the SQL](../deploy.md#a-login-for-each-component).

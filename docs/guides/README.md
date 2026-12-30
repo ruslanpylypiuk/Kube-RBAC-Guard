@@ -12,6 +12,10 @@ Each guide solves one task. If you have no report yet, start with the [quick sta
 
     Move one identity to roles of its own that hold what it used. The new access is created before the old is taken away.
 
+- **[Check a pull request](ci-gate.md)**
+
+    Replay the recorded requests against changed RBAC manifests in CI, and fail the pull request that would refuse one.
+
 - **[Run it in a cluster](../deploy.md)**
 
     Install the collector and the web UI with the Helm chart, next to the audit log it reads.

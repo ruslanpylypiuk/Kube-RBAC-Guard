@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)), a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)) and a date for every rule and binding subject ([phase 7](#phase-7-date-rules-and-binding-subjects)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
+Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)), a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)), a date for every rule and binding subject ([phase 7](#phase-7-date-rules-and-binding-subjects)) and a check of RBAC changes before they are merged ([phase 8](#phase-8-a-gate-for-rbac-changes)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
 
 The worst failure is a false `Unused`: it tells someone to delete a permission that is in use. Every design choice below prefers `Unobservable` over a guess.
 
@@ -2356,9 +2356,9 @@ A row is refused when some `g` may have allowed it and no `h` keeps that. So RBA
 
 **Checks**
 
-- [ ] Property, on generated clusters whose requests went through the collector and a store: RBAC that does not change, and every plan of `generate`, refuse nothing and add nothing dangerous. Any other change: each request that the API server's rule matching would refuse is in a refusal, and each refusal that is not `unsure` holds one. Taking away every rule that allows one recorded request always refuses it.
-- [ ] Unit: names that were not recorded, a group that the requester had only at times, an aggregated ClusterRole whose child changes, a wildcard replaced by what was seen, each reason for exit code 2, and golden files of the three formats.
-- [ ] Live, on kind: `check` of a changed role names the request that `kubectl auth can-i` refuses once the change is applied, and no other.
+- [x] Property (`TestCheckFindsWhatTheChangeRefuses`), on generated clusters whose requests went through the collector and a store: RBAC that does not change, and every plan of `generate`, refuse nothing and add nothing dangerous. Any other change: each request that the API server's rule matching would refuse is in a refusal, and each refusal that is not `unsure` holds one. Taking away every rule that allows one recorded request always refuses it. 400 clusters a run. Two runs of 4,000 on other seeds: 27,500 refusals, of which 3,729 `unsure`, and no failure. Without the rule on names, on groups, or on a grant's own group it fails.
+- [x] Unit: names that were not recorded, a group that the requester had only at times, an aggregated ClusterRole whose child changes, a wildcard replaced by what was seen, each reason for exit code 2, and golden files of the three formats.
+- [x] Live, on kind: `hack/e2e-check.sh`. For six changes `check` names the requests that `kubectl auth can-i` refuses once the change is applied, and no other: nothing changed, a wildcard narrowed to what was used, two verbs taken away, another object name, a rule taken out of a child of an aggregated ClusterRole, and a binding deleted. RBAC from a file and a copy of the database give the same.
 
 **Not covered.** The replay knows the requests of the window and no others. A CronJob that did not run in it, or a code path that no one took, breaks without a finding, unless the log says that it cannot tell. Admission policies and other authorizers are not asked.
 

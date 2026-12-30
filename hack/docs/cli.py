@@ -20,6 +20,7 @@ SEE = {
     "demo": "[See a sample report](../getting-started.md#see-a-sample-report) says what to look for.",
     "collect": "[Turn on the audit log](../getting-started.md#turn-on-the-audit-log) and the [deployment guide](../deploy.md) show it in use.",
     "report": "[Review a report](../guides/review-a-report.md) shows it in use.",
+    "check": "[Check a pull request](../guides/ci-gate.md) shows it in use and lists the exit codes.",
     "generate": "[Generate least-privilege roles](../guides/generate-roles.md) shows it in use.",
     "serve": "[Web UI](../deploy.md#web-ui) covers sign-in, exceptions, and the [central page](../deploy.md#central-page).",
     "mcp": "[Ask an AI assistant](../mcp.md) covers the setup and what the assistant sees.",

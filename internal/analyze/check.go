@@ -142,23 +142,37 @@ func Check(before, after rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts 
 }
 
 // holders are grants by who holds them, in either spelling of a
-// ServiceAccount.
-type holders map[rbac.Subject][]rbac.Grant
+// ServiceAccount, and where. An operator bound in every namespace holds
+// thousands.
+type holders map[holder][]rbac.Grant
+
+type holder struct {
+	subject rbac.Subject
+	scope   string
+}
 
 func holdersOf(grants []rbac.Grant) holders {
 	out := holders{}
 	for _, g := range grants {
-		s := g.Subject.Requester()
-		out[s] = append(out[s], g)
+		k := holder{g.Subject.Requester(), scope(g)}
+		out[k] = append(out[k], g)
 	}
 	return out
 }
 
-// of returns the grants of s itself and of the groups.
-func (h holders) of(s rbac.Subject, groups []string) []rbac.Grant {
-	out := slices.Clone(h[s.Requester()])
+// of returns the grants of s itself and of the groups that reach namespace
+// ns, or the whole cluster when ns is empty.
+func (h holders) of(s rbac.Subject, groups []string, ns string) []rbac.Grant {
+	var out []rbac.Grant
+	add := func(s rbac.Subject) {
+		out = append(out, h[holder{s, ""}]...)
+		if ns != "" {
+			out = append(out, h[holder{s, ns}]...)
+		}
+	}
+	add(s.Requester())
 	for _, g := range groups {
-		out = append(out, h[rbac.Subject{Kind: rbac.KindGroup, Name: g}]...)
+		add(rbac.Subject{Kind: rbac.KindGroup, Name: g})
 	}
 	return out
 }
@@ -166,11 +180,9 @@ func (h holders) of(s rbac.Subject, groups []string) []rbac.Grant {
 // hold reports whether s may make every one of reqs in namespace ns, or
 // across the cluster when ns is empty.
 func (h holders) hold(s rbac.Subject, ns string, reqs []rbac.Request) bool {
-	grants := h.of(s, everGroups(s))
+	grants := h.of(s, everGroups(s), ns)
 	return !slices.ContainsFunc(reqs, func(req rbac.Request) bool {
-		return !slices.ContainsFunc(grants, func(g rbac.Grant) bool {
-			return (scope(g) == "" || scope(g) == ns) && rbac.RuleAllows(req, &g.Rule)
-		})
+		return !slices.ContainsFunc(grants, func(g rbac.Grant) bool { return rbac.RuleAllows(req, &g.Rule) })
 	})
 }
 
@@ -276,7 +288,7 @@ func (c *Change) replay(ps *pass, old, now holders) {
 		}
 		u := replayed{Usage: row, always: slices.Concat(row.CommonGroups, everGroups(row.Subject)), nameless: nameless(row, c.Window)}
 		refuses := func(g rbac.Grant) bool { return !u.mayAllow(g) }
-		allowed := slices.DeleteFunc(old.of(u.Subject, u.Groups), refuses)
+		allowed := slices.DeleteFunc(old.of(u.Subject, u.Groups, u.Namespace), refuses)
 		if len(allowed) == 0 {
 			if !ps.onlyImplied(row) {
 				c.Replayed.Unmatched++
@@ -287,7 +299,7 @@ func (c *Change) replay(ps *pass, old, now holders) {
 		c.Replayed.Requests += u.Count
 		subjects[u.Subject] = true
 
-		left := slices.DeleteFunc(now.of(u.Subject, u.Groups), refuses)
+		left := slices.DeleteFunc(now.of(u.Subject, u.Groups, u.Namespace), refuses)
 		lost := slices.DeleteFunc(allowed, func(g rbac.Grant) bool {
 			return slices.ContainsFunc(left, func(h rbac.Grant) bool { return u.keeps(h, g) })
 		})

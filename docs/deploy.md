@@ -440,7 +440,7 @@ GRANT INSERT, DELETE ON exceptions TO krg_ui;
 | Login | Runs | Can |
 |---|---|---|
 | `kuberbacguard` | `collect`, `copy --to` | Create the tables, add columns and tables after an upgrade, and read and write every row |
-| `krg_report` | `report`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
+| `krg_report` | `report`, `check`, `generate`, `serve --read-only`. `copy --from` also needs `SELECT` on `cursors` | Read |
 | `krg_ui` | `serve`, and so the [central page](#central-page) | Read, and add and remove exceptions. It cannot change a count or a window |
 
 Every login needs `SELECT` on `meta`, which holds the oldest version that may open the database. Without it a command cannot tell whether it is too old to read the tables. It refuses the database, and the error names the missing grant.
