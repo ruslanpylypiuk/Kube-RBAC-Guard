@@ -76,7 +76,7 @@ type Refusal struct {
 	// Through are the grants that allow it today.
 	Through []rbac.GrantRef `json:"through"`
 	// Unsure says why some of the requests, or all, may still be allowed. It
-	// is empty when none is.
+	// is empty when none would be.
 	Unsure string `json:"unsure,omitempty"`
 }
 
@@ -233,22 +233,28 @@ func nameless(u rbac.Usage, w rbac.Window) bool {
 	})
 }
 
-// doubt says why some requests of u may still be allowed, or may not have been
-// allowed today either, given the grants that lost them and those left that
-// match some. It is empty when each of them is allowed today and refused after.
+// doubt says why some requests of u may still be allowed, given the grants
+// that lost them and those left that match some. It is empty when none is.
 func (u replayed) doubt(lost, left []rbac.Grant) string {
-	named := func(g rbac.Grant) bool { return u.nameless && len(g.Rule.ResourceNames) > 0 }
+	// The object is one that a lost grant names, unless one of them asks for
+	// no name.
+	var names []string
+	for _, g := range lost {
+		if len(g.Rule.ResourceNames) == 0 {
+			names = nil
+			break
+		}
+		names = append(names, g.Rule.ResourceNames...)
+	}
 	for _, h := range left {
 		switch {
-		case !named(h):
+		case !u.nameless || len(h.Rule.ResourceNames) == 0:
 			return "still allowed through " + h.Subject.String() + ", which the subject was not in on every request"
 		// A create is authorized with no name, so no rule with names allows it.
-		case u.Verb != "create" || u.Subresource != "":
+		case u.Verb == "create" && u.Subresource == "":
+		case len(names) == 0 || slices.ContainsFunc(h.Rule.ResourceNames, func(n string) bool { return slices.Contains(names, n) }):
 			return "still allowed for the objects that " + h.RuleRef().String() + " names, and the log did not record which object was requested"
 		}
-	}
-	if !slices.ContainsFunc(lost, func(g rbac.Grant) bool { return !named(g) }) {
-		return "allowed today only for the objects that " + lost[0].RuleRef().String() + " names, and the log did not record which object was requested"
 	}
 	return ""
 }
@@ -380,12 +386,22 @@ func (c *Change) gain(grants []rbac.Grant, old holders) {
 // lose finds the permissions of today's grants that their subjects no longer
 // hold, and why the log may not show that they are needed.
 func (c *Change) lose(states []*grantState, now holders) {
+	type held struct {
+		grant  rbac.GrantRef
+		access Access
+	}
+	refused := map[held]bool{}
+	for _, r := range c.Refused {
+		for _, g := range r.Through {
+			refused[held{g, r.Access}] = true
+		}
+	}
 	for _, st := range states {
 		g := st.grant
 		losses := map[string][]Access{}
 		var reasons []string // in the order of the rule
 		lose := func(shape concrete, why string) {
-			if now.hold(g.Subject, scope(g), probes(tuple{verb: shape.verb, apiGroup: shape.apiGroup, resource: shape.resource, url: shape.url}, g.Rule.ResourceNames)) {
+			if refused[held{g.Ref(), shape.access()}] || now.hold(g.Subject, scope(g), probes(tuple{verb: shape.verb, apiGroup: shape.apiGroup, resource: shape.resource, url: shape.url}, g.Rule.ResourceNames)) {
 				return
 			}
 			if _, ok := losses[why]; !ok {
