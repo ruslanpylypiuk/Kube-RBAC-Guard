@@ -17,6 +17,7 @@ This is the index for reading the pages in the repository. The same pages are a 
 |---|---|
 | [Review a report](guides/review-a-report.md) | Decide what to remove, dangerous permissions first |
 | [Generate least-privilege roles](guides/generate-roles.md) | Move one identity to roles that hold what it used |
+| [Check a pull request](guides/ci-gate.md) | Fail a change of RBAC manifests in CI that would refuse a request your cluster makes |
 | [Run it in a cluster](deploy.md) | Install file, webhook, or EKS mode, TLS, Postgres, the web UI and its sign-in modes, metrics, and releases |
 | [Ask an AI assistant (MCP)](mcp.md) | Let Claude, Cursor, or another MCP client answer questions from the report, and know what it then sees |
 

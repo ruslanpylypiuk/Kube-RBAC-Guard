@@ -77,6 +77,7 @@ Compare recorded usage with the cluster's RBAC. [Review a report](../guides/revi
 | `--context string` | | Kubeconfig context |
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
 | `--db-password-file string` | | File holding the password of a `postgres://` `--db` (default: `PGPASSWORD`) |
+| `--fail-on string` | | Exit with 1 when Remove first lists a never-used permission rated critical, high or medium, or worse, and with 2 when there is no answer (default: never) |
 | `--format string` | `markdown` | Output format: json or markdown |
 | `--idle duration` | | Count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window) |
 | `--ignore-exceptions` | | Treat permissions that exceptions keep as Unused, as if no exception existed |
@@ -87,6 +88,35 @@ Compare recorded usage with the cluster's RBAC. [Review a report](../guides/revi
 | `--out string` | `stdout` | Output file |
 | `--rbac string` | `live` | Where RBAC is read from: live (the API) or stored (`--db`, where collect `--publish-snapshot` keeps it, with no route to the cluster) |
 | `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields`) instead of the API |
+
+</div>
+
+## check
+
+Replay recorded usage against changed RBAC manifests, to fail a pull request that would break a workload. [Check a pull request](../guides/ci-gate.md) shows it in use and lists the exit codes.
+
+<div class="kbg-flags" markdown>
+
+| Flag | Default | Description |
+|---|---|---|
+| `--after path` | | Path of the RBAC manifests to check, as they will be applied: a file, a directory, or - for stdin; repeat it for more |
+| `--cluster string` | `default` | Cluster name used by collect |
+| `--context string` | | Kubeconfig context |
+| `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
+| `--db-password-file string` | | File holding the password of a `postgres://` `--db` (default: `PGPASSWORD`) |
+| `--deleted path` | | Path of manifests whose RBAC objects the change deletes, unless `--after` has them too; repeat it for more |
+| `--fail-on string` | | Also fail on a new permission that the catalogue of dangerous ones rates critical, high or medium, or worse (default: list them only) |
+| `--format string` | `text` | Output format: text, markdown (for a comment on a pull request) or json |
+| `--idle duration` | | Count a permission as used only if it was used within this much covered time before the window's end, such as 168h (default the whole window) |
+| `--ignore-exceptions` | | Treat permissions that exceptions keep as Unused, as if no exception existed |
+| `--kubeconfig string` | | Kubeconfig for the RBAC snapshot (default: standard loading rules) |
+| `--max-audit-lag duration` | `15m` | Give no answer when the audit log ends this long before RBAC was read from the API, or this long ago with `--snapshot-file`: requests since then are not in it |
+| `--max-rbac-age duration` | `15m` | With `--rbac stored`: refuse RBAC that the collector last read from the API longer ago than this, by the database's clock |
+| `--namespace string` | | Namespace of the Roles and RoleBindings that name none, as in kubectl apply -n |
+| `--out string` | `stdout` | Output file |
+| `--rbac string` | `live` | Where RBAC is read from: live (the API) or stored (`--db`, where collect `--publish-snapshot` keeps it, with no route to the cluster) |
+| `--snapshot-file string` | | Read RBAC from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields`) instead of the API |
+| `--strict` | | Also fail when the change takes away what the log cannot say is unused, and on a binding that would not apply or has no role |
 
 </div>
 

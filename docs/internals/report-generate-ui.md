@@ -1,14 +1,14 @@
 # Report, generated roles, and the web UI
 
-Three commands turn stored usage into something you can act on. `report` writes findings. `generate` writes replacement roles for one identity and the steps to switch to them. `serve` shows both in a browser.
+Four commands turn stored usage into something you can act on. `report` writes findings. `generate` writes replacement roles for one identity and the steps to switch to them. `check` says what a change of the RBAC would refuse. `serve` shows the report and the roles in a browser.
 
-All three read the same inputs and call the same analysis, so they cannot disagree about a verdict. This page explains what each adds on top. For flags and examples, read the [quick start](../getting-started.md) and the [deployment guide](../deploy.md#web-ui).
+All four read the same inputs and call the same analysis, so they cannot disagree about a verdict. This page explains what each adds on top. For flags and examples, read the [quick start](../getting-started.md) and the [deployment guide](../deploy.md#web-ui).
 
 [`mcp`](../mcp.md) hands parts of the same report and plans to an AI assistant. It adds no analysis.
 
 ## Shared inputs
 
-`report`, `generate`, and `mcp` load their inputs with `inputs.load` in [`cmd/kuberbacguard/report.go`](../../cmd/kuberbacguard/report.go). The UI does the same in `Loader.Fetch` in [`internal/ui/ui.go`](../../internal/ui/ui.go).
+`report`, `check`, `generate`, and `mcp` load their inputs with `inputs.load` in [`cmd/kuberbacguard/report.go`](../../cmd/kuberbacguard/report.go). The UI does the same in `Loader.Fetch` in [`internal/ui/ui.go`](../../internal/ui/ui.go).
 
 1. Open the store read-only and read the window. Stop if it has no events, or events and no counted request ([No report at all](verdicts.md#no-report-at-all)).
 2. Read RBAC: list the four RBAC kinds from the API (`kube.LoadSnapshot`), parse them from `--snapshot-file`, or read what the collector stored (`--rbac stored`).
@@ -125,6 +125,38 @@ For `--subject`, a skipped plan is an error. For `--all`, `takingAway` keeps the
 Every created object carries the label `kuberbacguard.io/plan=<plan name>`, so each command selects exactly the plan's objects.
 
 `WritePlansYAML` writes the diff and the steps as comments at the head of the YAML. Names in RBAC objects are data from the cluster, so the writer double-quotes every value and escapes every control character. A name cannot end a comment line, start a new YAML document, or become a field. A command that would contain a control character is replaced by a note to do that step by hand.
+
+## Check
+
+`runCheck` in [`cmd/kuberbacguard/check.go`](../../cmd/kuberbacguard/check.go) answers for RBAC that is not applied yet. The [guide](../guides/ci-gate.md) says how to use it in CI.
+
+1. `kube.ReadManifests` reads the RBAC objects under `--after` and `--deleted`. Two different objects of one name are an error, because nothing says which is applied last. So is an `--after` without any, which a failed render gives.
+2. `Snapshot.With` in [`internal/rbac/change.go`](../../internal/rbac/change.go) puts them into the RBAC of the cluster. If a ClusterRole changes, the rules of the aggregated ClusterRoles are built again from their children, as the controller in the cluster would.
+3. `analyze.Check` in [`internal/analyze/check.go`](../../internal/analyze/check.go) compares the two.
+4. `report.BuildCheck` decides what fails, and [`internal/report/check.go`](../../internal/report/check.go) writes it as text, Markdown, or JSON.
+
+`analyze.Check` finds three things.
+
+| Finding | How |
+|---|---|
+| `Refused` | A usage row that a grant of today allows and no grant keeps after the change |
+| `Grants` | A rule of the changed RBAC that reaches an entry of the [catalogue](#dangerous-permissions) which its subject does not hold today, through any grant of its own or of a built-in group |
+| `Losses` | A permission taken away that reads `Unobservable` or `Excepted` by the same analysis as the report, with its reason |
+
+### What a usage row does not tell
+
+A row counts many requests. It keeps every group the requester was seen in, and the groups it had each time. It has the object's name only where [names were recorded](window.md#object-names). `Grant.Allows` is the matcher, as everywhere, and `replayed` asks it with the most that the row can stand for.
+
+- `mayAllow`: today's grant may have allowed the row, with any of its groups and any name where none is known.
+- `keeps`: a grant of the changed RBAC allows whatever that one did. It must match too, be bound to the same subject, to the requester itself or to a group it was always in, and ask for no name that today's rule does not list.
+
+A row is refused when one of today's grants may have allowed it and nothing keeps that. RBAC that does not change therefore never refuses a row, however little the row tells. If a grant is left that matches some of the requests, the finding says so in `unsure`.
+
+Rows that no grant of today allows are counted and left out, since the change takes nothing from them. So are the rows of `system:masters`, for which the API server asks no RBAC.
+
+### When there is no answer
+
+A gate must not pass because it saw nothing. `check` exits with 2 for every error, and for a window that cannot vouch: a [hold](verdicts.md#hold-the-inputs-are-too-old-to-act-on), the two [rules about the whole window](verdicts.md#rules-about-the-whole-window), a log in which most requests have no authorizer decision, and RBAC that allows none of the recorded requests. RBAC from a file has no time to measure the audit lag from, so `check` measures it from now. `report --fail-on` uses the same exit codes.
 
 ## Web UI
 

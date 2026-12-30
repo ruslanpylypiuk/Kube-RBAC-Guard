@@ -1,0 +1,38 @@
+# The change that the golden check test proposes for snapshot.yaml.
+# Takes away create on pods/exec, which was used, and adds list on secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: excess, namespace: demo}
+rules:
+- {apiGroups: [""], resources: [pods], verbs: [get, list, watch]}
+- {apiGroups: [""], resources: [secrets], verbs: [get, list]}
+- {apiGroups: [""], resources: [pods/exec], verbs: [get]}
+---
+# A child of agg-view, whose rules follow. Nobody was seen reading services.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: view-core, labels: {example.com/aggregate-to-view: "true"}}
+rules:
+- {apiGroups: [""], resources: [nodes], verbs: [get]}
+---
+# One Secret in place of any, and the log lacks the names of the first days.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: app-tls}
+rules:
+- {apiGroups: [""], resources: [secrets], resourceNames: [tls], verbs: [get]}
+---
+# A roleRef cannot be updated, and nothing has this role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: dave-cm, namespace: web}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cm-get}
+subjects:
+- {apiGroup: rbac.authorization.k8s.io, kind: User, name: dave}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: ci-admin}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects:
+- {kind: ServiceAccount, name: deployer, namespace: ci}

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)), a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)) and a date for every rule and binding subject ([phase 7](#phase-7-date-rules-and-binding-subjects)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
+Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)), a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)), a date for every rule and binding subject ([phase 7](#phase-7-date-rules-and-binding-subjects)) and a check of RBAC changes before they are merged ([phase 8](#phase-8-a-gate-for-rbac-changes)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
 
 The worst failure is a false `Unused`: it tells someone to delete a permission that is in use. Every design choice below prefers `Unobservable` over a guess.
 
@@ -2298,6 +2298,69 @@ Kept from the draft, as all three confirmed: the fold in the order the reads beg
 | O (Opus): the goal and the README promise "never" | Fixed. The goal says where it holds, and [what remains](#what-remains-after-phase-7) lists the rest |
 | O (Fable): the draft's rule 6 omits "or has under another UID". "Watched" names a read and a field. A file has no time for its rules 6 and 9. The store drops a stale read, and `Fold` must not | Fixed. Rule 2 has the UID. The field is `unbroken`, and the per-object one is gone: after a hole every permission that still reads `Unused` was vouched for, so one date per cluster says it. A file is folded into an empty history. `Fold` drops nothing |
 | O (Gemini): the line's wording is wrong for a hole in the middle of the window | Fixed. Two wordings, one for the first read and one for a hole |
+
+## Phase 8: a gate for RBAC changes
+
+Until now the tool looks back: what is granted and was not used. A pull request that edits a role asks the opposite question, before the merge: would this refuse a request the cluster makes? The store has the requests, and the matcher is there.
+
+### 8.1 `check`
+
+`kuberbacguard check --after <file or directory>` reads the RBAC manifests of a change, builds the RBAC the cluster would have, and replays the recorded usage against it.
+
+**Data shape**
+
+```
+after          before with the change applied: Snapshot.With(set, deleted). A set object replaces the one of its kind,
+               namespace and name. When a ClusterRole changes, the rules of every aggregated ClusterRole are built again,
+               as the aggregation controller does: a manifest of one carries none
+Refusal        {subject, verb, resource or URL, namespaces, names, count, lastSeen, through[], unsure}
+NewGrant       {subject, binding, role, rule, level, ids[], permissions[]}
+Loss           {subject, binding, role, rule, permissions[], reason}
+analyze.Check(before, after, usage, window, options) = refusals, new grants, losses. Pure
+```
+
+**What fails it**
+
+| Finding | Exit code 1 |
+|---|---|
+| A recorded request that today's RBAC allows, and no grant allows after the change | Always |
+| A new permission in the [catalogue](#catalogue) of dangerous ones | From the level of `--fail-on` |
+| A permission taken away that reads `Unobservable` or `Excepted` today: the log cannot say that nobody needs it | With `--strict` |
+| A binding whose role neither the cluster nor the change has, or whose `roleRef` changes, which the API server refuses | With `--strict` |
+
+Exit code 0 says that none of these was found, and 2 that there is no answer: a wrong flag, an unreadable manifest, or a window that cannot vouch. The last is every case in which `report` proposes nothing or refuses to report: no request was credited, the log ends more than `--max-audit-lag` ago, more than half of it was not read, or it covers less than `--idle`. `check` adds two: most requests carry no authorizer decision, and today's RBAC allows none of the recorded requests, so it is of another cluster. A gate that cannot see must not pass.
+
+The output never says that a change is safe. It says that no recorded request would be refused, from when to when requests were recorded, and what of that time the log does not cover.
+
+**One matcher, and what a usage row does not tell**
+
+A row stands for many requests, and two things of them may be unknown: the groups the requester had on each (the row keeps the union and the intersection), and the name of the object, which is recorded only where a rule of the RBAC of that time had `resourceNames`. `rbac.Grant.Allows` decides with both filled in, and `Check` asks it twice.
+
+- Today's grant `g` may have allowed the row: with every group the requester was seen in, and any name where none was recorded.
+- A grant `h` of the changed RBAC keeps what `g` allowed: it matches as well, its subject is that of `g`, or no group, or a group of every request, and it asks for no name that `g` did not ask for.
+
+A row is refused when some `g` may have allowed it and no `h` keeps that. So RBAC that does not change refuses nothing, whatever the rows leave out: each grant keeps its own. When a grant of the changed RBAC matches but may not cover every request, the refusal is `unsure` and says why. It fails the check too.
+
+- A row that no grant of today allows is counted and left out: RBAC changed since, or another authorizer allowed it, such as the Node authorizer or the cloud provider's IAM.
+- A row whose every request came from `system:masters` is left out: the API server asks no RBAC for that group.
+- Control-plane identities are replayed like any other. `report` hides them, as there is nothing to clean up, but a change can break them.
+
+**Decided**
+
+- `--deleted` takes manifests, like `--after`, and what of them `--after` also has is not deleted. So both the files a pull request removes and the whole rendered base are right. Rejected: a list of names, which needs a syntax of its own, and an annotation, which means an edit of a file that goes away.
+- Two different objects of one name are an error. That is a Kustomize base beside its overlay, and the order of files must not decide: render it and pass it with `-`.
+- A Role or RoleBinding without a namespace is an error unless `--namespace` names it.
+- `--after` without any RBAC object is an error, also beside `--deleted`: the path is wrong, or the render failed, and then everything would read as deleted. A change that does delete them all passes `--deleted` alone.
+- With `--snapshot-file` nothing says when RBAC was read, and `report` checks no lag. `check` measures it against its own clock: a nightly copy of the database needs `--max-audit-lag 26h`, which is a decision someone should write down.
+- `report --fail-on <level>` uses the same exit codes for the permissions under "Remove first". Without the flag its exit codes stay.
+
+**Checks**
+
+- [x] Property (`TestCheckFindsWhatTheChangeRefuses`), on generated clusters whose requests went through the collector and a store: RBAC that does not change, and every plan of `generate`, refuse nothing and add nothing dangerous. Any other change: each request that the API server's rule matching would refuse is in a refusal, and each refusal that is not `unsure` holds one. Taking away every rule that allows one recorded request always refuses it. 400 clusters a run. Two runs of 4,000 on other seeds: 27,500 refusals, of which 3,729 `unsure`, and no failure. Without the rule on names, on groups, or on a grant's own group it fails.
+- [x] Unit: names that were not recorded, a group that the requester had only at times, an aggregated ClusterRole whose child changes, a wildcard replaced by what was seen, each reason for exit code 2, and golden files of the three formats.
+- [x] Live, on kind: `hack/e2e-check.sh`. For six changes `check` names the requests that `kubectl auth can-i` refuses once the change is applied, and no other: nothing changed, a wildcard narrowed to what was used, two verbs taken away, another object name, a rule taken out of a child of an aggregated ClusterRole, and a binding deleted. RBAC from a file and a copy of the database give the same.
+
+**Not covered.** The replay knows the requests of the window and no others. A CronJob that did not run in it, or a code path that no one took, breaks without a finding, unless the log says that it cannot tell. Admission policies and other authorizers are not asked.
 
 ## Later phases
 

@@ -14,44 +14,12 @@ import (
 // children that are themselves aggregated are followed to their own children.
 // A parent rule with no matching child maps to nothing.
 func TraceAggregation(clusterRoles []rbacv1.ClusterRole) map[RuleRef][]RuleRef {
-	byName := make(map[string]*rbacv1.ClusterRole, len(clusterRoles))
-	names := make([]string, 0, len(clusterRoles))
-	for i := range clusterRoles {
-		byName[clusterRoles[i].Name] = &clusterRoles[i]
-		names = append(names, clusterRoles[i].Name)
-	}
-	slices.Sort(names)
-
-	children := func(parent *rbacv1.ClusterRole) []*rbacv1.ClusterRole {
-		var selectors []labels.Selector
-		for _, ls := range parent.AggregationRule.ClusterRoleSelectors {
-			sel, err := metav1.LabelSelectorAsSelector(&ls)
-			if err != nil {
-				continue
-			}
-			selectors = append(selectors, sel)
-		}
-		var out []*rbacv1.ClusterRole
-		for _, n := range names {
-			c := byName[n]
-			if c.Name == parent.Name {
-				continue
-			}
-			set := labels.Set(c.Labels)
-			for _, sel := range selectors {
-				if sel.Matches(set) {
-					out = append(out, c)
-					break
-				}
-			}
-		}
-		return out
-	}
+	names, byName := clusterRolesByName(clusterRoles)
 
 	var leaves func(parent *rbacv1.ClusterRole, rule *rbacv1.PolicyRule, visited map[string]bool) []RuleRef
 	leaves = func(parent *rbacv1.ClusterRole, rule *rbacv1.PolicyRule, visited map[string]bool) []RuleRef {
 		var out []RuleRef
-		for _, c := range children(parent) {
+		for _, c := range aggregated(parent, names, byName) {
 			if visited[c.Name] {
 				continue
 			}
@@ -84,6 +52,34 @@ func TraceAggregation(clusterRoles []rbacv1.ClusterRole) map[RuleRef][]RuleRef {
 		}
 	}
 	return traced
+}
+
+func clusterRolesByName(clusterRoles []rbacv1.ClusterRole) (names []string, byName map[string]*rbacv1.ClusterRole) {
+	byName = make(map[string]*rbacv1.ClusterRole, len(clusterRoles))
+	for i := range clusterRoles {
+		byName[clusterRoles[i].Name] = &clusterRoles[i]
+		names = append(names, clusterRoles[i].Name)
+	}
+	slices.Sort(names)
+	return names, byName
+}
+
+// aggregated returns the ClusterRoles that parent selects, in the order the
+// aggregation controller copies them: by selector, then by name.
+func aggregated(parent *rbacv1.ClusterRole, names []string, byName map[string]*rbacv1.ClusterRole) []*rbacv1.ClusterRole {
+	var out []*rbacv1.ClusterRole
+	for _, ls := range parent.AggregationRule.ClusterRoleSelectors {
+		sel, err := metav1.LabelSelectorAsSelector(&ls)
+		if err != nil {
+			continue
+		}
+		for _, n := range names {
+			if c := byName[n]; n != parent.Name && sel.Matches(labels.Set(c.Labels)) && !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }
 
 // RulesEqual compares two rules field by field, treating nil and empty lists alike.
