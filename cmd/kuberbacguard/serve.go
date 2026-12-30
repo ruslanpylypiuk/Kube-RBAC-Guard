@@ -43,6 +43,7 @@ func runServe(ctx context.Context, args []string) error {
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig (default: standard loading rules, then in-cluster)")
 	kubeContext := fs.String("context", "", "kubeconfig context")
 	snapshotFile := fs.String("snapshot-file", "", "read RBAC from this file ("+rbac.SnapshotCommand+") instead of the API; the view then has no workloads")
+	policyFile := fs.String("audit-policy-file", "", policyFlag+"; read once, at the start")
 	mode := fs.String("auth", "none", "sign-in: none (loopback --listen only), basic, oidc or proxy")
 	htpasswdFile := fs.String("htpasswd-file", "", "basic: htpasswd file with bcrypt hashes (htpasswd -B)")
 	proxyHeader := fs.String("proxy-user-header", "X-Forwarded-Email", "proxy: request header that names the signed-in user")
@@ -86,6 +87,10 @@ func runServe(ctx context.Context, args []string) error {
 	if err := checkAllClusters(*allClusters, set); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
+	policies, err := readPolicy(*policyFile)
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
 	for m, names := range authFlags {
 		if m == *mode {
 			continue
@@ -98,7 +103,6 @@ func runServe(ctx context.Context, args []string) error {
 	}
 
 	var guard auth.Mode
-	var err error
 	switch *mode {
 	case "none":
 		guard, err = auth.NewNone(*listen)
@@ -145,7 +149,7 @@ func runServe(ctx context.Context, args []string) error {
 		handler = (&ui.Fleet{Config: cfg, DB: *db, PasswordFile: *dbPasswordFile, InMemory: *inMemory}).Handler()
 	} else {
 		what = fmt.Sprintf("cluster %q", *cluster)
-		l := &ui.Loader{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile, Now: time.Now, Logf: log.Printf}
+		l := &ui.Loader{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile, AuditPolicies: policies, Now: time.Now, Logf: log.Printf}
 		if *snapshotFile != "" {
 			l.FromFile = true
 			l.Snapshot = func(context.Context) (rbac.Snapshot, error) { return kube.ReadSnapshotFile(*snapshotFile) }
@@ -191,6 +195,9 @@ func checkAllClusters(all bool, set map[string]bool) error {
 		if all && set[n] {
 			return fmt.Errorf("--%s does not apply to --all-clusters, which serves every cluster in the database by its stored RBAC", n)
 		}
+	}
+	if all && set["audit-policy-file"] {
+		return errors.New("--audit-policy-file does not apply to --all-clusters: give each cluster's policy to its collector, collect --audit-policy-file")
 	}
 	return nil
 }

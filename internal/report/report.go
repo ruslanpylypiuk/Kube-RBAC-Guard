@@ -152,6 +152,9 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 	if w := unboundWarning(res.Unbound); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
+	for _, s := range res.Masks {
+		r.Confidence = append(r.Confidence, s.String()+" may act as anyone, by a wildcard, and the audit policy keeps requests of it out of the log. What others are used for through it does not show, and can read Unused.")
+	}
 	if res.Young > 0 && res.Idle == 0 {
 		r.Confidence = append(r.Confidence, youngLine(res.Young, res.Window))
 	}
@@ -265,11 +268,24 @@ func confidence(w rbac.Window, d analyze.Dating) []string {
 	}
 	out := []string{
 		first,
-		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
+		"Only requests in the API server audit log count. " + policyLine(w),
 		"Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.",
 		dates,
 	}
 	return append(out, DataLoss(w)...)
+}
+
+// policyLine says what is known of the requests the audit policy skips.
+func policyLine(w rbac.Window) string {
+	known := w.PoliciesInForce()
+	if len(known) == 0 {
+		return "The audit policy must log every request at Metadata level; anything it skips looks unused. Give the policy to collect with --audit-policy-file, and that reads Unobservable instead."
+	}
+	line := "What the audit policy may keep out of it reads Unobservable, with the rule that does."
+	if since := slices.MinFunc(known, func(a, b rbac.AuditPolicy) int { return a.First.Compare(b.First) }).First; since.After(w.Start) {
+		line += " The policy is known since " + Stamp(since) + "; what an earlier one skipped looks unused."
+	}
+	return line
 }
 
 // uncovered says how much of the window the log covers, if not all of it.

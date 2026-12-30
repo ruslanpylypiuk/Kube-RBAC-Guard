@@ -217,8 +217,10 @@ type Loader struct {
 	FromFile bool
 	// Workloads may be nil (no API access); the view then has none.
 	Workloads func(ctx context.Context) ([]kube.Workload, error)
-	Now       func() time.Time
-	Logf      func(format string, args ...any)
+	// AuditPolicies are added to those that the collector stored.
+	AuditPolicies []rbac.AuditPolicy
+	Now           func() time.Time
+	Logf          func(format string, args ...any)
 
 	mu sync.Mutex
 	// told is the list of other clusters last logged, so each change is logged once.
@@ -250,6 +252,7 @@ func (l *Loader) Fetch(ctx context.Context) (Inputs, error) {
 		return Inputs{}, dbError(l.DB, err)
 	}
 	in.Usage, in.Window, in.Dates = d.Usage, d.Window, d.Dates
+	in.Window.AuditPolicies = append(in.Window.AuditPolicies, l.AuditPolicies...)
 	if d.Window.EventsSeen == 0 {
 		in.Window = rbac.Window{Cluster: l.Cluster}
 		if in.OtherClusters, err = st.Clusters(ctx); err != nil {

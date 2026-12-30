@@ -407,8 +407,11 @@ var changesLine = regexp.MustCompile(`,?\n[ -]*"?A grant whose role or binding l
 // seenField is what the fixture's window gained since then.
 var seenField = regexp.MustCompile(`(?s),\n    "seen": \{.*?\n    \}`)
 
+// policyHint is what the line on the audit policy gained since then.
+var policyHint = regexp.MustCompile(` Give the policy to collect with [^"\n]*`)
+
 // lagSum is the sum of the JSON and the Markdown report at the clock at,
-// without changesLine and seenField.
+// without changesLine, seenField and policyHint.
 func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
 	t.Helper()
 	var all []byte
@@ -420,7 +423,10 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 		if !changesLine.MatchString(out) {
 			t.Errorf("the %s report does not say which changes are missed", format)
 		}
-		all = append(all, seenField.ReplaceAllString(changesLine.ReplaceAllString(out, ""), "")...)
+		for _, added := range []*regexp.Regexp{changesLine, seenField, policyHint} {
+			out = added.ReplaceAllString(out, "")
+		}
+		all = append(all, out...)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(all))[:24]
 }

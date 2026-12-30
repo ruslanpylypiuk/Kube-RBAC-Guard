@@ -629,3 +629,33 @@ func TestYoungLine(t *testing.T) {
 		}
 	}
 }
+
+// The line on the audit policy says whether one is known, and since when.
+func TestConfidenceOnTheAuditPolicy(t *testing.T) {
+	at := func(day int) time.Time { return time.Date(2026, 12, day, 10, 0, 0, 0, time.UTC) }
+	collected := func(first, last int) rbac.AuditPolicy {
+		return rbac.AuditPolicy{First: at(first), Last: at(last), Policy: "x"}
+	}
+	const doubts, since = "What the audit policy may keep out of it reads Unobservable, with the rule that does.", " The policy is known since Dec 4 10:00 UTC; what an earlier one skipped looks unused."
+	for name, tc := range map[string]struct {
+		policies []rbac.AuditPolicy
+		want     string
+	}{
+		"none":                      {nil, "anything it skips looks unused. Give the policy to collect with --audit-policy-file"},
+		"given to the reader":       {[]rbac.AuditPolicy{{Policy: "x"}}, doubts},
+		"from the start":            {[]rbac.AuditPolicy{collected(1, 8)}, doubts},
+		"from before the start":     {[]rbac.AuditPolicy{collected(1, 3), collected(4, 8)}, doubts},
+		"later":                     {[]rbac.AuditPolicy{collected(4, 6), collected(6, 8)}, doubts + since},
+		"later, and one was given":  {[]rbac.AuditPolicy{collected(4, 8), {Policy: "x"}}, doubts},
+		"all before, the last held": {[]rbac.AuditPolicy{collected(1, 1)}, doubts},
+	} {
+		got := confidence(rbac.Window{Start: at(2), End: at(8), AuditPolicies: tc.policies}, analyze.Dating{})[1]
+		if !strings.HasSuffix(got, tc.want) && (tc.policies != nil || !strings.Contains(got, tc.want)) {
+			t.Errorf("%s: %q, want %q at its end", name, got, tc.want)
+		}
+	}
+	r := Build(analyze.Result{Masks: []rbac.Subject{{Kind: rbac.KindServiceAccount, Namespace: "argocd", Name: "controller"}}}, at(9))
+	if line := strings.Join(r.Confidence, "\n"); !strings.Contains(line, "ServiceAccount:argocd/controller may act as anyone") {
+		t.Errorf("confidence %q does not name who may act as anyone", line)
+	}
+}
