@@ -149,7 +149,7 @@ func checkConfidence(w rbac.Window, fromFile bool) []string {
 	if fromFile {
 		out = append(out, "Today's RBAC was read from a file: what changed in the cluster since it was written is not in it.")
 	}
-	if s := unseenWarning(w); s != "" {
+	if s := Unseen(w); s != "" {
 		out = append(out, s)
 	}
 	return append(out, DataLoss(w)...)

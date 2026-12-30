@@ -15,6 +15,8 @@ import (
 	auditinternal "k8s.io/apiserver/pkg/apis/audit"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 	"k8s.io/apiserver/pkg/apis/audit/validation"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 )
 
 // Policy is what of an audit.k8s.io/v1 Policy decides which events are logged.
@@ -168,4 +170,24 @@ func hasPath(pattern, path string) bool {
 func (d Decision) Keeps(longRunning bool) bool {
 	return d.Level != auditv1.LevelNone && (!slices.Contains(d.OmitStages, auditv1.StageResponseComplete) ||
 		longRunning && !slices.Contains(d.OmitStages, auditv1.StageResponseStarted))
+}
+
+// RequestOf is what the API server asked its policy about the request of ev.
+// ok is false for an event that does not tell: one without a user, which failed
+// authentication, or one that a log service cut short.
+func RequestOf(ev *auditv1.Event) (r Request, ok bool) {
+	if ev.User.Username == "" || ev.Annotations[audit.TruncatedAnnotation] != "" {
+		return r, false
+	}
+	r = Request{User: ev.User.Username, Groups: ev.User.Groups, Verb: ev.Verb}
+	ref := ev.ObjectRef
+	if ref == nil || ref.Resource == "" {
+		r.Path = audit.NonResourcePath(ev.RequestURI)
+		return r, true
+	}
+	r.Namespace, r.APIGroup, r.Resource, r.Subresource, r.Name = ref.Namespace, ref.APIGroup, ref.Resource, ref.Subresource, ref.Name
+	if ev.Verb == "create" && ref.Subresource == "" {
+		r.Name = "" // written into the event later, from the object
+	}
+	return r, true
 }
