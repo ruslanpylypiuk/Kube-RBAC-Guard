@@ -404,9 +404,9 @@ func (p Permission) covers(o Permission) bool {
 		prefix, open := strings.CutSuffix(p.URL, "*")
 		return p.URL == o.URL || open && strings.HasPrefix(o.URL, prefix)
 	}
-	sub, any := strings.CutPrefix(p.Resource, "*/")
+	sub, wild := strings.CutPrefix(p.Resource, "*/")
 	return (p.APIGroup == "*" || p.APIGroup == o.APIGroup) &&
-		(p.Resource == "*" || p.Resource == o.Resource || any && strings.HasSuffix(o.Resource, "/"+sub))
+		(p.Resource == "*" || p.Resource == o.Resource || wild && strings.HasSuffix(o.Resource, "/"+sub))
 }
 
 func appendNew[T comparable](list []T, more ...T) []T {

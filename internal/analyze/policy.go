@@ -502,8 +502,8 @@ func meet(a, b concrete) (concrete, bool) {
 		return out, false
 	}
 	within := func(resource, pattern string) bool {
-		sub, any := strings.CutPrefix(pattern, "*/")
-		return pattern == rbacv1.ResourceAll || pattern == resource || any && strings.HasSuffix(resource, "/"+sub)
+		sub, wild := strings.CutPrefix(pattern, "*/")
+		return pattern == rbacv1.ResourceAll || pattern == resource || wild && strings.HasSuffix(resource, "/"+sub)
 	}
 	switch {
 	case within(b.resource, a.resource):

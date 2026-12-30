@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/source"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
 )
 
@@ -247,5 +250,41 @@ func TestWindowIsReadOnceWithoutSilence(t *testing.T) {
 	}
 	if st.reads != 1 {
 		t.Errorf("%d window reads in a run without silence, want 1, at start", st.reads)
+	}
+}
+
+// The policy the collector is given is stored for the events it read with it.
+// A run that reads nothing stores none, and a run without one keeps it.
+func TestCollectStoresTheAuditPolicy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	appendFile(t, path, nil)
+	st := openStore(t, dir)
+	run := func(policy string) rbac.Window {
+		t.Helper()
+		src := &source.File{Path: path}
+		if err := New(Config{Cluster: "kind", SourceID: src.ID(), FlushInterval: time.Hour, AuditPolicy: policy}, st).Run(context.Background(), src); err != nil {
+			t.Fatal(err)
+		}
+		_, w := result(t, st)
+		return w
+	}
+	if w := run("a"); w.AuditPolicies != nil {
+		t.Errorf("a run that read nothing stored %+v", w.AuditPolicies)
+	}
+	lines := stream(12)
+	appendFile(t, path, lines[:4])
+	w := run("a")
+	a := rbac.AuditPolicy{First: w.Start, Last: w.End, Policy: "a"}
+	if w.Start.IsZero() || !reflect.DeepEqual(w.AuditPolicies, []rbac.AuditPolicy{a}) {
+		t.Fatalf("policies %+v, want a from %v to %v", w.AuditPolicies, w.Start, w.End)
+	}
+	appendFile(t, path, lines[4:8])
+	if w = run(""); !reflect.DeepEqual(w.AuditPolicies, []rbac.AuditPolicy{a}) {
+		t.Errorf("a run without a policy left %+v, want %+v", w.AuditPolicies, a)
+	}
+	appendFile(t, path, lines[8:])
+	if w = run("b"); len(w.AuditPolicies) != 2 || w.AuditPolicies[0] != a || w.AuditPolicies[1].Policy != "b" || !w.AuditPolicies[1].First.After(a.Last) || !w.AuditPolicies[1].Last.Equal(w.End) {
+		t.Errorf("policies %+v, want a, then b to %v", w.AuditPolicies, w.End)
 	}
 }

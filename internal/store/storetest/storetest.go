@@ -212,7 +212,8 @@ func WindowIsTheStoredWindow(t *testing.T, newDB NewDB) {
 		at := t0.Add(time.Duration(i) * time.Minute)
 		if err := s.Flush(ctx, []rbac.Usage{usage("get", 1, at)}, rbac.Window{Cluster: "kind", ClusterUID: uid, Start: at, End: at,
 			EventsSeen: 1, EventsCounted: 1, Sources: []string{"file:/a"}, Gaps: []rbac.Gap{{From: at, To: at.Add(time.Second), Msg: "g"}},
-			Seen: map[string]rbac.Span{"verb:get": {First: at, Last: at}}}, rbac.Cursor{Source: "file:/a"}); err != nil {
+			Seen:          map[string]rbac.Span{"verb:get": {First: at, Last: at}},
+			AuditPolicies: []rbac.AuditPolicy{{First: at, Last: at, Policy: `{"rules":[{"level":"Metadata","users":["é","\u0000"]}]}`}}}, rbac.Cursor{Source: "file:/a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -222,6 +223,10 @@ func WindowIsTheStoredWindow(t *testing.T, newDB NewDB) {
 	}
 	if _, want := read(t, target); !reflect.DeepEqual(w, want) || w.EventsSeen != 2 {
 		t.Fatalf("Window\n got %+v\nUsage's window\n %+v", w, want)
+	}
+	policies := []rbac.AuditPolicy{{First: t0, Last: t0.Add(time.Minute), Policy: `{"rules":[{"level":"Metadata","users":["é","\u0000"]}]}`}}
+	if !reflect.DeepEqual(w.AuditPolicies, policies) {
+		t.Errorf("audit policies\n got %+v\nwant %+v", w.AuditPolicies, policies)
 	}
 	if w.End.Location() != time.UTC || !w.End.Equal(t0.Add(time.Minute)) {
 		t.Errorf("Window's end = %v, want %v in UTC", w.End, t0.Add(time.Minute))

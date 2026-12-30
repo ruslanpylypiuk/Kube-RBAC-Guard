@@ -233,8 +233,8 @@ func (s *sqliteStore) writeUsage(ctx context.Context, tx *sql.Tx, rows []rbac.Us
 func (s *sqliteStore) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps, webhook_batches_received, webhook_batches_rejected, webhook_batches_throttled,
-		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated, cluster_uid)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		events_truncated, seen, settled_at, events_duplicate, events_received, events_undecided, events_unauthenticated, cluster_uid,
+		audit_policies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (cluster) DO UPDATE SET start_at = excluded.start_at, end_at = excluded.end_at,
 		events_seen = excluded.events_seen, events_counted = excluded.events_counted, events_denied = excluded.events_denied,
 		events_malformed = excluded.events_malformed, sources = excluded.sources, named_resources = excluded.named_resources,
@@ -243,7 +243,7 @@ func (s *sqliteStore) writeWindow(ctx context.Context, tx *sql.Tx, w rbac.Window
 		events_truncated = excluded.events_truncated, seen = excluded.seen, settled_at = excluded.settled_at,
 		events_duplicate = excluded.events_duplicate, events_received = excluded.events_received,
 		events_undecided = excluded.events_undecided, events_unauthenticated = excluded.events_unauthenticated,
-		cluster_uid = excluded.cluster_uid`,
+		cluster_uid = excluded.cluster_uid, audit_policies = excluded.audit_policies`,
 		windowValues(w)...)
 	return err
 }

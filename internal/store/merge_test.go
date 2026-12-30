@@ -125,6 +125,9 @@ func TestMergeWindowInAnyOrder(t *testing.T) {
 			w.Start = t0.Add(time.Duration(rng.IntN(20)) * time.Minute)
 			w.End = w.Start.Add(time.Duration(rng.IntN(10)) * time.Minute)
 			w.Seen[[]string{"verb:get", "verb:list"}[rng.IntN(2)]] = rbac.Span{First: w.Start, Last: w.End}
+			if rng.IntN(2) == 0 {
+				w.AuditPolicies = []rbac.AuditPolicy{{First: w.Start, Last: w.End, Policy: []string{"a", "b"}[rng.IntN(2)]}}
+			}
 		}
 		for _, p := range patterns {
 			if rng.IntN(2) == 0 {

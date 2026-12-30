@@ -250,6 +250,9 @@ func randomFlush(rng *rand.Rand, pick func([]string) string, cluster string, seq
 	for range rng.IntN(3) {
 		w.Gaps = append(w.Gaps, rbac.Gap{From: at(), To: at(), Class: pick([]string{"", "verb:get"}), Msg: pick([]string{"lost", "Lost", "quiet"}), Quiet: rng.IntN(3) == 0})
 	}
+	for range rng.IntN(2) {
+		w.AuditPolicies = append(w.AuditPolicies, rbac.AuditPolicy{First: at(), Last: at(), Policy: pick([]string{`{"rules":[]}`, `{"rules":[{"level":"None"}]}`, "Ä"})})
+	}
 	for range rng.IntN(3) {
 		w.NamedResources = append(w.NamedResources, rbac.NamedResource{APIGroup: pick(names), Resource: pick(names), Since: at()})
 	}

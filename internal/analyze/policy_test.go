@@ -302,7 +302,7 @@ func TestWhatAPolicyHides(t *testing.T) {
 			if tc.more != nil {
 				tc.more(&s)
 			}
-			usage := append(tc.usage, use(other, "get", "", "nodes", ""))
+			usage := append(slices.Clone(tc.usage), use(other, "get", "", "nodes", ""))
 			w := window()
 			w.AuditPolicies = policyText(tc.policy + elseLogged)
 			for _, f := range findings(Analyze(s, usage, w, Options{}), "bot") {

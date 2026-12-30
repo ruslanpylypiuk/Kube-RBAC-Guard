@@ -62,6 +62,25 @@ func MergeWindow(stored, delta rbac.Window) rbac.Window {
 	}
 
 	out.NamedResources = mergePatterns(stored, delta)
+	out.AuditPolicies = mergePolicies(stored.AuditPolicies, delta.AuditPolicies)
+	return out
+}
+
+// mergePolicies keeps each audit policy once, for the whole stretch any
+// writer read events with it.
+func mergePolicies(stored, delta []rbac.AuditPolicy) []rbac.AuditPolicy {
+	out := slices.Clone(stored)
+	for _, p := range delta {
+		i := slices.IndexFunc(out, func(o rbac.AuditPolicy) bool { return o.Policy == p.Policy })
+		if i < 0 {
+			out = append(out, p)
+			continue
+		}
+		out[i].First, out[i].Last = earliest(out[i].First, p.First), latest(out[i].Last, p.Last)
+	}
+	slices.SortFunc(out, func(a, b rbac.AuditPolicy) int {
+		return cmp.Or(a.First.Compare(b.First), cmp.Compare(a.Policy, b.Policy))
+	})
 	return out
 }
 

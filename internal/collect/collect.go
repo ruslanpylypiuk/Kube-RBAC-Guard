@@ -77,6 +77,9 @@ type Config struct {
 	// When it is empty, Identity reads it from each snapshot.
 	ClusterUID string
 	Identity   func(rbac.Snapshot) string
+	// AuditPolicy is the text of the policy the API server logs by, stored
+	// with the window for whoever reads it, or empty when it is not known.
+	AuditPolicy string
 	// IdleGap, when set, records a gap at start if the stored window ended
 	// longer ago than this. A push source sets it: whatever the sender gave
 	// up on while the collector was down is missing.
@@ -505,6 +508,9 @@ func (c *Collector) flush(ctx context.Context) error {
 	w := c.delta
 	w.NamedResources = slices.Clone(c.patterns)
 	w.ClusterUID = c.clusterUID
+	if c.cfg.AuditPolicy != "" && !w.End.IsZero() {
+		w.AuditPolicies = []rbac.AuditPolicy{{First: w.Start, Last: w.End, Policy: c.cfg.AuditPolicy}}
+	}
 	began := time.Now()
 	err := c.recordBirths(ctx)
 	if err == nil {
