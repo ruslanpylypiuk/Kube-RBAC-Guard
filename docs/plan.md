@@ -2362,6 +2362,56 @@ A row is refused when some `g` may have allowed it and no `h` keeps that. So RBA
 
 **Not covered.** The replay knows the requests of the window and no others. A CronJob that did not run in it, or a code path that no one took, breaks without a finding, unless the log says that it cannot tell. Admission policies and other authorizers are not asked.
 
+### Phase 8.3: prove the log is complete
+
+`Unused` means that the log shows no use. That is worth something only if a use would have been logged, and until now the tool assumed it: "every request must be logged at `Metadata` level" was a line of text under Confidence. Many policies leave requests out: `level: None` for some users, resources, verbs, namespaces or URLs, or a stage left out that carries the outcome. The class silences of phase 7 notice a verb that nobody is ever seen to use. They do not notice a policy that drops the reads of one resource, or the requests of one user.
+
+Two parts, each in a pull request of its own:
+
+1. **`doctor`** checks a setup before anyone trusts its report, and needs a reader of audit policies for it. No verdict changes.
+2. **Verdicts by the policy.** With the policy at hand, a permission whose requests it may keep out of the log reads `Unobservable`, with the index of the rule. It only ever adds doubt.
+
+**The policy, evaluated as the API server does**
+
+```
+auditpolicy.Parse(bytes)      the strict decoder and the validation of k8s.io/apiserver. Anything the API server refuses is an error
+Policy.Evaluate(Request)      Decision{rule index or -1, level, omitted stages}: the first rule that matches decides, none is level None
+Decision.Keeps(longRunning)   whether an event that shows the outcome is logged
+```
+
+- The user of a request is the authenticated one. The audit filter runs after authentication and before impersonation (`DefaultBuildHandlerChain`), so what a proxy does for its users is judged by the rules for the proxy.
+- Stages. A request is counted at `ResponseStarted`, `ResponseComplete` or `Panic`. Only long-running requests (`watch`, `proxy`, `exec`, `attach`, `portforward`, `log`) have a `ResponseStarted`. So a policy that omits `ResponseComplete` hides every other request, and one that omits `RequestReceived` hides nothing.
+- `Metadata`, `Request` and `RequestResponse` are the same to the tool, and so is `omitManagedFields`: the decision is an annotation, which every level above `None` has.
+- A field the decoder does not know is an error here. The API server logs a warning and goes on without it. A selector that is left out makes a rule look wider than it is, which would hide the rules after it.
+- The evaluator is the tool's own, because the next part asks it about permissions, not only about requests. The API server's evaluator is the reference in the tests and is not linked into the binary.
+
+**What `doctor` checks**
+
+`kuberbacguard doctor` takes the flags of `collect` and `report`, writes nothing anywhere, and prints one line per check: `PASS`, `WARN` or `FAIL`, what it found, and what to do. It exits with 1 if a check failed, and with 0 on warnings.
+
+| Check | Fails | Warns |
+|---|---|---|
+| API and permissions | The API does not answer, or the identity may not list the four RBAC kinds (`SelfSubjectAccessReview`) | It may not list pods, ReplicaSets or Jobs |
+| `managedFields` | No RBAC object has them, so nothing can be dated and nothing reads `Unused` | Some objects lack them |
+| Audit log, by a sample of its end: the last 8 MiB of the file, or the last minutes in CloudWatch Logs | It cannot be read, or holds no event | Its last event is older than 15 minutes |
+| Decisions in the sample | Most requests carry no `authorization.k8s.io/decision` | |
+| Times in the sample | An event is dated in the future, which would make every permission look idle | An event is dated more than 10 minutes before one written earlier |
+| Webhook | The certificate or a CA file cannot be used, or has expired | It expires within 14 days, nothing listens, or any caller may send events |
+| Audit policy | It does not parse, it logs neither reads nor writes, or the sample holds an event that it would not have logged so, which means another policy is in force | Some rules keep requests out of the log |
+| Database | It cannot be read, a Postgres login lacks a grant (with the `GRANT` to run), or nothing in the window was credited | No collector wrote it yet, the window ended too long ago, or `report` would warn of lost data |
+| Chart, in a pod | The Go memory limit is above the container's | The cluster is named `default` in a shared database |
+
+- In the collector's container the flags that are not given come from the collector itself, which is process 1 there. So `kubectl exec` with `kuberbacguard doctor` checks what the chart rendered, mounted and granted.
+- The comparison of the sample with the policy is exact: each event has its level and its stage, and the user, verb and object the API server asked the policy about.
+- Rejected: a test request that must then show in the log. It would prove more, but `doctor` would write to the cluster, and it would have to wait for the delivery of the log.
+
+**Checks**
+
+- [ ] Differential: random policies, in every form a selector can take, and random requests. The bytes of each policy go through the API server's own loader and evaluator (`k8s.io/apiserver/pkg/audit/policy`) and through this one; the level and the omitted stages must be equal.
+- [ ] Unit: each check of `doctor` passes, warns and fails.
+- [ ] Postgres: the logins of the deployment guide have what they need, and each grant taken away is named.
+- [ ] Live, on kind: a complete setup passes. The policy file of another cluster, a login without a grant, and an identity without `list` fail, each with its reason.
+
 ## Later phases
 
 - Phase 2 follow-up: credit kubelet checks (`nodes/*`) from the bodies of SubjectAccessReviews. A self-managed cluster needs an audit policy rule at `level: Request` for `subjectaccessreviews` only. The EKS and GKE policies already log them with bodies (inferred from the policies).
