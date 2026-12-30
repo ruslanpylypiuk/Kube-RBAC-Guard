@@ -110,6 +110,10 @@ type Result struct {
 	Young int
 	// Held is Options.Hold: why nothing is proposed.
 	Held []string
+	// Masks are the subjects of Findings that a wildcard lets act as anyone,
+	// and whose requests an audit policy keeps out of the log. What others are
+	// used for through them does not show, and changes no verdict.
+	Masks []rbac.Subject
 }
 
 type Removal struct {
@@ -423,6 +427,8 @@ type pass struct {
 	rests     Dating
 	// unread is why the whole window cannot vouch for anything, if it cannot.
 	unread []string
+	// masks is Result.Masks.
+	masks []rbac.Subject
 	// idle and hold are those of Options.
 	idle time.Duration
 	hold []string
@@ -480,6 +486,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 
 	srcPlatforms := platforms(w)
 	silent := silences(w)
+	policy := newPolicies(w, grants)
 	unread := Unvouched(w, opts.Idle)
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
@@ -564,9 +571,10 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 				delete(st.implied, c)
 			}
 		}
+		hidden := policy.of(g, wrote)
 		// A request that t reaches is as old as tuple ti, which grants it.
 		blind := func(ti int, t tuple) []spot {
-			return blindSpots(g, t, why[ti], srcPlatforms, silent, wrote, granting)
+			return append(blindSpots(g, t, why[ti], srcPlatforms, silent, wrote, granting), hidden(t, st.uses[ti].seen)...)
 		}
 		for ti := range st.tuples {
 			st.tuples[ti].spots = blind(ti, st.tuples[ti])
@@ -591,7 +599,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
-	return &pass{usage: usage, states: states, applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
+	return &pass{usage: usage, states: states, masks: policy.masks(), applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
 		untracked: untracked, rests: dates.rests(), unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
@@ -632,6 +640,11 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 			f.Note = strings.TrimPrefix(f.Note+". "+n, ". ")
 		}
 		res.Findings = append(res.Findings, f)
+	}
+	for _, s := range ps.masks {
+		if opts.IncludeSystem || !excluded(s, groupsOf[s.Username()]) {
+			res.Masks = append(res.Masks, s)
+		}
 	}
 	res.Unbound = unbound(states, usage, groupsOf)
 	res.Removals, res.Excluded, res.ManagedBindings = removals(states, groupsOf, bootstrap, opts)
