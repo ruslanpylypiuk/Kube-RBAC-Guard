@@ -91,6 +91,9 @@ func TestCheckRules(t *testing.T) {
 		if got := fmt.Sprint(c.Reasons); c.Result != tc.result || got != tc.want {
 			t.Errorf("%s: %s %s, want %s %s", name, c.Result, got, tc.result, tc.want)
 		}
+		if raw := written(t, WriteCheckJSON, c); name == "nothing" && bytes.Contains(raw, []byte("null")) {
+			t.Errorf("an empty list is null in\n%s", raw)
+		}
 	}
 }
 

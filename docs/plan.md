@@ -2350,7 +2350,7 @@ A row is refused when some `g` may have allowed it and no `h` keeps that. So RBA
 - `--deleted` takes manifests, like `--after`, and what of them `--after` also has is not deleted. So both the files a pull request removes and the whole rendered base are right. Rejected: a list of names, which needs a syntax of its own, and an annotation, which means an edit of a file that goes away.
 - Two different objects of one name are an error. That is a Kustomize base beside its overlay, and the order of files must not decide: render it and pass it with `-`.
 - A Role or RoleBinding without a namespace is an error unless `--namespace` names it.
-- `--after` without any RBAC object is an error unless `--deleted` has one: the path is wrong, or the render failed.
+- `--after` without any RBAC object is an error, also beside `--deleted`: the path is wrong, or the render failed, and then everything would read as deleted. A change that does delete them all passes `--deleted` alone.
 - With `--snapshot-file` nothing says when RBAC was read, and `report` checks no lag. `check` measures it against its own clock: a nightly copy of the database needs `--max-audit-lag 26h`, which is a decision someone should write down.
 - `report --fail-on <level>` uses the same exit codes for the permissions under "Remove first". Without the flag its exit codes stay.
 

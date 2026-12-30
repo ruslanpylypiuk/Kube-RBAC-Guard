@@ -97,12 +97,16 @@ func readChange(after, deleted []string, stdin io.Reader, namespace string) (set
 	if err != nil {
 		return set, nil, fmt.Errorf("--deleted: %w", err)
 	}
-	stays := set.Refs()
-	gone = slices.DeleteFunc(removed.Refs(), func(r rbac.ObjectRef) bool { return slices.Contains(stays, r) })
-	if len(stays)+len(gone) == 0 {
-		return set, nil, fmt.Errorf("no Role, ClusterRole, RoleBinding or ClusterRoleBinding in %s: check the path, or the command that renders the manifests",
-			strings.Join(slices.Concat(after, deleted), ", "))
+	// With --deleted, a render that failed would read as a change that deletes
+	// everything.
+	stays, none := set.Refs(), "no Role, ClusterRole, RoleBinding or ClusterRoleBinding in %s: check the path, or the command that renders the manifests"
+	if len(after) > 0 && len(stays) == 0 {
+		return set, nil, fmt.Errorf(none+". If the change deletes them all, pass --deleted alone", "--after "+strings.Join(after, ", "))
 	}
+	if len(deleted) > 0 && len(removed.Refs()) == 0 && len(stays) == 0 {
+		return set, nil, fmt.Errorf(none, "--deleted "+strings.Join(deleted, ", "))
+	}
+	gone = slices.DeleteFunc(removed.Refs(), func(r rbac.ObjectRef) bool { return slices.Contains(stays, r) })
 	return set, gone, nil
 }
 

@@ -57,12 +57,12 @@ type CheckRules struct {
 // BuildCheck decides whether c passes. fromFile tells that the RBAC before the
 // change was read from a file.
 func BuildCheck(c analyze.Change, rules CheckRules, fromFile bool, generatedAt time.Time) Check {
-	r := Check{
+	r := Check{ // with no list null in JSON
 		Cluster: c.Window.Cluster, GeneratedAt: generatedAt.UTC(), Window: c.Window, IdleSeconds: int64(c.Idle / time.Second),
-		Result: CheckPasses, Reasons: slices.Concat([]string{}, c.Held), FailOn: rules.FailOn, Strict: rules.Strict,
-		Changes: slices.Concat([]rbac.ObjectChange{}, c.Objects), Replayed: c.Replayed, Refused: slices.Concat([]analyze.Refusal{}, c.Refused),
-		Grants: slices.Concat([]analyze.NewGrant{}, c.Grants), Losses: slices.Concat([]analyze.Loss{}, c.Losses), Unused: c.Unused,
-		Dangling: slices.Concat([]rbac.DanglingBinding{}, c.Dangling), Catalogue: map[string]string{},
+		Result: CheckPasses, Reasons: append([]string{}, c.Held...), FailOn: rules.FailOn, Strict: rules.Strict,
+		Changes: append([]rbac.ObjectChange{}, c.Objects...), Replayed: c.Replayed, Refused: append([]analyze.Refusal{}, c.Refused...),
+		Grants: append([]analyze.NewGrant{}, c.Grants...), Losses: append([]analyze.Loss{}, c.Losses...), Unused: c.Unused,
+		Dangling: append([]rbac.DanglingBinding{}, c.Dangling...), Catalogue: map[string]string{},
 	}
 	if len(c.Held) > 0 {
 		r.Result = CheckUnknown
@@ -199,7 +199,7 @@ func (c Check) lead() (result string, reasons []string, facts []string) {
 	}
 	var left []string
 	if n := c.Replayed.Unmatched; n > 0 {
-		left = append(left, count(n, "kind", "kinds")+" of request that nothing in today's RBAC allows, because it changed since or another authorizer decides")
+		left = append(left, count(n, "kind", "kinds")+" of request that nothing in today's RBAC allows, because it changed since or another authorizer allows it")
 	}
 	if n := c.Replayed.Unchecked; n > 0 {
 		left = append(left, count(n, "kind", "kinds")+" of request from system:masters, for which the API server asks no RBAC")

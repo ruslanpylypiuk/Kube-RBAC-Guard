@@ -65,7 +65,9 @@ func TestCheckExitCodes(t *testing.T) {
 
 		"a stale log":       {[]string{"--after", same, "--max-audit-lag", "26h"}, 2, "NO ANSWER", "the audit log ends at Dec 8 00:00 UTC"},
 		"a short log":       {[]string{"--after", same, "--idle", "720h"}, 2, "NO ANSWER", "less than the 30d idle threshold"},
-		"no RBAC":           {[]string{"--after", other}, 2, "", "no Role, ClusterRole, RoleBinding or ClusterRoleBinding in other.yaml"},
+		"no RBAC":           {[]string{"--after", other}, 2, "", "ClusterRoleBinding in --after other.yaml"},
+		"a failed render":   {[]string{"--after", other, "--deleted", same}, 2, "", "pass --deleted alone"},
+		"nothing deleted":   {[]string{"--deleted", other}, 2, "", "ClusterRoleBinding in --deleted other.yaml"},
 		"a template":        {[]string{"--after", unread}, 2, "", "render a Helm chart"},
 		"a missing file":    {[]string{"--after", "none.yaml"}, 2, "", "check: --after: "},
 		"another cluster":   {[]string{"--after", same, "--cluster", "x"}, 2, "", `no events recorded for cluster "x"`},
