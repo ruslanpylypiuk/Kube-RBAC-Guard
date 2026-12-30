@@ -34,7 +34,8 @@ func eachStore(t *testing.T, test func(t *testing.T, db string)) {
 }
 
 // seedStored writes the fixture's usage under a window that ends at end into
-// db, and, unless readAt is zero, the fixture's RBAC as read then.
+// db, and, unless readAt is zero, the fixture's RBAC as read then, with a
+// workload that did not run and one that started before the window.
 func seedStored(t *testing.T, db string, end, readAt time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -65,7 +66,10 @@ func seedStored(t *testing.T, db string, end, readAt time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeRBAC(t, w, store.Snapshot{Cluster: "fixture", RBAC: snap}, "uid-a", readAt)
+	storeRBAC(t, w, store.Snapshot{Cluster: "fixture", RBAC: snap, Workloads: rbac.Workloads{Read: true, Unlisted: []string{"daemonsets"}, Items: []rbac.Workload{
+		{Namespace: "ci", Kind: "CronJob", Name: "release", ServiceAccount: "deployer", Schedule: "0 3 1 * *", Suspended: true},
+		{Namespace: "demo", Kind: "Deployment", Name: "excess", ServiceAccount: "excess", Pods: []string{"excess-1"}, Started: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)},
+	}}}, "uid-a", readAt)
 }
 
 // storeRBAC stores s as a collector that publishes does.
