@@ -236,7 +236,7 @@ kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod -
 curl -s localhost:9090/metrics | grep kuberbacguard_events_total
 ```
 
-Pick a window that covers your slowest cycle. A permission used only by a monthly CronJob shows as Unused in a one-week window.
+Pick a window that covers your slowest cycle. What the ServiceAccount of a monthly CronJob did not use in a one-week window reads Unobservable, if the login may list CronJobs. A person or a script that needs a permission once a month leaves no such trace, and it reads Unused.
 
 &nbsp;
 

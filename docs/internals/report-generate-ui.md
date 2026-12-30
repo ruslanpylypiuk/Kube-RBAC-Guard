@@ -164,7 +164,7 @@ A gate must not pass because it saw nothing. `check` exits with 2 for every erro
 
 ### One read, several views
 
-A view is the report plus the workloads behind each ServiceAccount, for one idle preset. `Server` reads the inputs once per `--refresh` (5 minutes by default) and derives every view from that one read.
+A view is the report plus the workloads behind each ServiceAccount, for one idle preset. The map shows the workloads that have pods. One without, such as a suspended CronJob, is in the view only as [the reason](verdicts.md#workloads-that-did-not-run) it gives. `Server` reads the inputs once per `--refresh` (5 minutes by default) and derives every view from that one read.
 
 - Views are cached as gzipped JSON, one per preset (`Server.view`).
 - Concurrent requests for the same thing share one computation (`singleflight`).

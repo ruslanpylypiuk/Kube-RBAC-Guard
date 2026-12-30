@@ -15,7 +15,7 @@ The report is Markdown. Add `--format json` to get the same content for a script
 They come before any finding. A warning names a problem that puts the whole report in doubt. The confidence lines say how long usage was observed and what the collector could not read.
 
 > [!WARNING]
-> `Unused` means that no request needed the rule during the observation window. A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, reads `Unused` too.
+> `Unused` means that no request needed the rule during the observation window. A permission used less often than that, such as by a disaster recovery runbook, reads `Unused` too. A CronJob that did not run in the window is known, and what its ServiceAccount did not use reads `Unobservable`, unless a confidence line says that CronJobs were not listed.
 
 If the window is too short for your cluster, keep `collect` running and write the report again later.
 

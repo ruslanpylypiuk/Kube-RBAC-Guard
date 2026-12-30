@@ -2426,9 +2426,11 @@ Nothing fails without them. When one of the four new kinds is forbidden, the res
 
 **Checks**
 
-- [ ] Property, on generated clusters and generated workloads: with the workloads every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, no removal and no suggestion is new, and every plan still allows each recorded request.
-- [ ] Unit: the rules, the schedules, a kind that may not be listed, the stored form with a row of 0.4.0, and golden files.
-- [ ] Live, on kind: `hack/e2e-cronjob.sh`. A monthly CronJob, a suspended one and a Deployment at zero read `Unobservable`, and the unused permission of a Deployment that runs still reads `Unused`.
+- [x] Property (`TestWorkloadsOnlyAddDoubt`), on generated clusters, whose requests went through the collector and a store, and generated workloads: with the workloads every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, no removal is new, following the report or a plan still allows each recorded request, and the count of permissions that are only too new does not grow. 500 clusters a run. Two runs of 4,000 on other seeds: 12,857 permissions went to `Unobservable`, 12,496 plans, no failure.
+- [x] Unit: each rule in the report, the plan and the check at once (`TestWorkloadRules`), grants of groups, the schedules, against a walk of every run and by fuzzing, a kind that may not be listed, the stored form with a row of 0.4.0, the page's counts, `mcp` against the report, and a golden file.
+- [x] Live, on kind: `hack/e2e-cronjob.sh`. Of seven ServiceAccounts with one Role, those of a monthly CronJob, a suspended one and a Deployment at zero read `Unobservable`, 9 permissions that the merge base reads `Unused`. A CronJob of every minute, a Deployment and a ServiceAccount without a workload read as before. In the whole cluster `Unused` went from 62 to 50 permissions and `Unobservable` from 29 to 41: the other three are built-in grants of `system:authenticated`. Stored RBAC, `generate` and `check` agree. A login with 0.4.0's ClusterRole gets the old verdicts and a line that says so. After a run, a scale-up and a restart the three read like any other.
+
+`make chart-diff` fails when a default rendering changes, and `ui.enabled` renders the new permissions. So the lines that are meant to change are in `hack/chart-diff.expected`, and it passes only when they are the whole difference.
 
 ## Later phases
 

@@ -116,7 +116,7 @@ kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod -
 Leave it running while people and workloads use the cluster. If you stop it, the next run resumes where it left off.
 
 > [!IMPORTANT]
-> Choose a time that covers your slowest cycle. A permission that only a monthly CronJob uses reads `Unused` after one week.
+> Choose a time that covers your slowest cycle. After one week the tool cannot say what a monthly CronJob needs: it reads `Unobservable`. What a person needs once a month reads `Unused`.
 
 ## Read the report
 

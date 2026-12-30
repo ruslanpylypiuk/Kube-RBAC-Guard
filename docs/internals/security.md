@@ -11,13 +11,13 @@ The tool never writes to the cluster. Every Kubernetes call it makes is a `list`
 | Reads | Who | Why | Code |
 |---|---|---|---|
 | Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | `collect`, `report`, `check`, `generate`, `serve`, `mcp` | The RBAC snapshot | `LoadSnapshot` in [`internal/kube/snapshot.go`](../../internal/kube/snapshot.go) |
-| Pods, ReplicaSets, Jobs | `serve`, and `collect` with `--publish-snapshot` | To show which workload runs as each ServiceAccount | `ListWorkloads` in [`internal/kube/workloads.go`](../../internal/kube/workloads.go) |
+| Pods, ReplicaSets, Deployments, StatefulSets, DaemonSets, Jobs, CronJobs | `report`, `check`, `generate`, `serve`, `mcp`, and `collect` with `--publish-snapshot` | To show which workload runs as each ServiceAccount, and to know [which did not run in the window](verdicts.md#workloads-that-did-not-run). Optional | `ListWorkloads` in [`internal/kube/workloads.go`](../../internal/kube/workloads.go) |
 
 `serve --all-clusters` and `mcp --all-clusters` make no Kubernetes call. They read what the collectors stored.
 
-The chart's ClusterRole grants exactly that and nothing else ([`templates/rbac.yaml`](../../charts/kuberbacguard/templates/rbac.yaml)). It has no `get`, no `watch`, and no write verb. The pod, ReplicaSet, and Job rules are added only when the UI is enabled or `publishSnapshot` is set. `hack/chart-check.sh` compares the rendered ClusterRole of every mode with that exact rule, and checks that no rendering grants a verb other than `list`.
+The chart's ClusterRole grants exactly that and nothing else ([`templates/rbac.yaml`](../../charts/kuberbacguard/templates/rbac.yaml)). It has no `get`, no `watch`, and no write verb. The rules for pods and workloads are added only when the UI is enabled or `publishSnapshot` is set. `hack/chart-check.sh` compares the rendered ClusterRole of every mode with that exact rule, and checks that no rendering grants a verb other than `list`.
 
-The tool does not read Secrets, ConfigMaps, or any workload object's content. From a pod it uses the name, the namespace, the ServiceAccount name, and the owner reference (`Pod` in `workloads.go`).
+The tool does not read Secrets or ConfigMaps. The API server answers a `list` with whole objects, so the specification of every pod and workload, its environment variables included, passes through the tool's memory. Of a pod it keeps the name, the namespace, the ServiceAccount name, the owner reference, and when it started. Of a workload it keeps its name, its namespace, the ServiceAccount name of its pod template, how many replicas it asks for, and of a CronJob the schedule, whether it is suspended, when it was created and when it last ran (`Workload` in [`internal/rbac/workload.go`](../../internal/rbac/workload.go)). Nothing else is stored or shown.
 
 The [central page](../deploy.md#central-page) (`central.enabled`) gets no ClusterRole at all, and its pod mounts no ServiceAccount token (`templates/ui-deployment.yaml`).
 

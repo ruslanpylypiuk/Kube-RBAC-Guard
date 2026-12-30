@@ -19,7 +19,7 @@ Roles accumulate permissions. Nobody removes them, because nobody can prove whic
 | `Excepted` | It would read `Unused`, and an [exception](glossary.md#exception) someone made keeps it | No |
 | `Redundant` | Every request this grant allowed was also allowed by another grant that stays | Yes, while the other grant stays |
 
-The window is the time you recorded. A permission that is used less often than the window is long reads `Unused`, although something needs it. Choose a window that covers your slowest cycle.
+The window is the time you recorded. A permission that is used less often than the window is long reads `Unused`, although something needs it. Choose a window that covers your slowest cycle. For a CronJob the tool knows better, as the table below says.
 
 ## Why `Unobservable` exists
 
@@ -35,6 +35,8 @@ A false `Unused` tells you to delete a permission that is in use. The audit log 
 | Non-resource URLs, such as `/metrics` behind kube-rbac-proxy | A SubjectAccessReview from that server, without the path | Reads `Unobservable`, unless the subject requested the URL itself |
 | A binding or role created inside the window | Nothing from before it existed | Reads `Unobservable`, with how long it existed |
 | A rule or a subject added inside the window to an older role or binding | Nothing from before it was added, and Kubernetes does not date it | Reads `Unobservable`, by the time of the object's last change. [Some changes are missed](internals/verdicts.md#when-a-grant-last-changed) |
+| A CronJob that did not run in the window, one that is suspended, or a ServiceAccount whose workloads are all scaled to zero | Nothing of what the next run needs | Reads `Unobservable`, and names [the workload](internals/verdicts.md#workloads-that-did-not-run) |
+| A Deployment whose pods started before the window | Nothing of what it calls only at startup | Reads `Unused`, with a note to restart it before you act |
 | A log that went unread for more than half of the window | Nothing from the gaps | Reads `Unobservable`. The report lists a shorter gap |
 | Controllers and other clients that watch | Only `watch`, if none restarted in the window, though they `list` first at startup | Never calls `list` unused where the same identity watches |
 
@@ -43,7 +45,30 @@ A false `Unused` tells you to delete a permission that is in use. The audit log 
 ## What it needs from your cluster
 
 - An audit log that records every request at `Metadata` level. On a self-managed cluster you [turn it on](getting-started.md#turn-on-the-audit-log). On EKS, AWS writes it once you [enable audit logging](deploy.md#1-turn-on-audit-logging).
-- `list` on Roles, ClusterRoles, RoleBindings, and ClusterRoleBindings. The web UI also lists pods, ReplicaSets, and Jobs, to show which workload runs as each ServiceAccount.
+- `list` on Roles, ClusterRoles, RoleBindings, and ClusterRoleBindings.
+- `list` on pods, ReplicaSets, Deployments, StatefulSets, DaemonSets, Jobs, and CronJobs, to know which workload runs as each ServiceAccount and which did not run in the window. Everything works without it, but then what a monthly CronJob needs can read `Unused`, and the report says so.
+
+As a ClusterRole for the login that runs `report`, `generate`, `check`, `mcp` or `serve`:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kuberbacguard
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, clusterroles, rolebindings, clusterrolebindings]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [replicasets, deployments, statefulsets, daemonsets]
+    verbs: [list]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [list]
+```
 
 ## Next steps
 

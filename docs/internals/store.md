@@ -34,7 +34,7 @@ On SQLite the connection enforces the read-only handle as well: `openSQLiteReadO
 | `windows` | `cluster` | Start and end, event counters, sources, named resources, gaps, webhook batch counters, `seen`, `settled_at`, `cluster_uid` |
 | `cursors` | `(cluster, source)` | `position` as bytes, and `pending` |
 | `exceptions` | `id` | Cluster, target (subject, binding, role, scope), end time, reason, author, creation time |
-| `snapshots` | `cluster` | `taken_at`, `checked_at`, `sha256` of the RBAC, `rbac` and `workloads` as gzipped JSON, `workloads_read` |
+| `snapshots` | `cluster` | `taken_at`, `checked_at`, `sha256` of the RBAC, `rbac` and `workloads` as gzipped JSON, `workloads_read`. The comment in the gzip header of `workloads` names the kinds that were listed |
 | `history` | `cluster` | `from_at`, `unbroken_at`, `checked_at`, `gap`, `sha256` of the last read folded, `body`: the dates of every object as gzipped JSON |
 | `births` | `(cluster, resource, namespace, name)` | `born_at`. `resource` is always `serviceaccounts` |
 
@@ -186,7 +186,9 @@ A stored snapshot can be out of date, and a grant it still shows can be gone, or
 - **The later read wins.** A snapshot read before the stored one is dropped, so a slow collector cannot put old RBAC back. One dated after the database's time, because that clock was set back, is replaced by the next one. Until then its age is negative, and readers refuse it.
 - **One cluster.** A snapshot must carry the [cluster's identity](window.md#cluster-identity). It is refused where a flush of that cluster is, and it claims a window with no owner as a flush does. RBAC never stands beside another cluster's usage.
 
-RBAC rarely changes, so `sha256` covers the RBAC only. When it matches the stored one, `checked_at` moves, `taken_at` stays, and the RBAC is not written again. The workloads change with every pod, and are written when they do.
+RBAC rarely changes, so `sha256` covers the RBAC only. When it matches the stored one, `checked_at` moves, `taken_at` stays, and the RBAC is not written again. The workloads change with every pod and every run of a CronJob, and are written when they do.
+
+A reader must tell "no CronJob" from "not listed", because the second leaves [a rule](verdicts.md#workloads-that-did-not-run) out. So the comment in the gzip header of `workloads` names those of CronJobs, DaemonSets, Deployments and StatefulSets that the collector listed (`pack` in `snapshots.go`). Version 0.4.0 listed none of them and wrote no comment, and its reader skips one. A column would take the tables' owner to add it on Postgres, and would go stale when a 0.4.0 collector writes the row after a newer one.
 
 A snapshot is not part of a flush. If storing one fails, the collector logs it and goes on counting: the stored snapshot grows old, and its readers refuse it. `copy` leaves the snapshot behind, since no collector would keep it current in the new database until the cluster's own collector writes there and stores its own.
 
