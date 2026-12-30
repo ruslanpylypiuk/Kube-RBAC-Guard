@@ -21,6 +21,7 @@ commands:
   demo      report on a built-in sample cluster, or show it in the web UI with --serve
   collect   read the audit log and record which permissions each subject used
   report    compare recorded usage with the cluster's RBAC
+  check     replay recorded usage against changed RBAC manifests, to fail a pull request that would break a workload
   generate  least-privilege roles and bindings for an identity, and the steps to move it to them
   serve     serve the web UI and its API
   mcp       answer an AI assistant's questions about the report, over stdin and stdout (MCP)
@@ -66,6 +67,8 @@ func run() int {
 		err = runCollect(ctx, os.Args[2:])
 	case "report":
 		err = runReport(ctx, os.Args[2:], os.Stdout)
+	case "check":
+		err = runCheck(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	case "generate":
 		err = runGenerate(ctx, os.Args[2:], os.Stdout)
 	case "serve":
@@ -84,7 +87,10 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", os.Args[1], usage)
 		return 2
 	}
-	var ue usageError
+	var (
+		ue usageError
+		na noAnswer
+	)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		return 0
@@ -93,6 +99,9 @@ func run() int {
 		return 2
 	case err != nil:
 		log.Print(err)
+		if errors.As(err, &na) {
+			return 2
+		}
 		return 1
 	}
 	return 0

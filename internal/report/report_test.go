@@ -28,6 +28,12 @@ func fixtureReport(t *testing.T) Report {
 
 func fixtureReportWith(t *testing.T, opts analyze.Options) Report {
 	t.Helper()
+	snap, usage, w := fixture(t)
+	return Build(analyze.Analyze(snap, usage, w, opts), time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
+}
+
+func fixture(t *testing.T) (rbac.Snapshot, []rbac.Usage, rbac.Window) {
+	t.Helper()
 	snap, err := kube.ReadSnapshotFile("testdata/snapshot.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -43,8 +49,7 @@ func fixtureReportWith(t *testing.T, opts analyze.Options) Report {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		t.Fatal(err)
 	}
-	res := analyze.Analyze(snap, in.Usage, in.Window, opts)
-	return Build(res, time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
+	return snap, in.Usage, in.Window
 }
 
 func golden(t *testing.T, name string, got []byte) {

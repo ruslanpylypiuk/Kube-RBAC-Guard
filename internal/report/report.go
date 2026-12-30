@@ -256,16 +256,7 @@ func confidence(w rbac.Window, d analyze.Dating) []string {
 		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
 			analyze.Short(w.End.Sub(w.Start)), period(w.Start, w.End), Stamp(w.ObservedFrom))
 	}
-	if covered, unread, quiet := w.Coverage(); covered < w.End.Sub(w.Start) {
-		var lacks []string
-		if quiet > 0 {
-			lacks = append(lacks, "nothing was written for "+analyze.Short(quiet)+" (the API server was stopped or was not logging)")
-		}
-		if unread > 0 {
-			lacks = append(lacks, analyze.Short(unread)+" was not read")
-		}
-		first += " The log covers " + analyze.Short(covered) + " of it: " + strings.Join(lacks, " and ") + "."
-	}
+	first += uncovered(w)
 	dates := "A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable, and so does one whose ServiceAccount the log shows created in it. " +
 		"A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See " + changesDoc
 	if d != (analyze.Dating{}) {
@@ -279,6 +270,22 @@ func confidence(w rbac.Window, d analyze.Dating) []string {
 		dates,
 	}
 	return append(out, DataLoss(w)...)
+}
+
+// uncovered says how much of the window the log covers, if not all of it.
+func uncovered(w rbac.Window) string {
+	covered, unread, quiet := w.Coverage()
+	if covered >= w.End.Sub(w.Start) {
+		return ""
+	}
+	var lacks []string
+	if quiet > 0 {
+		lacks = append(lacks, "nothing was written for "+analyze.Short(quiet)+" (the API server was stopped or was not logging)")
+	}
+	if unread > 0 {
+		lacks = append(lacks, analyze.Short(unread)+" was not read")
+	}
+	return " The log covers " + analyze.Short(covered) + " of it: " + strings.Join(lacks, " and ") + "."
 }
 
 func apart(gap time.Duration) string {

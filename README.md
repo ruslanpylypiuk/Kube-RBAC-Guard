@@ -187,6 +187,7 @@ Every rule gets one verdict:
   <a href="#record-usage">Record usage</a> •
   <a href="#generate-a-report">Report</a> •
   <a href="#generate-least-privilege-roles">Generate roles</a> •
+  <a href="#check-a-pull-request">Check a pull request</a> •
   <a href="#run-it-in-your-cluster">Run in a cluster</a> •
   <a href="#test-locally">Test locally</a>
 </p>
@@ -200,6 +201,7 @@ kuberbacguard  collect  --audit-log /var/log/kubernetes/audit.log         # tail
 kuberbacguard  collect  --mode webhook --listen :8443 --tls-cert-file ...  # receive the audit webhook
 kuberbacguard  report   --format markdown                                  # or --format json
 kuberbacguard  generate --subject ServiceAccount:demo/excess --out plan.yaml  # its own least-privilege roles
+kuberbacguard  check    --after deploy/rbac/ --fail-on critical            # would this change refuse a recorded request?
 kuberbacguard  serve    --listen 127.0.0.1:8080                            # web UI, /api/v1/view and exceptions
 kuberbacguard  serve    --all-clusters --db postgres://krg_ui@db/krg       # the same for every cluster in one database
 ```
@@ -304,6 +306,20 @@ kind: "Role"
 ```
 
 The steps create first, check, take the identity out of its old bindings with patches that refuse a binding changed since the snapshot, check again, and delete bindings only once nothing breaks. No existing role is edited, so roles other identities use stay as they are. Kubernetes' own bindings, grants through a group and control-plane identities are left alone, each with the reason. See [phase 5 in the plan](docs/plan.md#phase-5-generated-least-privilege-roles) for what goes into the rules.
+
+&nbsp;
+
+----
+
+## Check a pull request
+
+`check` replays the recorded requests against changed RBAC manifests, so a role edit that would break a workload fails in CI and not in production.
+
+```bash
+kubectl kustomize deploy/prod | kuberbacguard check --cluster prod --db rbac.db --after - --fail-on critical
+```
+
+It exits with 1 if a recorded request would be refused, or if the change grants a new permission that is rated Critical, and with 2 if the log cannot tell. `--format markdown` writes a comment for the pull request. [Set it up in GitHub Actions](docs/guides/ci-gate.md)
 
 &nbsp;
 
@@ -509,6 +525,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 5.** Generated least-privilege Roles with `generate` and the web UI's "Generate roles" button
 - [x] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), a fleet overview as its landing screen (6.15), and the chart for it (6.16), all done ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view))
 - [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done: the collector records when it first read each rule and subject, and one that is new inside the window reads `Unobservable` by itself. `--idle` on `report` and `generate` judges it once it is older than the threshold, and the web UI says from which day it can be judged ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
+- [x] **Phase 8.** `check`, a gate for pull requests that change RBAC: it replays the recorded requests against the proposed manifests ([plan](docs/plan.md#phase-8-a-gate-for-rbac-changes))
 
 &nbsp;
 
@@ -525,7 +542,7 @@ Read it at [ruslanpylypiuk.github.io/Kube-RBAC-Guard](https://ruslanpylypiuk.git
 | [Audit sources and cursors](docs/internals/sources.md) | The log file, webhook and EKS sources: resuming, rotation, late records, and how a gap is recorded |
 | [The observation window](docs/internals/window.md) | Start and end, gaps and quiet time, object names, cluster identity, several collectors of one cluster |
 | [The store](docs/internals/store.md) | Schema, SQLite and Postgres, the flush transaction, merge rules, concurrency |
-| [Report, generated roles, and the web UI](docs/internals/report-generate-ui.md) | What `report`, `generate` and `serve` add on top of the analysis |
+| [Report, generated roles, and the web UI](docs/internals/report-generate-ui.md) | What `report`, `generate`, `check` and `serve` add on top of the analysis |
 | [Security model](docs/internals/security.md) | What the tool can read and store, credentials, the web UI, the chart's RBAC and network surface |
 | [Glossary](docs/glossary.md) | Window, cursor, gap, grant, and the other terms |
 | [Contributing](docs/contributing.md) | Building, test layout, Postgres and fuzz tests, end-to-end scripts, CI checks |

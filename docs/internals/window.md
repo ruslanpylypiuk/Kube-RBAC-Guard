@@ -37,7 +37,7 @@ The window counts what the collector read, and what each event turned into. `emi
 
 The counters are how the tool notices that its input is wrong. Two checks use them.
 
-- `report.NothingCounted` in [`internal/report/report.go`](../../internal/report/report.go) returns a message when events were seen and none was counted. `report`, `generate`, and the UI then refuse to produce verdicts. Without this check, a log with the decision annotation stripped would make every permission in the cluster read `Unused`.
+- `report.NothingCounted` in [`internal/report/report.go`](../../internal/report/report.go) returns a message when events were seen and none was counted. `report`, `check`, `generate`, and the UI then refuse to produce verdicts. Without this check, a log with the decision annotation stripped would make every permission in the cluster read `Unused`.
 - `report.Uncredited` adds a warning when more than half of the requests carried no authorizer decision.
 
 ## Gaps
@@ -135,7 +135,7 @@ Two things are not shared and are accepted as they are. The two stages of one re
 
 ## How readers narrow the window
 
-`report`, `generate`, and `mcp` analyze the whole stored window unless you pass `--idle`.
+`report`, `check`, `generate`, and `mcp` analyze the whole stored window unless you pass `--idle`.
 
 The web UI offers idle presets of 3, 7, and 30 days, and the three commands take any length. For either, `analyze.Recent` in [`internal/analyze/analyze.go`](../../internal/analyze/analyze.go) keeps only the usage last seen in the most recent stretch of covered time of that length, and moves the window's `Start` forward to match. It uses `Window.CoveredSince`, which walks back from the end and skips over gaps, so "the last 7 days" means seven days of covered log, not seven days on the calendar. The original start is kept in `ObservedFrom`.
 
