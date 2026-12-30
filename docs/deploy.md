@@ -84,6 +84,21 @@ gh attestation verify "$FILE" --repo ruslanpylypiuk/Kube-RBAC-Guard \
 
 `hack/release-binaries.sh <version> <directory>` builds the same archives from the tag's commit, with the Go version of the release.
 
+### The chart
+
+Releases after 0.4.0 list the chart in `checksums.txt` too, and it has a build provenance attestation. The file in the GitHub release and the one Helm pulls from GHCR are the same.
+
+```bash
+VERSION=0.5.0 # later than 0.4.0
+FILE=kuberbacguard-$VERSION.tgz
+WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
+helm pull oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version "$VERSION"
+gh attestation verify "$FILE" --repo ruslanpylypiuk/Kube-RBAC-Guard \
+  --signer-workflow "$WORKFLOW" --source-ref "refs/tags/v$VERSION"
+```
+
+To check it against `checksums.txt`, use the commands of [The binaries](#the-binaries) with this `FILE`.
+
 ## Upgrade the chart
 
 `helm upgrade --reuse-values` keeps every value of the release, the old chart's defaults among them. A value the new chart added takes its default there. A default the new chart changed stays as it was: `--reset-then-reuse-values` (Helm 3.14 or later) keeps only the values you set, and takes every other from the new chart. CI renders the chart over the values of each earlier release (`make chart-upgrade`).

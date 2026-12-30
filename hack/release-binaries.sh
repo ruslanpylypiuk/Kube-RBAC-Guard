@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds what a release attaches besides the chart into an empty directory:
-# an archive per platform, their checksums.txt, and the krew plugin manifest
-# with those checksums. The same commit gives the same bytes.
+# Builds what a release attaches into an empty directory: an archive per
+# platform, the krew plugin manifest with their checksums, the Helm chart, and
+# checksums.txt for all of them. The same commit gives the same bytes, the
+# chart only with Helm 4.
 #
 #   hack/release-binaries.sh <version> <directory>
 set -euo pipefail
@@ -49,5 +50,9 @@ if grep -n SHA256_ "$work/rbac-guard.yaml"; then
 	exit 1
 fi
 cp "$work/rbac-guard.yaml" "$out"
+
+cp -R charts/kuberbacguard "$work/chart"
+find "$work/chart" -exec touch -d "$stamp" {} +
+helm package "$work/chart" --destination "$out" >/dev/null
 (cd "$out" && sha256sum -- * >"$work/checksums.txt")
 mv "$work/checksums.txt" "$out"

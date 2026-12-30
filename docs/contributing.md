@@ -24,7 +24,7 @@ make build        # writes bin/kuberbacguard
 make image        # builds the container image kuberbacguard:dev
 ```
 
-`hack/release-binaries.sh 0.0.0 dist` builds the archives, the checksums, and the krew manifest that a release attaches, for every platform. CI runs it on a pull request that changes the release workflow.
+`hack/release-binaries.sh 0.0.0 dist` builds what a release attaches: the archives for every platform, the krew manifest, the chart, and the checksums. It needs Helm. CI runs it on a pull request that changes the release workflow.
 
 The sample cluster of `kuberbacguard demo` is in `cmd/kuberbacguard/demo`. Its audit log comes from a table in `hack/demo/audit.py`. After a change there, run `python3 hack/demo/audit.py > cmd/kuberbacguard/demo/audit.log`.
 
