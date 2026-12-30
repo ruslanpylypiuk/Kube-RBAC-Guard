@@ -62,7 +62,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: VERSION=${{ needs.check.outputs.version }}
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-      - run: helm package charts/kuberbacguard
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -148,6 +147,7 @@ jobs:
           go-version-file: go.mod
           # A release run restores no cache that another run could have written.
           cache: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: ./hack/release-binaries.sh "$VERSION" dist
         env:
           VERSION: ${{ needs.check.outputs.version }}
@@ -182,14 +182,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-      - run: helm package charts/kuberbacguard
-      - name: push the chart
-        run: |
-          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
-          helm push "kuberbacguard-$VERSION.tgz" "${CHARTS,,}"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: binaries
           path: dist
+      # The file that checksums.txt lists and the attestation names.
+      - name: push the chart
+        run: |
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          helm push "dist/kuberbacguard-$VERSION.tgz" "${CHARTS,,}"
       - name: create the GitHub release
-        run: gh release create "v$VERSION" "kuberbacguard-$VERSION.tgz" dist/* --verify-tag --generate-notes
+        run: gh release create "v$VERSION" dist/* --verify-tag --generate-notes
