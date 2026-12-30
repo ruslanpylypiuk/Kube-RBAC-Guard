@@ -27,6 +27,7 @@ nav:
       - How it works: how-it-works.md
   - Guides:
       - guides/README.md
+      - Check a setup: guides/doctor.md
       - Review a report: guides/review-a-report.md
       - Generate least-privilege roles: guides/generate-roles.md
       - Check a pull request: guides/ci-gate.md

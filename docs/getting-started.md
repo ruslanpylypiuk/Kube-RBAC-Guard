@@ -85,6 +85,8 @@ kuberbacguard demo --serve
 
 Try a generated role or an exception there. Everything is deleted when you stop it with Ctrl-C.
 
+When you go on to your own cluster, `kuberbacguard doctor` checks each part of the setup and says what is missing. [Record usage](#record-usage) has the command.
+
 ## Turn on the audit log
 
 The rest of this page is about your own cluster. You need one whose API server flags you control, such as kind, k3s, or kubeadm, and permission to `list` RBAC objects. On EKS, AWS writes the audit log for you. Follow the [EKS part of the deployment guide](deploy.md#eks) instead. To practise on your own machine, start with [a local cluster](#try-it-on-a-local-cluster).
@@ -114,6 +116,15 @@ kuberbacguard collect --audit-log /var/log/kubernetes/audit.log --cluster prod -
 ```
 
 Leave it running while people and workloads use the cluster. If you stop it, the next run resumes where it left off.
+
+After a few minutes, check that the log arrives and leaves nothing out. `doctor` takes the same flags, and the policy the API server runs with:
+
+```bash
+kuberbacguard doctor --audit-log /var/log/kubernetes/audit.log --cluster prod --db rbac.db \
+  --audit-policy-file /etc/kubernetes/audit-policy.yaml
+```
+
+It is on the `main` branch and not in version 0.4.0. [Check a setup](guides/doctor.md) explains each line it prints.
 
 > [!IMPORTANT]
 > Choose a time that covers your slowest cycle. A permission that only a monthly CronJob uses reads `Unused` after one week.

@@ -6,7 +6,7 @@ To report a vulnerability, follow [SECURITY.md](../../SECURITY.md). To verify a 
 
 ## What the tool can do in your cluster
 
-The tool never writes to the cluster. Every Kubernetes call it makes is a `list`.
+The tool never writes to the cluster. Every Kubernetes call it makes is a `list`, but for the two questions of [`doctor`](../guides/doctor.md), who am I and what may I do, which every authenticated user may ask and which store nothing.
 
 | Reads | Who | Why | Code |
 |---|---|---|---|

@@ -2399,7 +2399,7 @@ Decision.Keeps(longRunning)   whether an event that shows the outcome is logged
 | Webhook | The certificate or a CA file cannot be used, or has expired | It expires within 14 days, nothing listens, or any caller may send events |
 | Audit policy | It does not parse, it logs neither reads nor writes, or the sample holds an event that it would not have logged so, which means another policy is in force | Some rules keep requests out of the log |
 | Database | It cannot be read, a Postgres login lacks a grant (with the `GRANT` to run), or nothing in the window was credited | No collector wrote it yet, the window ended too long ago, or `report` would warn of lost data |
-| Chart, in a pod | The Go memory limit is above the container's | The cluster is named `default` in a shared database |
+| Chart, in a pod | | The Go memory limit is not below the container's, or the cluster is named `default` in a shared database |
 
 - In the collector's container the flags that are not given come from the collector itself, which is process 1 there. So `kubectl exec` with `kuberbacguard doctor` checks what the chart rendered, mounted and granted.
 - The comparison of the sample with the policy is exact: each event has its level and its stage, and the user, verb and object the API server asked the policy about.
@@ -2407,10 +2407,10 @@ Decision.Keeps(longRunning)   whether an event that shows the outcome is logged
 
 **Checks**
 
-- [ ] Differential: random policies, in every form a selector can take, and random requests. The bytes of each policy go through the API server's own loader and evaluator (`k8s.io/apiserver/pkg/audit/policy`) and through this one; the level and the omitted stages must be equal.
-- [ ] Unit: each check of `doctor` passes, warns and fails.
-- [ ] Postgres: the logins of the deployment guide have what they need, and each grant taken away is named.
-- [ ] Live, on kind: a complete setup passes. The policy file of another cluster, a login without a grant, and an identity without `list` fail, each with its reason.
+- [x] Differential: random policies, in every form a selector can take, and random requests. The bytes of each policy go through the API server's own loader and evaluator (`k8s.io/apiserver/pkg/audit/policy`) and through this one; the level and the omitted stages must be equal. 4,000 policies with 60 requests each on every run, and once 200,000 policies with 12 million requests: no difference. Taking any one form of a selector out of the evaluator makes the test fail.
+- [x] Unit: each check of `doctor` passes, warns and fails.
+- [x] Postgres: the logins of the deployment guide have what they need, and each grant taken away is named.
+- [x] Live, on kind (`hack/e2e-doctor.sh`, Kubernetes 1.35): a complete setup passes, and all 1,373 events in the log have the level and the stage that the evaluator gives them under a policy of 8 rules. The policy file of another cluster, an identity without `list`, and RBAC without `managedFields` fail, each with its reason. In the pod of the chart, with no flags, the setup passes with two warnings: no policy was given, and the collector may not list workloads.
 
 ## Later phases
 

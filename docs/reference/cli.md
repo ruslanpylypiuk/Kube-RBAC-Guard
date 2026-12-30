@@ -21,6 +21,35 @@ Report on a built-in sample cluster, or show it in the web UI with --serve. [See
 
 </div>
 
+## doctor
+
+Check that the cluster, the audit log, its policy and the database are ready, and explain what is not. [Check a setup](../guides/doctor.md) explains each check and lists the exit codes.
+
+<div class="kbg-flags" markdown>
+
+| Flag | Default | Description |
+|---|---|---|
+| `--audit-log string` | | **file mode.** Path of the API server audit log, of which the last 8 MiB are read |
+| `--audit-policy-file string` | | The audit policy the API server runs with (its `--audit-policy-file`), to check what it keeps out of the log |
+| `--cluster string` | `default` | Cluster name used by collect |
+| `--cluster-uid string` | | The cluster's identity, if collect was given one (default: the UID of ClusterRole cluster-admin) |
+| `--context string` | | Kubeconfig context |
+| `--db string` | `kuberbacguard.db` | Database of collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
+| `--db-password-file string` | | File holding the password of a `postgres://` `--db` (default: `PGPASSWORD`) |
+| `--eks-cluster string` | | **eks mode.** EKS cluster name; also the default `--cluster` |
+| `--insecure-http` | | **webhook mode.** The collector serves plain HTTP |
+| `--kubeconfig string` | | Kubeconfig (default: standard loading rules, then in-cluster) |
+| `--listen string` | `:8443` | **webhook mode.** Address the collector receives audit batches on |
+| `--log-group string` | | **eks mode.** Log group of the control-plane logs (default `/aws/eks/<eks-cluster>/cluster`) |
+| `--mode string` | | How the audit log is collected: file, webhook or eks, as in collect (default: file with `--audit-log`, eks with `--eks-cluster`) |
+| `--region string` | | **eks mode.** AWS region of the cluster (default: `AWS_REGION` or the profile's region) |
+| `--snapshot-file string` | | Check RBAC read from this file (`kubectl get roles,clusterroles,rolebindings,clusterrolebindings -A -o yaml --show-managed-fields`) instead of the API |
+| `--tls-cert-file string` | | **webhook mode.** TLS certificate (PEM) |
+| `--tls-client-ca-file string` | | **webhook mode.** CA (PEM) of the client certificates the collector accepts |
+| `--tls-key-file string` | | **webhook mode.** TLS private key (PEM) |
+
+</div>
+
 ## collect
 
 Read the audit log and record which permissions each subject used. [Turn on the audit log](../getting-started.md#turn-on-the-audit-log) and the [deployment guide](../deploy.md) show it in use.
