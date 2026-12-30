@@ -31,27 +31,67 @@ func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	format := fs.String("format", "markdown", "output format: json or markdown")
 	out := fs.String("out", "", "output file (default stdout)")
 	includeSystem := fs.Bool("include-system", false, "report control-plane subjects that are hidden by default")
+	failOn := fs.String("fail-on", "", "exit with 1 when Remove first lists a never-used permission rated critical, high or medium, or worse, and with 2 when there is no answer (default: never)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
+	}
+	level, err := parseLevel(*failOn)
+	if err != nil {
+		return usageError{"report", err}
 	}
 	if *format != "json" && *format != "markdown" {
 		return fmt.Errorf("report: --format must be json or markdown")
 	}
-	l, err := in.load(ctx, "report")
-	if err != nil {
+	gate := func(err error) error {
+		if err != nil && level > 0 {
+			return noAnswer{err}
+		}
 		return err
 	}
-	_, r := l.report(*includeSystem)
+	l, err := in.load(ctx, "report")
+	if err != nil {
+		return gate(err)
+	}
+	res, r := l.report(*includeSystem)
 
-	return writeOutput(*out, stdout, func(w io.Writer) error {
+	err = writeOutput(*out, stdout, func(w io.Writer) error {
 		if *format == "json" {
 			return report.WriteJSON(w, r)
 		}
 		return report.WriteMarkdown(w, r)
 	})
+	if err != nil || level == 0 {
+		return gate(err)
+	}
+	return failReport(res, level)
 }
 
-// inputs are the flags that report, generate and mcp share: where they read
+// failReport says whether a never-used permission of level or worse fails
+// the report, or why the report cannot tell.
+func failReport(res analyze.Result, level rbac.RiskLevel) error {
+	why := slices.Concat(res.Held, analyze.Unvouched(res.Window, res.Idle))
+	if s := report.Uncredited(res.Window); s != "" {
+		why = append(why, s)
+	}
+	if res.Untracked {
+		why = append(why, "the RBAC snapshot has no managedFields, so nothing reads Unused: write it with "+rbac.SnapshotCommand)
+	}
+	if len(why) > 0 {
+		return noAnswer{fmt.Errorf("report: --fail-on has no answer: %s", strings.Join(why, "; "))}
+	}
+	n := 0
+	for _, row := range res.Risks.Remove {
+		if row.Level >= level {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return fmt.Errorf("report: --fail-on %s: never-used permissions of that level or worse under Remove first: %d", strings.ToLower(level.String()), n)
+}
+
+// inputs are the flags that report, check, generate and mcp share: where they read
 // the usage, the exceptions and the RBAC snapshot from, and how much of the
 // window they judge by.
 type inputs struct {
