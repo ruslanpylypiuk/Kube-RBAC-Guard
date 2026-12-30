@@ -6,6 +6,7 @@ hack/chart-upgrade.sh fails for a value that is missing here. */}}
 {{- define "kuberbacguard.newValues" -}}
 {{- $_ := merge .Values (dict
   "publishSnapshot" false
+  "auditPolicy" (dict "configMap" (dict "name" "" "key" "policy.yaml"))
   "central" (dict "enabled" false)
   "database" (dict
     "url" ""
@@ -95,6 +96,9 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{/* A release that collects into database.url has mode webhook or eks. */}}
 {{- if and $central (or (ne .Values.mode "file") (ne .Values.cluster "default") .Values.publishSnapshot) -}}
 {{- fail "central.enabled renders no collector, so mode, cluster and publishSnapshot do not apply, and on a collector's release it would remove the collector: install the central page as a release of its own (docs/deploy.md#central-page)" -}}
+{{- end -}}
+{{- if and $central .Values.auditPolicy.configMap.name -}}
+{{- fail "central.enabled renders no collector: set auditPolicy.configMap.name on each cluster's own release, whose collector stores the policy for this page" -}}
 {{- end -}}
 {{- if $url -}}
 {{- if not (regexMatch "^postgres(ql)?://" $url) -}}
@@ -295,6 +299,9 @@ inject. */}}
     {{- if .Values.publishSnapshot }}
     - "--publish-snapshot"
     {{- end }}
+    {{- if .Values.auditPolicy.configMap.name }}
+    - "--audit-policy-file=/etc/kuberbacguard/audit-policy/policy.yaml"
+    {{- end }}
     - {{ printf "--metrics-listen=:%v" .Values.metrics.port | quote }}
     {{- if eq .Values.mode "file" }}
     - {{ printf "--audit-log=%s/%s" (trimSuffix "/" .Values.file.auditLogDir) .Values.file.auditLogFile | quote }}
@@ -376,6 +383,11 @@ inject. */}}
     {{- include "kuberbacguard.dbMounts" . | trim | nindent 4 }}
     - name: tmp
       mountPath: /tmp
+    {{- if .Values.auditPolicy.configMap.name }}
+    - name: audit-policy
+      mountPath: /etc/kuberbacguard/audit-policy
+      readOnly: true
+    {{- end }}
     {{- if eq .Values.mode "file" }}
     - name: audit
       mountPath: {{ .Values.file.auditLogDir }}
@@ -461,6 +473,16 @@ file and CA. The password reaches the pod only as this mounted Secret. */}}
 {{ include "kuberbacguard.dbVolumes" . | trim }}
 - name: tmp
   emptyDir: {}
+{{- with .Values.auditPolicy.configMap }}
+{{- if .name }}
+- name: audit-policy
+  configMap:
+    name: {{ .name }}
+    items:
+      - key: {{ .key }}
+        path: policy.yaml
+{{- end }}
+{{- end }}
 {{- if eq .Values.mode "file" }}
 - name: audit
   hostPath:

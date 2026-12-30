@@ -282,6 +282,23 @@ check "publishSnapshot with the UI adds nothing twice" publish_ok "${ha[@]}" --s
 check "publishSnapshot that is not a boolean is refused" \
 	bash -c "! helm template kbg '$CHART' --set-string publishSnapshot=true >/dev/null 2>&1"
 
+# auditPolicy.configMap: the collector alone reads the policy, in every mode, and
+# stores it for the UI.
+check "auditPolicy is off by default" \
+	test "$(for out in "$file" "$hook" "$eks" "$ui_none" "$pg_ha" "$pg_eks"; do grep -c -- audit-policy <<<"$out"; done | sort -u)" = 0
+policy_ok() { # helm args...
+	[[ $(helm template kbg "$CHART" --set auditPolicy.configMap.name=p --set auditPolicy.configMap.key=k --set ui.enabled=true "$@" |
+		yq -N -o=json -I=0 'select(.kind == "Deployment" or .kind == "DaemonSet") | .spec.template.spec | [.volumes[] | select(.name == "audit-policy") | .configMap,
+			(.containers[] | [.name, (.args[] | select(test("audit-policy"))), (.volumeMounts[] | select(.name == "audit-policy") | .mountPath + " " + (.readOnly | tostring))] | select(length > 1))] | select(length > 0)') == \
+	'[{"name":"p","items":[{"key":"k","path":"policy.yaml"}]},["collect","--audit-policy-file=/etc/kuberbacguard/audit-policy/policy.yaml","/etc/kuberbacguard/audit-policy true"]]' ]]
+}
+check "auditPolicy.configMap reaches the collector alone: file" policy_ok --set mode=file
+check "auditPolicy.configMap reaches the collector alone: webhook" policy_ok --set mode=webhook --set webhook.insecureHTTP=true
+check "auditPolicy.configMap reaches the collector alone: webhook HA on Postgres" policy_ok "${ha[@]}"
+check "auditPolicy.configMap reaches the collector alone: eks" policy_ok --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2
+check "an unknown key under auditPolicy is refused" \
+	bash -c "! helm template kbg '$CHART' --set auditPolicy.name=p >/dev/null 2>&1"
+
 # central.enabled: only the UI, its Service and its NetworkPolicy. It serves
 # every cluster from the database and holds no login to the cluster it is in.
 central=(--set central.enabled=true "${pg[@]}")
@@ -313,6 +330,8 @@ check "the central page is refused on a collector's release" bash -c "for set in
 	mode=eks,eks.clusterName=demo,eks.region=us-west-2 cluster=prod publishSnapshot=true; do
 	helm template central '$CHART' ${central[*]} --set \"\$set\" 2>&1 | grep -q 'install the central page as a release of its own' || exit 1
 done"
+check "auditPolicy on the central page is refused" \
+	bash -c "helm template central '$CHART' ${central[*]} --set auditPolicy.configMap.name=p 2>&1 | grep -q \"set auditPolicy.configMap.name on each cluster's own release\""
 
 # NOTES print the scheme the webhook serves. The inner bash expands $1.
 notes() { KUBECONFIG=/dev/null helm install kbg "$CHART" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }

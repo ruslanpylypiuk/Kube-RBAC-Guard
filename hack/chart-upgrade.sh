@@ -31,6 +31,7 @@ modes=(
 	"webhook-http:$http"
 	"eks:$eks"
 	"webhook, publishSnapshot:$http --set publishSnapshot=true"
+	"webhook, auditPolicy:$http --set auditPolicy.configMap.name=p"
 	"webhook, to Postgres:$http $pg"
 	"webhook, to Postgres, 2 replicas:$http $pg --set webhook.replicas=2"
 	"eks, to Postgres:$eks $pg"

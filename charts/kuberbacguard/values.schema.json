@@ -10,6 +10,17 @@
     "cluster": {"type": "string", "minLength": 1},
     "extraArgs": {"type": "array", "items": {"type": "string"}},
     "publishSnapshot": {"type": "boolean"},
+    "auditPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"name": {"type": "string"}, "key": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
     "central": {
       "type": "object",
       "additionalProperties": false,
