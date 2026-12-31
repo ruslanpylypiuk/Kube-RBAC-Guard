@@ -205,6 +205,38 @@ While such a part is in the window, the report's `dating` holds the time of the 
 
 Each can read `Unused` before it had a whole window to be used. Every report says so in a confidence line. No creation in the log is never proof that a ServiceAccount is old.
 
+### Workloads that did not run
+
+A window says little of a program that did not run in it. The cluster knows which those are, so `newDoubts` in [`internal/analyze/workloads.go`](../../internal/analyze/workloads.go) asks the CronJobs, Jobs, Deployments, StatefulSets and DaemonSets that run as a ServiceAccount.
+
+| The ServiceAccount has | What it did not use in the window |
+|---|---|
+| A CronJob that runs less often than the window is long | Reads `Unobservable` |
+| A CronJob that is suspended, or a suspended Job without an owner | Reads `Unobservable` |
+| A CronJob that did not run in the window, or never ran | Reads `Unobservable` |
+| Workloads scaled to zero, and none that runs | Reads `Unobservable` |
+| A workload that runs, whose pods all started before the window | Reads `Unused`, with a note: calls it makes only at startup are not in the window. Restart it, and look again before you act |
+| A workload scaled to zero beside one that runs | Reads `Unused`, with a note that names the one at zero |
+
+The window here is the one that is judged: with `--idle 168h`, the last 7 days. The reason names the workload, and holds for every unused permission of the ServiceAccount, as [the date of a grant](#when-a-grant-last-changed) does. So a plan keeps the binding, `check` lists what it takes away as something the log cannot vouch for, and the web UI proposes nothing for it.
+
+These rules only add doubt. A ServiceAccount without a workload is judged as before. A workload that was not listed takes no reason away.
+
+**Groups.** Every ServiceAccount is in `system:serviceaccounts`, in `system:serviceaccounts:<namespace>`, and in `system:authenticated`. What those hold and nobody used gets the reason too, and it names the member.
+
+**How often a CronJob runs** is the longest pause between two runs of its schedule (`pause` in [`schedule.go`](../../internal/analyze/schedule.go)). It is found by walking four years of the schedule, parsed by the library that the CronJob controller uses. A schedule that never comes, such as February 30, gives the reason as well.
+
+**Whether it ran** is known from `status.lastScheduleTime`, which holds only the last run. If that one is after the log's end, or in a stretch that went unread, an earlier run counts only when a stretch that was read is at least as long as the longest pause, and the CronJob existed for all of it (`ranIn`).
+
+**What it takes.** `list` on `cronjobs`, `deployments`, `statefulsets` and `daemonsets`, beside pods, ReplicaSets and Jobs. Without one of the four, the rest is used. Without pods, ReplicaSets or Jobs, or with `--snapshot-file`, no workload is known. A confidence line, and a note in each plan that takes something away, say which kinds are missing.
+
+What the rules do not see:
+
+- Only the workloads of now are known. One that was at zero for most of the window and runs again, or a CronJob that was deleted, leaves no trace.
+- A workload of another kind, such as an Argo Rollout, is known by its pods. Without pods it is not known.
+- A CronJob that ran did not take every path of its code. What another run may need reads `Unused`.
+- A rule with a wildcard that was used in part reads `Used`. Only its suggestion goes, and the row does not say why.
+
 ### Rules about the whole window
 
 Two reasons apply to every grant in the cluster. Both use `Window.Coverage`, which splits the window into covered, unread, and quiet time ([Gaps](window.md#gaps)).
@@ -302,7 +334,7 @@ The rules above remove the doubts the tool can detect. These are the ones it can
 
 | Limit | What the tool does |
 |---|---|
-| A permission used less often than the window is long, such as by a monthly CronJob | The first confidence line of every report states the window's length and this exact risk. Use an exception for a known rare use |
+| A permission used less often than the window is long, by a person, by a script outside the cluster, or on a path of the code that is rarely taken | The first confidence line of every report states the window's length and this exact risk. Use an exception for a known rare use. For a CronJob there is [a rule](#workloads-that-did-not-run) |
 | The audit policy skips some requests on a self-managed cluster, and was not given | A confidence line states that the policy must log every request at Metadata level, and how to [give it](#requests-the-audit-policy-leaves-out). Only the EKS policy is in `platformRows` |
 | The audit policy was given for a later part of the window only | A confidence line says since when it is known |
 | A subject may act as anyone by a wildcard (`*` on `*`, as a GitOps controller has), and the policy leaves out its requests | A confidence line names the subject. No verdict of others changes: every permission in the cluster would be in doubt |

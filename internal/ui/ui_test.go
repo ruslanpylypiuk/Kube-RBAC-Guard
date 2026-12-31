@@ -23,7 +23,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
@@ -71,7 +70,7 @@ func get(h http.Handler, target string, hdr ...string) *httptest.ResponseRecorde
 // inputsWith are inputs of an hour's window without grants, collected with
 // object names recorded, in which every event counted.
 func inputsWith(eventsSeen int64) Inputs {
-	return Inputs{Cluster: "kind", Workloads: []kube.Workload{}, At: t0,
+	return Inputs{Cluster: "kind", At: t0,
 		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0.Add(-time.Hour), End: t0, EventsSeen: eventsSeen, EventsCounted: eventsSeen,
 			NamedResources: []rbac.NamedResource{{Resource: "secrets"}}})}
 }
@@ -420,8 +419,8 @@ func loader(t *testing.T, db string) *Loader {
 	return &Loader{
 		DB: db, Cluster: "kind",
 		Snapshot: func(context.Context) (rbac.Snapshot, error) { return snap, nil },
-		Workloads: func(context.Context) ([]kube.Workload, error) {
-			return []kube.Workload{{Namespace: "demo", Kind: "Pod", Name: "target", ServiceAccount: "excess", Pods: []string{"target"}}}, nil
+		Workloads: func(context.Context) (rbac.Workloads, error) {
+			return rbac.Workloads{Read: true, Items: []rbac.Workload{{Namespace: "demo", Kind: "Pod", Name: "target", ServiceAccount: "excess", Pods: []string{"target"}}}}, nil
 		},
 		Now:  func() time.Time { return t0 },
 		Logf: t.Logf,
@@ -546,7 +545,9 @@ func TestLoaderBuildsTheView(t *testing.T) {
 	}
 
 	// Without workloads the view still loads.
-	l.Workloads = func(context.Context) ([]kube.Workload, error) { return nil, errors.New("pods is forbidden") }
+	l.Workloads = func(context.Context) (rbac.Workloads, error) {
+		return rbac.Workloads{}, errors.New("pods is forbidden")
+	}
 	if v, err := load(l, 0); err != nil || v.Workloads == nil || len(v.Workloads) != 0 || len(v.Report.Subjects) != 2 {
 		t.Fatalf("view without workloads: %v %+v", err, v.Workloads)
 	}
@@ -706,7 +707,7 @@ func TestHealth(t *testing.T) {
 // the page can put them in front.
 func TestViewListsDataLoss(t *testing.T) {
 	in := inputsWith(2)
-	if v := in.View(0); len(v.DataLoss) != 0 || len(v.Report.Confidence) != 4 {
+	if v := in.View(0); len(v.DataLoss) != 0 || len(v.Report.Confidence) != 5 {
 		t.Fatalf("a full window: data loss %q", v.DataLoss)
 	}
 	// A gap older than the idle threshold no longer touches what is analysed.
@@ -723,7 +724,7 @@ func TestViewListsDataLoss(t *testing.T) {
 		!strings.HasPrefix(v.DataLoss[2], "4 webhook deliveries") {
 		t.Fatalf("data loss %q", v.DataLoss)
 	}
-	if !slices.Equal(v.Report.Confidence[4:], v.DataLoss) {
+	if !slices.Equal(v.Report.Confidence[5:], v.DataLoss) {
 		t.Errorf("the confidence lines do not end with the data loss: %q", v.Report.Confidence)
 	}
 }

@@ -41,7 +41,7 @@ func publishing(cs *fake.Clientset, logged *[]string) Config {
 	return Config{Cluster: "kind", SourceID: "test", FlushInterval: time.Hour, Identity: kube.Identity,
 		Logf:      func(format string, args ...any) { *logged = append(*logged, fmt.Sprintf(format, args...)) },
 		Snapshot:  func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) },
-		Workloads: func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }}
+		Workloads: func(ctx context.Context) (rbac.Workloads, error) { return kube.ListWorkloads(ctx, cs) }}
 }
 
 // until is a source that has no events and ends when done says so.
@@ -68,7 +68,7 @@ func TestCollectorPublishesAtStartAndAtEachRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, found := stored(t, st)
-	if !found || len(first.RBAC.ClusterRoles) != 1 || !first.WorkloadsRead || len(first.Workloads) != 1 || first.Workloads[0].ServiceAccount != "excess" {
+	if !found || len(first.RBAC.ClusterRoles) != 1 || !first.Workloads.Read || len(first.Workloads.Items) != 1 || first.Workloads.Items[0].ServiceAccount != "excess" {
 		t.Fatalf("stored at start: %v %+v", found, first)
 	}
 	if _, w := result(t, st); w.ClusterUID != "uid-a" {
@@ -109,15 +109,51 @@ func TestCollectorPublishesRBACWithoutWorkloads(t *testing.T) {
 	st := openStore(t, t.TempDir())
 	var logged []string
 	cfg := publishing(fake.NewClientset(clusterAdmin("uid-a")), &logged)
-	cfg.Workloads = func(context.Context) ([]kube.Workload, error) { return nil, errors.New("forbidden") }
+	cfg.Workloads = func(context.Context) (rbac.Workloads, error) { return rbac.Workloads{}, errors.New("forbidden") }
 	if err := New(cfg, st).Run(context.Background(), replay{}); err != nil {
 		t.Fatal(err)
 	}
-	if s, found := stored(t, st); !found || len(s.RBAC.ClusterRoles) != 1 || s.WorkloadsRead {
-		t.Errorf("stored %v %+v, want the RBAC and WorkloadsRead false", found, s)
+	if s, found := stored(t, st); !found || len(s.RBAC.ClusterRoles) != 1 || s.Workloads.Read {
+		t.Errorf("stored %v %+v, want the RBAC and no workloads read", found, s)
 	}
 	if !slices.Contains(logged, "workloads unavailable, storing the RBAC snapshot without them: forbidden") {
 		t.Errorf("logged %q", logged)
+	}
+}
+
+// A login of an older chart may not list some kinds. The collector stores
+// which, and logs them once, not at every read.
+func TestCollectorSaysWhichWorkloadsItMayNotList(t *testing.T) {
+	st := openStore(t, t.TempDir())
+	var logged []string
+	cfg := publishing(fake.NewClientset(clusterAdmin("uid-a")), &logged)
+	reads := 0
+	cfg.Workloads = func(context.Context) (rbac.Workloads, error) {
+		reads++
+		return rbac.Workloads{Read: true, Unlisted: []string{"cronjobs", "deployments"}}, nil
+	}
+	cfg.SnapshotRefresh = 5 * time.Millisecond
+	first := time.Time{}
+	if err := New(cfg, st).Run(context.Background(), until(func() bool {
+		s, _ := stored(t, st)
+		if first.IsZero() {
+			first = s.CheckedAt
+		}
+		return s.CheckedAt.After(first)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := stored(t, st); !s.Workloads.Read || !slices.Equal(s.Workloads.Unlisted, []string{"cronjobs", "deployments"}) {
+		t.Errorf("stored %+v", s.Workloads)
+	}
+	said := 0
+	for _, l := range logged {
+		if strings.HasPrefix(l, "this login may not list cronjobs, deployments, so") {
+			said++
+		}
+	}
+	if said != 1 || reads < 2 {
+		t.Errorf("%d reads logged it %d times: %q", reads, said, logged)
 	}
 }
 

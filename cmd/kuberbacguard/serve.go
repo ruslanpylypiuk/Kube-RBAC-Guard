@@ -161,7 +161,7 @@ func runServe(ctx context.Context, args []string) error {
 				return fmt.Errorf("serve: no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", err)
 			}
 			l.Snapshot = func(ctx context.Context) (rbac.Snapshot, error) { return kube.LoadSnapshot(ctx, cs) }
-			l.Workloads = func(ctx context.Context) ([]kube.Workload, error) { return kube.ListWorkloads(ctx, cs) }
+			l.Workloads = func(ctx context.Context) (rbac.Workloads, error) { return kube.ListWorkloads(ctx, cs) }
 		}
 		handler = (&ui.Server{Config: cfg, Cluster: *cluster, Fetch: l.Fetch,
 			Exceptions: &ui.Exceptions{DB: *db, Cluster: *cluster, PasswordFile: *dbPasswordFile}}).Handler()

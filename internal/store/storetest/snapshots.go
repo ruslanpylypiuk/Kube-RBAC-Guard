@@ -15,7 +15,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/store"
@@ -47,9 +46,13 @@ func clusterSnapshot(cluster, verb string) store.Snapshot {
 			ClusterRoleBindings: []rbacv1.ClusterRoleBinding{{ObjectMeta: meta("", "admins"),
 				RoleRef: rbacv1.RoleRef{Kind: rbac.KindClusterRole, Name: "cluster-admin"}, Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, Name: "ops"}}}},
 		},
-		Workloads: []kube.Workload{{Namespace: "demo", Kind: "Deployment", Name: "excess", ServiceAccount: "excess", Pods: []string{"excess-1", "excess-2"}},
-			{Namespace: "demo", Kind: "Pod", Name: "target", Pods: []string{"target"}}},
-		WorkloadsRead: true,
+		Workloads: rbac.Workloads{Read: true, Unlisted: []string{"daemonsets"}, Items: []rbac.Workload{
+			{Namespace: "demo", Kind: "Deployment", Name: "excess", ServiceAccount: "excess", Pods: []string{"excess-1", "excess-2"},
+				Started: time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC), Replicas: new(int32(2))},
+			{Namespace: "demo", Kind: "Deployment", Name: "off", ServiceAccount: "off", Pods: []string{}, Replicas: new(int32(0))},
+			{Namespace: "demo", Kind: "CronJob", Name: "report", ServiceAccount: "report", Pods: []string{}, Suspended: true, Schedule: "0 3 1 * *",
+				Created: time.Date(2026, 6, 2, 8, 0, 0, 0, time.UTC), LastRun: time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)},
+			{Namespace: "demo", Kind: "Pod", Name: "target", Pods: []string{"target"}}}},
 	}
 }
 
@@ -101,7 +104,7 @@ func SnapshotRoundTrips(t *testing.T, newDB NewDB) {
 	target := newDB(t)
 	s := open(t, target)
 	want, other := clusterSnapshot("kind", "get"), clusterSnapshot("Prod", "list")
-	other.Workloads, other.WorkloadsRead = nil, false
+	other.Workloads = rbac.Workloads{}
 	put(t, s, want, time.Now())
 	put(t, s, other, time.Now())
 	for _, want := range []store.Snapshot{want, other} {
@@ -148,11 +151,12 @@ func UnchangedSnapshotMovesItsCheck(t *testing.T, newDB NewDB) {
 		t.Errorf("a new grant: taken at %v, checked at %v, was %v\n got %+v\nwant %+v", last.TakenAt, last.CheckedAt, first.TakenAt, last.Snapshot, granted)
 	}
 
-	gone, unlisted, none := granted, granted, granted
-	gone.Workloads = gone.Workloads[:1]
-	unlisted.Workloads, unlisted.WorkloadsRead = nil, false
-	none.Workloads = nil
-	for i, changed := range []store.Snapshot{gone, unlisted, none} {
+	gone, unread, none, listed := granted, granted, granted, granted
+	gone.Workloads.Items = gone.Workloads.Items[:1]
+	unread.Workloads = rbac.Workloads{}
+	none.Workloads.Items = nil
+	listed.Workloads.Unlisted = nil
+	for i, changed := range []store.Snapshot{gone, unread, none, listed} {
 		put(t, s, changed, start.Add(time.Duration(i+4)*5*time.Minute))
 		got, _ := snapshotOf(t, target, "kind")
 		if !got.TakenAt.Equal(last.TakenAt) || !got.CheckedAt.After(last.CheckedAt) || !reflect.DeepEqual(got.Snapshot, changed) {

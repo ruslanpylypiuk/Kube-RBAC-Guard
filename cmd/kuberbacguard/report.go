@@ -6,10 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
@@ -22,8 +26,12 @@ import (
 // and the time they read RBAC at; tests replace it.
 var now = time.Now
 
-// loadSnapshot reads RBAC from the API; tests replace it.
-var loadSnapshot = kube.LoadSnapshot
+// loadSnapshot reads RBAC from the API, and listWorkloads the workloads;
+// tests replace them.
+var (
+	loadSnapshot  = kube.LoadSnapshot
+	listWorkloads = kube.ListWorkloads
+)
 
 func runReport(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
@@ -162,6 +170,8 @@ type loaded struct {
 	exceptions []rbac.Exception
 	// dates are since when snap grants what it grants.
 	dates *rbac.History
+	// workloads were read with snap, or not at all.
+	workloads rbac.Workloads
 	// hold says why nothing may be proposed: the log ends too long before
 	// RBAC was read.
 	hold []string
@@ -175,7 +185,7 @@ type loaded struct {
 }
 
 func (l loaded) options() analyze.Options {
-	return analyze.Options{Exceptions: l.exceptions, Idle: l.idle, Hold: l.hold, Dates: l.dates}
+	return analyze.Options{Exceptions: l.exceptions, Idle: l.idle, Hold: l.hold, Dates: l.dates, Workloads: l.workloads}
 }
 
 // report analyzes what was loaded and arranges it as report writes it.
@@ -218,7 +228,7 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	defer st.Close()
 	var readAt time.Time
 	d, err := store.UsageAfter(ctx, st, *in.cluster, func(ctx context.Context) (r store.CurrentRBAC, err error) {
-		r, readAt, err = in.readRBAC(ctx, st)
+		r, l.workloads, readAt, err = in.readRBAC(ctx, st)
 		l.snap, l.fromFile = r.Snapshot, r.FromFile
 		return r, err
 	})
@@ -248,40 +258,62 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	return l, nil
 }
 
-// readRBAC returns the RBAC snapshot and when it was read from the API. That
-// is zero for a file, which has no such time: the report says so instead.
-func (in inputs) readRBAC(ctx context.Context, st store.Reader) (r store.CurrentRBAC, readAt time.Time, err error) {
+// readRBAC returns the RBAC snapshot, the workloads read with it, and when it
+// was read from the API. That is zero for a file, which has no such time: the
+// report says so instead.
+func (in inputs) readRBAC(ctx context.Context, st store.Reader) (r store.CurrentRBAC, workloads rbac.Workloads, readAt time.Time, err error) {
 	switch {
 	case *in.snapshotFile != "":
 		r.FromFile = true
 		r.Snapshot, err = kube.ReadSnapshotFile(*in.snapshotFile)
 	case *in.rbac == "stored":
-		r.Snapshot, r.CheckedAt, err = in.storedRBAC(ctx, st)
-		readAt = r.CheckedAt
+		var s store.StoredSnapshot
+		s, err = in.storedRBAC(ctx, st)
+		r.Snapshot, r.CheckedAt, workloads, readAt = s.RBAC, s.CheckedAt, s.Workloads, s.CheckedAt
 	default:
 		cs, cerr := kube.Client(*in.kubeconfig, *in.kubeContext)
 		if cerr != nil {
-			return r, readAt, fmt.Errorf("no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cerr)
+			return r, workloads, readAt, fmt.Errorf("no Kubernetes API to read RBAC from (%w); pass --snapshot-file to read it from a file", cerr)
 		}
-		r.Snapshot, err = loadSnapshot(ctx, cs)
+		r.Snapshot, workloads, err = readCluster(ctx, cs)
 		readAt = now()
 	}
 	if err != nil {
 		err = fmt.Errorf("read RBAC snapshot: %w", err)
 	}
-	return r, readAt, err
+	return r, workloads, readAt, err
 }
 
-// storedRBAC returns the RBAC the cluster's collector stored, and when it was
+// readCluster reads the RBAC and the workloads from the API at once. The
+// verdicts can do without the workloads, and then say so.
+func readCluster(ctx context.Context, cs kubernetes.Interface) (rbac.Snapshot, rbac.Workloads, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var workloads rbac.Workloads
+	var werr error
+	var wg sync.WaitGroup
+	wg.Go(func() { workloads, werr = listWorkloads(ctx, cs) })
+	snap, err := loadSnapshot(ctx, cs)
+	if err != nil {
+		cancel()
+	}
+	wg.Wait()
+	if err == nil && werr != nil {
+		log.Printf("verdicts without workloads: %v", werr)
+	}
+	return snap, workloads, err
+}
+
+// storedRBAC returns the RBAC the cluster's collector stored, with when it was
 // last read from the API. It refuses one older than --max-rbac-age, since
 // the grants may have changed. The database says how old it is, so this
 // machine's clock does not matter.
-func (in inputs) storedRBAC(ctx context.Context, st store.Reader) (rbac.Snapshot, time.Time, error) {
+func (in inputs) storedRBAC(ctx context.Context, st store.Reader) (store.StoredSnapshot, error) {
 	s, found, err := st.Snapshot(ctx, *in.cluster)
 	if err == nil {
 		err = in.checkStored(found, s.CheckedAt, s.Age)
 	}
-	return s.RBAC, s.CheckedAt, err
+	return s, err
 }
 
 // checkStored says why stored RBAC last read from the API at checkedAt, age

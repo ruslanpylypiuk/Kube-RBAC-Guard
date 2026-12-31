@@ -245,7 +245,7 @@ kuberbacguard doctor --audit-log /var/log/kubernetes/audit.log --cluster prod --
 
 If your policy leaves requests out on purpose, give it to `collect` as well, with `--audit-policy-file`. What it may hide then reads Unobservable, not Unused. [A policy that leaves requests out](docs/deploy.md#a-policy-that-leaves-requests-out)
 
-Pick a window that covers your slowest cycle. A permission used only by a monthly CronJob shows as Unused in a one-week window.
+Pick a window that covers your slowest cycle. What the ServiceAccount of a monthly CronJob did not use in a one-week window reads Unobservable, if the login may list CronJobs. A person or a script that needs a permission once a month leaves no such trace, and it reads Unused.
 
 &nbsp;
 

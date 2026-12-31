@@ -1,12 +1,15 @@
 package store
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +17,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -33,7 +35,7 @@ func eachStore(t *testing.T, test func(t *testing.T, target string, w Writer, db
 }
 
 func oneRole(name string) Snapshot {
-	return Snapshot{Cluster: "kind", WorkloadsRead: true,
+	return Snapshot{Cluster: "kind", Workloads: rbac.Workloads{Read: true},
 		RBAC: rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{{ObjectMeta: metav1.ObjectMeta{Name: name}}}}}
 }
 
@@ -67,7 +69,7 @@ func TestUnchangedSnapshotKeepsItsBody(t *testing.T) {
 		put := func(name string, pods ...string) (body []byte) {
 			t.Helper()
 			s := oneRole(name)
-			s.Workloads = []kube.Workload{{Namespace: "demo", Kind: "CronJob", Name: "nightly", Pods: pods}}
+			s.Workloads.Items = []rbac.Workload{{Namespace: "demo", Kind: "CronJob", Name: "nightly", Pods: pods}}
 			if err := publish(w, s, "uid-a", time.Now()); err != nil {
 				t.Fatal(err)
 			}
@@ -88,6 +90,52 @@ func TestUnchangedSnapshotKeepsItsBody(t *testing.T) {
 		}
 		if got := put("b", "nightly-2"); len(got) == sha256.Size {
 			t.Error("storing another role kept the old RBAC")
+		}
+	})
+}
+
+// What a 0.4.0 collector stored says nothing of the kinds it did not list, so
+// they read as not listed. A 0.4.0 reader takes what this version stores: it
+// decodes the column as it did, into the fields it knows.
+func TestWorkloadsOfAnotherVersion(t *testing.T) {
+	eachStore(t, func(t *testing.T, target string, w Writer, db *sql.DB) {
+		s := oneRole("a")
+		s.Workloads.Items = []rbac.Workload{{Namespace: "demo", Kind: "CronJob", Name: "nightly", ServiceAccount: "app", Pods: []string{}, Schedule: "@daily", Suspended: true}}
+		if err := publish(w, s, "uid-a", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var body []byte
+		if err := db.QueryRow(`SELECT workloads FROM snapshots`).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		type workload040 struct {
+			Namespace      string   `json:"namespace"`
+			Kind           string   `json:"kind"`
+			Name           string   `json:"name"`
+			ServiceAccount string   `json:"serviceAccount"`
+			Pods           []string `json:"pods"`
+		}
+		z, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var old []workload040
+		dec := json.NewDecoder(z)
+		if err := errors.Join(dec.Decode(&old), atEnd(dec)); err != nil || len(old) != 1 || old[0].ServiceAccount != "app" || old[0].Pods == nil {
+			t.Errorf("0.4.0 reads %+v, %v", old, err)
+		}
+
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		if err := errors.Join(json.NewEncoder(zw).Encode([]workload040{{"demo", "CronJob", "nightly", "app", []string{"nightly-1"}}}), zw.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE snapshots SET workloads = $1`, b.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := read(t, target)
+		if err != nil || !got.Workloads.Read || !slices.Equal(got.Workloads.Unlisted, rbac.WorkloadKinds) || len(got.Workloads.Items) != 1 || got.Workloads.Items[0].Pods[0] != "nightly-1" {
+			t.Errorf("a 0.4.0 row reads %+v, %v; want its workload, and every kind unlisted", got.Workloads, err)
 		}
 	})
 }

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auth"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
@@ -32,7 +32,7 @@ func grown(t *testing.T, end, added time.Time) Inputs {
 	}
 	used := use(rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "excess"}, "get", "pods", "demo")
 	used.FirstSeen, used.LastSeen = end, end
-	return Inputs{Cluster: "kind", Snapshot: is, Dates: &h, Usage: []rbac.Usage{used}, Workloads: []kube.Workload{}, At: end,
+	return Inputs{Cluster: "kind", Snapshot: is, Dates: &h, Usage: []rbac.Usage{used}, At: end,
 		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: start, End: end, EventsSeen: 2, EventsCounted: 2})}
 }
 
@@ -166,6 +166,48 @@ out({ news, fresh: M.buildModel(view, '7d').nodes.find(n => n.name === 'excess')
 out(text('', M.newOf(p[3]), now).replace(M.dateText(now), 'today'));`, &text)
 	if want := "First read 2h 14m ago. Can be judged from today at the earliest, with the 1 week threshold."; text != want {
 		t.Errorf("text %q, want %q", text, want)
+	}
+}
+
+// A CronJob that did not run in the window takes its ServiceAccount's
+// permissions out of what the page counts as unused and as new, out of the
+// plan, and has no node on the map, which shows pods.
+func TestModelWorkloadThatDidNotRun(t *testing.T) {
+	end := time.Now().Truncate(time.Second)
+	in := grown(t, end, end.Add(-2*time.Hour))
+	web := rbac.Workload{Namespace: "demo", Kind: "Deployment", Name: "web", ServiceAccount: "excess", Pods: []string{"web-1"}, Started: end.Add(-39 * day), Replicas: new(int32(1))}
+	report := rbac.Workload{Namespace: "demo", Kind: "CronJob", Name: "report", ServiceAccount: "excess", Schedule: "0 3 1 * *", LastRun: end.Add(-41 * day), Created: end.Add(-300 * day)}
+	for _, tc := range []struct {
+		workloads            []rbac.Workload
+		unused, fresh, young int
+		plan                 string
+	}{
+		{[]rbac.Workload{web}, 2, 1, 1, ""},
+		{[]rbac.Workload{web, report}, 0, 0, 0, "its CronJob demo/report did not run in the window: it last ran at "},
+	} {
+		in.Workloads = rbac.Workloads{Read: true, Items: tc.workloads}
+		v := in.View(0)
+		if len(v.Workloads) != 1 || v.Workloads[0].Name != "web" || !v.WorkloadsRead {
+			t.Errorf("%d workloads: the map has %+v, read %v", len(tc.workloads), v.Workloads, v.WorkloadsRead)
+		}
+		var got struct{ Unused, Fresh int }
+		runModel(t, v, `const s = M.buildModel(view, '').nodes.find(n => n.name === 'web' || n.name === 'excess').stats; out({ unused: s.unused, fresh: s.fresh });`, &got)
+		young := 0
+		for _, c := range v.Report.Confidence {
+			if strings.HasPrefix(c, "1 permission reads Unobservable because its role, binding") {
+				young++
+			}
+		}
+		if got.Unused != tc.unused || got.Fresh != tc.fresh || young != tc.young {
+			t.Errorf("%d workloads: the page counts %+v, the report %d new; want %d, %d and %d", len(tc.workloads), got, young, tc.unused, tc.fresh, tc.young)
+		}
+		s, _ := newServer(auth.None{}, static(in))
+		if body := get(s.Handler(), planURL(excessSA.String(), "")).Body.String(); !strings.Contains(body, tc.plan) || tc.plan != "" && strings.Contains(body, "kubectl patch") {
+			t.Errorf("%d workloads: the plan does not say %q, or takes something away:\n%s", len(tc.workloads), tc.plan, body)
+		}
+		if body := get(s.Handler(), planURL(excessSA.String(), "7d")).Body.String(); strings.Contains(body, "its CronJob demo/report runs less often than the window") != (tc.plan != "") {
+			t.Errorf("%d workloads, idle 7d: the plan does not go by the threshold:\n%s", len(tc.workloads), body)
+		}
 	}
 }
 

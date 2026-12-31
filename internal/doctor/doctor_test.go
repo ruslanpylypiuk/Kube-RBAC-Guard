@@ -100,8 +100,8 @@ func TestCluster(t *testing.T) {
 	if len(checks) != 2 || uid != "" {
 		t.Errorf("RBAC that may not be listed gives %+v and identity %q", checks, uid)
 	}
-	checks, _ = Cluster(ctx, api(both, "pods", "jobs"))
-	expect(t, checks, "permissions", Warn, "not pods, jobs")
+	checks, _ = Cluster(ctx, api(both, "pods", "cronjobs"))
+	expect(t, checks, "permissions", Warn, "not pods, cronjobs", "a monthly CronJob")
 	expect(t, checks, "managedFields", Pass)
 
 	checks, _ = Cluster(ctx, api(map[string]bool{"cluster-admin": false, "view": true}))

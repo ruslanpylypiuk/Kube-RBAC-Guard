@@ -12,10 +12,10 @@ This page describes the parts and how they connect. The [internals pages](intern
 
 | Command | Job | Store handle | What it reads from the cluster |
 |---|---|---|---|
-| `collect` | Reads an audit source and writes counts | `store.Writer` | Lists RBAC objects, to learn which object names to record and which cluster it is in. `--no-snapshot` turns that off. With `--publish-snapshot` it also lists pods, ReplicaSets, and Jobs, and stores the RBAC and the workloads |
-| `report` | Writes the report as JSON or Markdown | `store.Reader` | Lists RBAC objects, or reads them from `--snapshot-file`. With `--rbac stored` it reads nothing from the cluster, only what `collect --publish-snapshot` stored |
+| `collect` | Reads an audit source and writes counts | `store.Writer` | Lists RBAC objects, to learn which object names to record and which cluster it is in. `--no-snapshot` turns that off. With `--publish-snapshot` it also lists [workloads](internals/verdicts.md#workloads-that-did-not-run), and stores the RBAC and the workloads |
+| `report` | Writes the report as JSON or Markdown | `store.Reader` | Lists RBAC objects and workloads, or reads RBAC alone from `--snapshot-file`. With `--rbac stored` it reads nothing from the cluster, only what `collect --publish-snapshot` stored |
 | `generate` | Writes least-privilege roles and the steps to switch to them | `store.Reader` | The same as `report` |
-| `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects, pods, ReplicaSets, and Jobs. None with `--all-clusters` |
+| `serve` | Serves the web UI | `store.Reader`, and `store.ExceptionWriter` when someone adds or removes an exception | Lists RBAC objects and workloads. None with `--all-clusters` |
 | `mcp` | Answers an [AI assistant](mcp.md) from the report, over stdin and stdout | `store.Reader`, and `store.ExceptionWriter` for an exception with `--allow-writes` | The same as `report`. Nothing with `--all-clusters` |
 
 Four more commands do no job of their own. `doctor` [checks a setup](guides/doctor.md) and writes nothing. `demo` collects a sample cluster built into the binary into a temporary database, runs `report` or `serve` on it, and deletes it. `copy` moves one cluster to another database. `version` prints the build version.
@@ -79,13 +79,13 @@ Each package has one job. The packages marked pure do no input or output, which 
 
 | Package | Owns | Pure |
 |---|---|---|
-| `internal/rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Gap`, `Cursor`, `Grant`, `Finding`, `Verdict`), the rule matcher vendored from the API server (`match.go`), grant expansion (`grants.go`), aggregated ClusterRole tracing (`aggregate.go`), and the dates of rules and subjects (`history.go`) | yes |
+| `internal/rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Gap`, `Cursor`, `Grant`, `Finding`, `Verdict`), the rule matcher vendored from the API server (`match.go`), grant expansion (`grants.go`), aggregated ClusterRole tracing (`aggregate.go`), the dates of rules and subjects (`history.go`), and the workload (`workload.go`) | yes |
 | `internal/audit` | Turning one audit event into access keys: stage pairing, the allow decision, impersonation, implied checks, and text escaping (`normalize.go`). Decoding a log line that was cut short (`decode.go`) | yes |
 | `internal/auditpolicy` | Reading an audit policy, deciding what it logs of a request as the API server does (`policy.go`), and what it may hide of a permission (`permission.go`) | yes, but for `ReadFile` |
 | `internal/source` | Reading a log file, receiving webhook batches, or searching CloudWatch Logs, and producing `(event, cursor)` pairs | no |
 | `internal/collect` | The in-memory counts between flushes, the observation window delta, the flush schedule, and the commit a webhook waits for | no |
 | `internal/store` | Persisted counts, windows, cursors, exceptions, RBAC snapshots, RBAC histories, and ServiceAccount creations, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
-| `internal/kube` | Listing RBAC objects from the API or reading them from a file. Listing pods and resolving each to its top owner | no |
+| `internal/kube` | Listing RBAC objects from the API or reading them from a file. Listing pods and what owns them, up to Deployments and CronJobs | no |
 | `internal/analyze` | `Analyze` and `Generate`, and the tables that say what the audit log cannot show (`tables.go`) | yes |
 | `internal/risk` | The catalogue of dangerous permissions | yes |
 | `internal/report` | Building and rendering the report and the plan | yes |

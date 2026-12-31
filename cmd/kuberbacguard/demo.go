@@ -87,8 +87,8 @@ func collectDemo(ctx context.Context, dir, db string) error {
 	if err != nil {
 		return err
 	}
-	var workloads []kube.Workload
-	if err := json.Unmarshal(list, &workloads); err != nil {
+	workloads := rbac.Workloads{Read: true}
+	if err := json.Unmarshal(list, &workloads.Items); err != nil {
 		return err
 	}
 	src := &source.File{Path: filepath.Join(dir, "audit.log")}
@@ -103,7 +103,7 @@ func collectDemo(ctx context.Context, dir, db string) error {
 	return collect.New(collect.Config{
 		Cluster: demoCluster, SourceID: src.ID(), Identity: kube.Identity,
 		Snapshot:  func(context.Context) (rbac.Snapshot, error) { return snap, nil },
-		Workloads: func(context.Context) ([]kube.Workload, error) { return workloads, nil },
+		Workloads: func(context.Context) (rbac.Workloads, error) { return workloads, nil },
 	}, st).Run(ctx, src)
 }
 

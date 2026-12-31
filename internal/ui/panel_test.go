@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
@@ -134,7 +133,7 @@ items:
 	}
 	w := rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2}
 	view := View{Report: report.Build(analyze.Analyze(snap, nil, w, analyze.Options{}), t0), GeneratedAt: t0, WorkloadsRead: true,
-		Workloads: []kube.Workload{{Namespace: "demo", Kind: "Deployment", Name: "web", ServiceAccount: "app", Pods: []string{"web-1"}}}}
+		Workloads: []Workload{{Namespace: "demo", Kind: "Deployment", Name: "web", ServiceAccount: "app", Pods: []string{"web-1"}}}}
 	var got map[string]struct{ Text, Link string }
 	runModel(t, view, panelJS(t)+`const m = M.buildModel(view, ''), res = {};
 for (const node of m.nodes) {
@@ -248,7 +247,7 @@ items:
 	}
 	runner := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "ci", Name: "runner"}
 	old := rbac.Subject{Kind: rbac.KindServiceAccount, Namespace: "demo", Name: "old"}
-	in := Inputs{Cluster: "kind", Snapshot: snap, Workloads: []kube.Workload{}, At: t0,
+	in := Inputs{Cluster: "kind", Snapshot: snap, At: t0,
 		Usage:  []rbac.Usage{use(runner, "patch", "deployments.apps", "ci"), use(old, "get", "pods", "demo")},
 		Window: rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 2, EventsCounted: 2})}
 	got := panelCopies(t, in.View(0))

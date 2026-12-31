@@ -16,6 +16,7 @@ import (
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auditpolicy"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auditpolicy/policytest"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac/rbactest"
 )
 
 // words are those of genCluster, and more for remap.
@@ -205,6 +206,62 @@ func TestAPolicyNeverMakesAnythingUnused(t *testing.T) {
 		t.Errorf("in %d cases %d logs lack a request, %d permissions are doubted and %d read Unused: the test shows little", cases, lacking, doubted, unused)
 	}
 	t.Logf("%d logs lack a request, %d permissions are doubted, %d read Unused, %d of them compared by group", lacking, doubted, unused, byGroup)
+}
+
+// The audit policy and the workloads doubt side by side: with both, a
+// permission reads Unused only where each of them alone leaves it so, and
+// following what is proposed takes no access that was used, logged or not.
+func TestPolicyAndWorkloadsDoubtTogether(t *testing.T) {
+	t.Parallel()
+	const seed, cases = 20270106, 400
+	p := newPipeline(t)
+	byPolicy, byWorkload, unused := 0, 0, 0
+	for i := range int64(cases) {
+		rng := rand.New(rand.NewSource(seed + i))
+		c := genCluster(rng)
+		remap(rng, &c)
+		if len(c.requests) == 0 {
+			continue
+		}
+		v1 := words.Policy(randv2.New(randv2.NewPCG(seed, uint64(i))))
+		// More rules leave the workloads little to doubt.
+		v1.Rules = append(v1.Rules[:min(len(v1.Rules), 1)], auditv1.PolicyRule{Level: auditv1.LevelMetadata})
+		short := c
+		short.requests = logged(c, &auditpolicy.Policy{OmitStages: v1.OmitStages, Rules: v1.Rules})
+		usage, _ := p.collect(short)
+		_, w := p.collect(c)
+		w.End = w.Start.Add(time.Duration(1+rng.Intn(12)) * day)
+		w = rbactest.Heard(w)
+		told, opts, plain := w, Options{IncludeSystem: true, Workloads: genWorkloads(rng, w)}, Options{IncludeSystem: true}
+		told.AuditPolicies = stored(v1)
+		both := Analyze(c.snap, usage, told, opts)
+		policy, workloads := verdictOf(Analyze(c.snap, usage, told, plain)), verdictOf(Analyze(c.snap, usage, w, opts))
+		for id, perm := range verdictOf(both) {
+			want := policy[id].Verdict
+			if want == rbac.Unused {
+				want = workloads[id].Verdict
+			}
+			if perm.Verdict != want {
+				t.Fatalf("case %d: %s reads %s (%s), with the policy alone %s and with the workloads alone %s\nworkloads %+v\npolicy %s\ncluster:\n%s",
+					i, id, perm.Verdict, perm.Reason, policy[id].Verdict, workloads[id].Verdict, opts.Workloads, told.AuditPolicies[0].Policy, c)
+			}
+			switch {
+			case perm.Verdict == rbac.Unused:
+				unused++
+			case perm.Verdict == rbac.Unobservable && workloads[id].Verdict == rbac.Unused:
+				byPolicy++
+			case perm.Verdict == rbac.Unobservable && policy[id].Verdict == rbac.Unused:
+				byWorkload++
+			}
+		}
+		if lost := denied(c, both); len(lost) > 0 {
+			t.Fatalf("case %d: following it denies\n%s\ncluster:\n%s", i, showRequests(lost), c)
+		}
+	}
+	if min(byPolicy, byWorkload, unused) < 100 {
+		t.Errorf("%d permissions are doubted by the policy alone, %d by the workloads alone, %d read Unused: the test shows little", byPolicy, byWorkload, unused)
+	}
+	t.Logf("%d permissions are doubted by the policy alone, %d by the workloads alone, %d read Unused", byPolicy, byWorkload, unused)
 }
 
 // A policy that logs everything, in whatever way, changes nothing.

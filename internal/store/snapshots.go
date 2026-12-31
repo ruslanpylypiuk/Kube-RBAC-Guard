@@ -10,11 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
-	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
@@ -22,9 +23,7 @@ import (
 type Snapshot struct {
 	Cluster   string
 	RBAC      rbac.Snapshot
-	Workloads []kube.Workload
-	// WorkloadsRead is false when the workloads could not be listed.
-	WorkloadsRead bool
+	Workloads rbac.Workloads
 }
 
 // StoredSnapshot is a Snapshot as the store holds it. Its times and its age
@@ -63,21 +62,23 @@ type snapshotRow struct {
 }
 
 func encodeSnapshot(s Snapshot) (snapshotRow, error) {
-	r := snapshotRow{cluster: s.Cluster, workloadsRead: s.WorkloadsRead}
+	r := snapshotRow{cluster: s.Cluster, workloadsRead: s.Workloads.Read}
 	sum := sha256.New()
 	var err error
-	if r.rbac, err = pack(storedRBAC(s.RBAC), sum); err != nil {
+	if r.rbac, err = pack(storedRBAC(s.RBAC), "", sum); err != nil {
 		return r, err
 	}
 	r.sum = sum.Sum(nil)
-	r.workloads, err = pack(s.Workloads, io.Discard)
+	r.workloads, err = pack(s.Workloads.Items, strings.Join(s.Workloads.Listed(), ","), io.Discard)
 	return r, err
 }
 
-// pack returns v as gzipped JSON, and writes the JSON to plain too.
-func pack(v any, plain io.Writer) ([]byte, error) {
+// pack returns v as gzipped JSON, and writes the JSON to plain too. comment
+// goes into the gzip header, which a version that knows none skips.
+func pack(v any, comment string, plain io.Writer) ([]byte, error) {
 	var b bytes.Buffer
 	z := gzip.NewWriter(&b)
+	z.Comment = comment
 	if err := json.NewEncoder(io.MultiWriter(z, plain)).Encode(v); err != nil {
 		return nil, err
 	}
@@ -87,17 +88,18 @@ func pack(v any, plain io.Writer) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// unpack decodes into v what pack returned.
-func unpack(b []byte, v any) error {
+// unpack decodes into v what pack returned, and returns its comment.
+func unpack(b []byte, v any) (comment string, err error) {
 	z, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
-		return err
+		return "", err
 	}
+	comment = z.Comment
 	dec := json.NewDecoder(z)
 	if err := dec.Decode(v); err != nil {
-		return err
+		return "", err
 	}
-	return atEnd(dec)
+	return comment, atEnd(dec)
 }
 
 // atEnd returns nil if nothing is left to read. A gzip reader compares the
@@ -114,15 +116,31 @@ func atEnd(dec *json.Decoder) error {
 
 func (r snapshotRow) decode(s *StoredSnapshot) error {
 	var stored storedRBAC
-	if err := unpack(r.rbac, &stored); err != nil {
+	if _, err := unpack(r.rbac, &stored); err != nil {
 		return fmt.Errorf("stored RBAC of cluster %q: %w", r.cluster, err)
 	}
-	if err := unpack(r.workloads, &s.Workloads); err != nil {
+	listed, err := unpack(r.workloads, &s.Workloads.Items)
+	if err != nil {
 		return fmt.Errorf("stored workloads of cluster %q: %w", r.cluster, err)
 	}
-	s.Cluster, s.RBAC, s.WorkloadsRead = r.cluster, rbac.Snapshot(stored), r.workloadsRead
+	if s.Workloads.Read = r.workloadsRead; s.Workloads.Read {
+		s.Workloads.Unlisted = unlisted(strings.Split(listed, ","))
+	}
+	s.Cluster, s.RBAC = r.cluster, rbac.Snapshot(stored)
 	s.TakenAt, s.CheckedAt = r.taken, r.checked
 	return nil
+}
+
+// unlisted are the kinds of workload that listed lacks. An older collector
+// listed none of them and stored nothing of that, so every kind is unlisted.
+func unlisted(listed []string) []string {
+	var out []string
+	for _, kind := range rbac.WorkloadKinds {
+		if !slices.Contains(listed, kind) {
+			out = append(out, kind)
+		}
+	}
+	return out
 }
 
 // snapshotStatements are a store's SQL for putSnapshot.

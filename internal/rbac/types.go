@@ -254,6 +254,22 @@ func (w Window) Coverage() (covered, unread, quiet time.Duration) {
 	return span - unread - quiet, unread, quiet
 }
 
+// Covered are the stretches of the window that the log covered, in order.
+func (w Window) Covered() []Span {
+	var out []Span
+	from := w.Start
+	for _, hole := range w.stretches(func(Gap) bool { return true }) {
+		if hole.from.After(from) {
+			out = append(out, Span{from, hole.from})
+		}
+		from = hole.to
+	}
+	if w.End.After(from) {
+		out = append(out, Span{from, w.End})
+	}
+	return out
+}
+
 // CoveredSince is the latest time from which the log covered d before the
 // window's end, or Start if it covered less.
 func (w Window) CoveredSince(d time.Duration) time.Time {

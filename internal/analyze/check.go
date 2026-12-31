@@ -32,9 +32,14 @@ type Change struct {
 	Losses []Loss
 	// Unused counts the other permissions taken away, which no request used.
 	Unused int
+	// Notes say, for each subject that loses one of those, what the window
+	// lacks of its workloads.
+	Notes []SubjectNote
 	// Dangling are the bindings that name a missing role only after the
 	// change.
 	Dangling []rbac.DanglingBinding
+	// Workloads are Options.Workloads.
+	Workloads rbac.Workloads
 }
 
 // Replayed counts the recorded usage by what became of it. A kind of request
@@ -103,6 +108,13 @@ type Loss struct {
 	Reason      string   `json:"reason"`
 }
 
+// SubjectNote is what to know of a subject before a change takes away what no
+// request of it used.
+type SubjectNote struct {
+	Subject rbac.Subject `json:"subject"`
+	Note    string       `json:"note"`
+}
+
 // Unvouched says why the whole window cannot vouch for a permission that no
 // request used, if it cannot.
 func Unvouched(w rbac.Window, idle time.Duration) []string {
@@ -114,7 +126,7 @@ func Unvouched(w rbac.Window, idle time.Duration) []string {
 // made. RBAC that does not change refuses nothing. The verdicts on what the
 // change takes away are those Analyze gives before.
 func Check(before, after rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Change {
-	c := Change{Window: w, Idle: opts.Idle, Held: slices.Concat(opts.Hold, Unvouched(w, opts.Idle))}
+	c := Change{Window: w, Idle: opts.Idle, Workloads: opts.Workloads, Held: slices.Concat(opts.Hold, Unvouched(w, opts.Idle))}
 	if len(c.Held) > 0 {
 		return c
 	}
@@ -128,11 +140,11 @@ func Check(before, after rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts 
 
 	c.replay(ps, old, now)
 	if c.Replayed.Kinds == 0 {
-		return Change{Window: w, Idle: opts.Idle, Held: []string{"no recorded request went through a grant of today's RBAC, so there is nothing to replay: check that the RBAC is of the cluster the audit log came from"}}
+		return Change{Window: w, Idle: opts.Idle, Workloads: opts.Workloads, Held: []string{"no recorded request went through a grant of today's RBAC, so there is nothing to replay: check that the RBAC is of the cluster the audit log came from"}}
 	}
 	c.Objects = rbac.Diff(before, after)
 	c.gain(is, old)
-	c.lose(ps.states, now)
+	c.lose(ps, now)
 	known := rbac.DanglingBindings(before)
 	c.Dangling = slices.DeleteFunc(rbac.DanglingBindings(after), func(d rbac.DanglingBinding) bool {
 		return slices.ContainsFunc(known, func(k rbac.DanglingBinding) bool {
@@ -398,7 +410,7 @@ func (c *Change) gain(grants []rbac.Grant, old holders) {
 
 // lose finds the permissions of today's grants that their subjects no longer
 // hold, and why the log may not show that they are needed.
-func (c *Change) lose(states []*grantState, now holders) {
+func (c *Change) lose(ps *pass, now holders) {
 	type held struct {
 		grant  rbac.GrantRef
 		access Access
@@ -409,7 +421,8 @@ func (c *Change) lose(states []*grantState, now holders) {
 			refused[held{g, r.Access}] = true
 		}
 	}
-	for _, st := range states {
+	noted := map[rbac.Subject]bool{}
+	for _, st := range ps.states {
 		g := st.grant
 		losses := map[string][]Access{}
 		var reasons []string // in the order of the rule
@@ -444,6 +457,10 @@ func (c *Change) lose(states []*grantState, now holders) {
 			}
 			if st.permissions[ti].Verdict == rbac.Unused && !now.hold(g.Subject, scope(g), probes(t, g.Rule.ResourceNames)) {
 				c.Unused++
+				if n, sa := ps.doubts.note(g.Subject), g.Subject.Requester(); n != "" && !noted[sa] {
+					noted[sa] = true
+					c.Notes = append(c.Notes, SubjectNote{sa, n})
+				}
 			}
 		}
 		for _, why := range reasons {
