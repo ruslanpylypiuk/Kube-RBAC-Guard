@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -206,11 +207,11 @@ func TestListWorkloadsReadsEachKind(t *testing.T) {
 	}
 }
 
-// A login of the chart before it listed CronJobs gets what its role allows,
-// and the kinds it does not are named. Any other failure is one.
-func TestListWorkloadsWithoutItsNewPermissions(t *testing.T) {
+// A login gets what its role allows, and the kinds it may not list are named.
+// Any other failure is one.
+func TestListWorkloadsWithoutSomePermissions(t *testing.T) {
 	got, err := ListWorkloads(context.Background(), api(t, workloadItems, []string{"deployments", "cronjobs"}, nil))
-	if err != nil || !got.Read || !slices.Equal(got.Unlisted, []string{"cronjobs", "deployments"}) || !slices.Equal(got.Listed(), []string{"daemonsets", "statefulsets"}) {
+	if err != nil || !got.Read || !slices.Equal(got.Unlisted, []string{"cronjobs", "deployments"}) || !slices.Equal(got.Listed(), []string{"daemonsets", "statefulsets", "jobs", "pods", "replicasets"}) || !got.PodsRead() {
 		t.Fatalf("%v, %+v", err, got)
 	}
 	for _, w := range got.Items {
@@ -218,10 +219,26 @@ func TestListWorkloadsWithoutItsNewPermissions(t *testing.T) {
 			t.Errorf("a workload known by its pods alone: %+v", w)
 		}
 	}
-	for _, kind := range []string{"pods", "replicasets", "jobs"} {
-		if got, err := ListWorkloads(context.Background(), api(t, workloadItems, []string{kind}, nil)); err == nil || got.Read || !strings.HasPrefix(err.Error(), "list "+kind+": ") {
+	// Without one of these no pod leads to its workload. The rest is known, as
+	// to the default ClusterRole of the chart.
+	for _, kind := range rbac.PodKinds {
+		got, err := ListWorkloads(context.Background(), api(t, workloadItems, []string{kind}, nil))
+		if err != nil || !got.Read || got.PodsRead() || !slices.Equal(got.Unlisted, []string{kind}) {
 			t.Errorf("%s forbidden: %v, %+v", kind, err, got)
 		}
+		names := map[string]bool{}
+		for _, w := range got.Items {
+			names[w.Name] = true
+			if len(w.Pods) > 0 || !w.Started.IsZero() {
+				t.Errorf("%s forbidden: %+v has pods", kind, w)
+			}
+		}
+		if want := map[string]bool{"nightly": true, "paused": true, "agent": true, "web": true, "db": true, "held": true}; kind != "jobs" && !maps.Equal(names, want) {
+			t.Errorf("%s forbidden: workloads %v, want %v", kind, names, want)
+		}
+	}
+	if got, err := ListWorkloads(context.Background(), api(t, workloadItems, append([]string{"pods"}, rbac.WorkloadKinds...), nil)); err == nil || got.Read || !strings.HasPrefix(err.Error(), "list ") {
+		t.Errorf("nothing to go by: %v, %+v", err, got)
 	}
 	if got, err := ListWorkloads(context.Background(), api(t, workloadItems, nil, []string{"cronjobs"})); err == nil || got.Read {
 		t.Errorf("cronjobs broken: %v, %+v", err, got)

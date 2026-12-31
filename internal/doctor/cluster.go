@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -19,14 +20,19 @@ const rbacGroup = "rbac.authorization.k8s.io"
 // listed are what the commands list, in every namespace.
 var listed = []struct {
 	group, resource string
-	// optional resources are the workloads of the ServiceAccounts: without
-	// them a report cannot tell which did not run.
-	optional bool
+	// without says what a report lacks without the resource, and which chart
+	// grants it. It is empty for the RBAC, without which there is no report.
+	without string
 }{
-	{rbacGroup, "roles", false}, {rbacGroup, "clusterroles", false}, {rbacGroup, "rolebindings", false}, {rbacGroup, "clusterrolebindings", false},
-	{"", "pods", true}, {"apps", "replicasets", true}, {"apps", "deployments", true}, {"apps", "statefulsets", true}, {"apps", "daemonsets", true},
-	{"batch", "jobs", true}, {"batch", "cronjobs", true},
+	{rbacGroup, "roles", ""}, {rbacGroup, "clusterroles", ""}, {rbacGroup, "rolebindings", ""}, {rbacGroup, "clusterrolebindings", ""},
+	{"apps", "deployments", unrun}, {"apps", "statefulsets", unrun}, {"apps", "daemonsets", unrun}, {"batch", "cronjobs", unrun},
+	{"", "pods", podless}, {"apps", "replicasets", podless}, {"batch", "jobs", podless},
 }
+
+const (
+	unrun   = "a report cannot tell which workloads did not run, so what a monthly CronJob needs can read Unused. The chart grants them."
+	podless = "a report does not say whose pods started before the window, and the web UI knows no pods. The chart grants them with ui.enabled or publishSnapshot."
+)
 
 // Cluster checks that the API answers, that this identity may list what the
 // commands list, and that the RBAC it reads can be dated. uid is the cluster's
@@ -37,7 +43,7 @@ func Cluster(ctx context.Context, cs kubernetes.Interface) (checks []Check, uid 
 	if r, err := cs.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{}); err == nil {
 		who = r.Status.UserInfo.Username
 	}
-	var needed, optional []string
+	var needed, optional, lacks []string
 	for _, l := range listed {
 		r, err := cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
 			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "list", Group: l.group, Resource: l.resource}},
@@ -46,10 +52,13 @@ func Cluster(ctx context.Context, cs kubernetes.Interface) (checks []Check, uid 
 		case err != nil:
 			return []Check{fail(api, "the Kubernetes API does not say what "+who+" may do: "+err.Error(), "Check --kubeconfig and --context, and that the API server is reachable from here.")}, ""
 		case r.Status.Allowed:
-		case l.optional:
-			optional = append(optional, l.resource)
-		default:
+		case l.without == "":
 			needed = append(needed, l.resource)
+		default:
+			optional = append(optional, l.resource)
+			if !slices.Contains(lacks, l.without) {
+				lacks = append(lacks, l.without)
+			}
 		}
 	}
 	checks = []Check{pass(api, "it answers, and knows this identity as %s", who)}
@@ -59,7 +68,7 @@ func Cluster(ctx context.Context, cs kubernetes.Interface) (checks []Check, uid 
 	}
 	if len(optional) > 0 {
 		checks = append(checks, warn(permissions, who+" may list the RBAC, and not "+strings.Join(optional, ", "),
-			"Without them a report cannot tell which workloads did not run, so what a monthly CronJob needs can read Unused. The chart grants them with ui.enabled or publishSnapshot."))
+			"Without them "+strings.Join(lacks, " And ")))
 	} else {
 		checks = append(checks, pass(permissions, "%s may list the RBAC, and the workloads", who))
 	}

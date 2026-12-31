@@ -211,6 +211,18 @@ func TestWorkloadDoubtIsNotYoung(t *testing.T) {
 	}
 }
 
+// Without the pods another workload may run as the ServiceAccount, and the
+// reason does not deny it.
+func TestZeroWithoutPods(t *testing.T) {
+	s := rbactest.Dated(bound(podsRead, saSubject("demo", "app")))
+	workloads := rbac.Workloads{Read: true, Unlisted: rbac.PodKinds, Items: []rbac.Workload{runs("Deployment", "web", 0, 0)}}
+	workloads.Items[0].Started = time.Time{}
+	p := Analyze(s, nil, week(), Options{Workloads: workloads}).Findings[0].Permissions[0]
+	if want := "its only listed workload, Deployment demo/web, is scaled to zero"; p.Verdict != rbac.Unobservable || p.Reason != want {
+		t.Errorf("reads %s (%q), want Unobservable (%q)", p.Verdict, p.Reason, want)
+	}
+}
+
 func TestUnlistedWorkloadsAreSaid(t *testing.T) {
 	const cron, zero = "a CronJob that did not run in the window", "a workload scaled to zero"
 	for _, tc := range []struct {
@@ -221,6 +233,8 @@ func TestUnlistedWorkloadsAreSaid(t *testing.T) {
 		{rbac.Workloads{Read: true, Unlisted: rbac.WorkloadKinds}, []string{"cronjobs, daemonsets, deployments, statefulsets were not listed", cron, zero}, []string{"not read"}},
 		{rbac.Workloads{Read: true, Unlisted: []string{"cronjobs"}}, []string{"cronjobs were not listed", cron}, []string{zero}},
 		{rbac.Workloads{Read: true, Unlisted: []string{"deployments"}}, []string{"deployments were not listed", zero}, []string{cron}},
+		{rbac.Workloads{Read: true, Unlisted: rbac.PodKinds}, []string{"jobs, pods, replicasets were not listed, so no note says whose pods"}, []string{cron, zero, "Unused"}},
+		{rbac.Workloads{Read: true, Unlisted: []string{"cronjobs", "pods"}}, []string{cron + " needs can read Unused, and no note says whose pods"}, []string{zero}},
 	} {
 		got := Unlisted(tc.workloads)
 		for _, s := range tc.has {
@@ -268,9 +282,15 @@ func genWorkloads(rng *rand.Rand, w rbac.Window) rbac.Workloads {
 		}
 		out.Items = append(out.Items, l)
 	}
-	for _, kind := range rbac.WorkloadKinds {
+	for _, kind := range slices.Concat(rbac.WorkloadKinds, rbac.PodKinds) {
 		if rng.Intn(4) == 0 {
 			out.Unlisted = append(out.Unlisted, kind)
+		}
+	}
+	if !out.PodsRead() {
+		out.Items = slices.DeleteFunc(out.Items, func(l rbac.Workload) bool { return l.Kind == "Pod" })
+		for i := range out.Items {
+			out.Items[i].Started = time.Time{}
 		}
 	}
 	return out

@@ -14,7 +14,7 @@ Ignored events: 3 without an authorizer decision (annotation authorization.k8s.i
 - Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused. Give the policy to collect with --audit-policy-file, and that reads Unobservable instead.
 - Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart or from a workload that did not run. They are never proposed for removal.
 - A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable, and so does one whose ServiceAccount the log shows created in it. A change is missed when a later write put an older time back there, as kubectl apply --server-side and Flux can: a permission added that way still reads Unused. See https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed
-- Of the cluster's workloads, statefulsets were not listed, so what a workload scaled to zero needs can read Unused. The login that reads the cluster needs list on them. A collector older than this version lists none.
+- Of the cluster's workloads, statefulsets were not listed, so what a workload scaled to zero needs can read Unused. The login that reads the cluster needs list on them.
 
 22 grants: 12 used, 4 unused, 5 unobservable, 1 redundant. 0 control-plane subjects hidden.
 

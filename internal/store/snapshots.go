@@ -62,7 +62,7 @@ type snapshotRow struct {
 }
 
 func encodeSnapshot(s Snapshot) (snapshotRow, error) {
-	r := snapshotRow{cluster: s.Cluster, workloadsRead: s.Workloads.Read}
+	r := snapshotRow{cluster: s.Cluster, workloadsRead: s.Workloads.PodsRead()}
 	sum := sha256.New()
 	var err error
 	if r.rbac, err = pack(storedRBAC(s.RBAC), "", sum); err != nil {
@@ -123,23 +123,30 @@ func (r snapshotRow) decode(s *StoredSnapshot) error {
 	if err != nil {
 		return fmt.Errorf("stored workloads of cluster %q: %w", r.cluster, err)
 	}
-	if s.Workloads.Read = r.workloadsRead; s.Workloads.Read {
-		s.Workloads.Unlisted = unlisted(strings.Split(listed, ","))
+	// An older reader takes the column to say that the pods were read.
+	if s.Workloads.Read = r.workloadsRead || listed != ""; s.Workloads.Read {
+		s.Workloads.Unlisted = unlisted(listed)
 	}
 	s.Cluster, s.RBAC = r.cluster, rbac.Snapshot(stored)
 	s.TakenAt, s.CheckedAt = r.taken, r.checked
 	return nil
 }
 
-// unlisted are the kinds of workload that listed lacks. An older collector
-// listed none of them and stored nothing of that, so every kind is unlisted.
-func unlisted(listed []string) []string {
+// unlisted are the kinds that listed, the comment of a stored snapshot, lacks.
+// An older collector listed the pods and their owners alone, and stored
+// nothing of that.
+func unlisted(listed string) []string {
+	kinds := rbac.PodKinds
+	if listed != "" {
+		kinds = strings.Split(listed, ",")
+	}
 	var out []string
-	for _, kind := range rbac.WorkloadKinds {
-		if !slices.Contains(listed, kind) {
+	for _, kind := range slices.Concat(rbac.WorkloadKinds, rbac.PodKinds) {
+		if !slices.Contains(kinds, kind) {
 			out = append(out, kind)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 

@@ -151,12 +151,13 @@ func UnchangedSnapshotMovesItsCheck(t *testing.T, newDB NewDB) {
 		t.Errorf("a new grant: taken at %v, checked at %v, was %v\n got %+v\nwant %+v", last.TakenAt, last.CheckedAt, first.TakenAt, last.Snapshot, granted)
 	}
 
-	gone, unread, none, listed := granted, granted, granted, granted
+	gone, unread, none, listed, podless := granted, granted, granted, granted, granted
 	gone.Workloads.Items = gone.Workloads.Items[:1]
 	unread.Workloads = rbac.Workloads{}
 	none.Workloads.Items = nil
 	listed.Workloads.Unlisted = nil
-	for i, changed := range []store.Snapshot{gone, unread, none, listed} {
+	podless.Workloads.Unlisted = rbac.PodKinds
+	for i, changed := range []store.Snapshot{gone, unread, none, listed, podless} {
 		put(t, s, changed, start.Add(time.Duration(i+4)*5*time.Minute))
 		got, _ := snapshotOf(t, target, "kind")
 		if !got.TakenAt.Equal(last.TakenAt) || !got.CheckedAt.After(last.CheckedAt) || !reflect.DeepEqual(got.Snapshot, changed) {

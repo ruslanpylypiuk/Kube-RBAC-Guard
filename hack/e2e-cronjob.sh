@@ -19,7 +19,8 @@
 #    workloads, and early with a note. generate, check and the RBAC a collector
 #    stored say the same.
 # 2. A login with the chart's ClusterRole of 0.4.0 gets the report without the
-#    rule, which says so. With the ClusterRole of this version it gets all.
+#    rule, which says so. With the ClusterRole of this version it gets all, and
+#    with the default one, which lists no pods, all but the note.
 # 3. Once suspended is resumed, zero scaled up and early restarted, all three
 #    read like web.
 #
@@ -259,31 +260,40 @@ expect "check cannot vouch for" "$(jq -r '[.losses[].subject.name] | sort | uniq
 
 step "2. a login that may list what the chart's ClusterRole of 0.4.0 has"
 k -n demo create serviceaccount reader >/dev/null
-reader() { # Deployments and the others, CronJobs
+reader() { # the kinds of apps, of batch, and of the core group if any
+	local core=""
+	[[ -z $3 ]] || core="- {apiGroups: [\"\"], resources: [$3], verbs: [list]}"
 	k apply -f - >/dev/null <<YAML
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: krg-reader}
 rules:
 - {apiGroups: [rbac.authorization.k8s.io], resources: [roles, clusterroles, rolebindings, clusterrolebindings], verbs: [list]}
-- {apiGroups: [""], resources: [pods], verbs: [list]}
-- {apiGroups: [apps], resources: [replicasets$1], verbs: [list]}
-- {apiGroups: [batch], resources: [jobs$2], verbs: [list]}
+- {apiGroups: [apps], resources: [$1], verbs: [list]}
+- {apiGroups: [batch], resources: [$2], verbs: [list]}
+$core
 YAML
 	sleep 2 # for the authorizer's cache
 }
-reader "" ""
+reader replicasets jobs pods
 k create clusterrolebinding krg-reader --clusterrole=krg-reader --serviceaccount=demo:reader >/dev/null
 demo_kubeconfig reader
 report "$WORK/reader.json" --kubeconfig "$WORK/reader.kubeconfig"
 expect "monthly" "$(verdicts "$WORK/reader.json" monthly)" "Unused Unused Unused"
-expect "the report says what is missing" "$(jq -r '.confidence[] | select(startswith("Of the cluster")) | sub(" were not listed.*"; "")' "$WORK/reader.json")" \
-	"Of the cluster's workloads, cronjobs, daemonsets, deployments, statefulsets"
-reader ", deployments, statefulsets, daemonsets" ", cronjobs"
+missing() { jq -r '.confidence[] | select(startswith("Of the cluster")) | sub(" were not listed.*"; "")' "$WORK/reader.json"; }
+expect "the report says what is missing" "$(missing)" "Of the cluster's workloads, cronjobs, daemonsets, deployments, statefulsets"
+reader "replicasets, deployments, statefulsets, daemonsets" "jobs, cronjobs" pods
 report "$WORK/reader.json" --kubeconfig "$WORK/reader.kubeconfig"
 for name in "${accounts[@]}"; do
 	expect "with the four kinds: $name" "$(verdicts "$WORK/reader.json" "$name")" "$(verdicts "$WORK/live.json" "$name")"
 done
+reader "deployments, statefulsets, daemonsets" cronjobs ""
+report "$WORK/reader.json" --kubeconfig "$WORK/reader.kubeconfig"
+for name in "${accounts[@]}"; do
+	expect "with the chart's default ClusterRole: $name" "$(verdicts "$WORK/reader.json" "$name")" "$(verdicts "$WORK/live.json" "$name")"
+done
+expect "the note of early" "$(note "$WORK/reader.json" early)" ""
+expect "the report says what is missing" "$(missing)" "Of the cluster's workloads, jobs, pods, replicasets"
 
 step "3. suspended is resumed, zero scaled up, early restarted"
 now=$(date +%s)

@@ -46,7 +46,8 @@ A false `Unused` tells you to delete a permission that is in use. The audit log 
 
 - An audit log that records every request at `Metadata` level. On a self-managed cluster you [turn it on](getting-started.md#turn-on-the-audit-log). On EKS, AWS writes it once you [enable audit logging](deploy.md#1-turn-on-audit-logging).
 - `list` on Roles, ClusterRoles, RoleBindings, and ClusterRoleBindings.
-- `list` on pods, ReplicaSets, Deployments, StatefulSets, DaemonSets, Jobs, and CronJobs, to know which workload runs as each ServiceAccount and which did not run in the window. Everything works without it, but then what a monthly CronJob needs can read `Unused`, and the report says so.
+- `list` on Deployments, StatefulSets, DaemonSets, and CronJobs, to know which did not run in the window. Everything works without it, but then what a monthly CronJob needs can read `Unused`, and the report says so.
+- `list` on pods, ReplicaSets, and Jobs, to name each ServiceAccount's running workloads in the web UI, and to note whose pods started before the window. The report says when it could not list them.
 
 As a ClusterRole for the login that runs `report`, `generate`, `check`, `mcp` or `serve`:
 
@@ -59,16 +60,25 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, clusterroles, rolebindings, clusterrolebindings]
     verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [list]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [list]
+  # For the web UI, and for the note on pods that started before the window.
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
   - apiGroups: [apps]
-    resources: [replicasets, deployments, statefulsets, daemonsets]
+    resources: [replicasets]
     verbs: [list]
   - apiGroups: [batch]
-    resources: [jobs, cronjobs]
+    resources: [jobs]
     verbs: [list]
 ```
+
+The chart's ClusterRole has the first three rules, and the last three with `ui.enabled` or `publishSnapshot`.
 
 ## Next steps
 

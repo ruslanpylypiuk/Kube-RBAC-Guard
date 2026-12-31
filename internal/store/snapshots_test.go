@@ -124,13 +124,19 @@ func TestWorkloadsOfAnotherVersion(t *testing.T) {
 		if err := errors.Join(dec.Decode(&old), atEnd(dec)); err != nil || len(old) != 1 || old[0].ServiceAccount != "app" || old[0].Pods == nil {
 			t.Errorf("0.4.0 reads %+v, %v", old, err)
 		}
+		// Without pods in it, 0.4.0 must not take an account for one that runs none.
+		s.Workloads.Unlisted = rbac.PodKinds
+		var podsRead bool
+		if err := errors.Join(publish(w, s, "uid-a", time.Now()), db.QueryRow(`SELECT workloads_read FROM snapshots`).Scan(&podsRead)); err != nil || podsRead {
+			t.Errorf("without pods 0.4.0 reads workloads_read %t, %v", podsRead, err)
+		}
 
 		var b bytes.Buffer
 		zw := gzip.NewWriter(&b)
 		if err := errors.Join(json.NewEncoder(zw).Encode([]workload040{{"demo", "CronJob", "nightly", "app", []string{"nightly-1"}}}), zw.Close()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`UPDATE snapshots SET workloads = $1`, b.Bytes()); err != nil {
+		if _, err := db.Exec(`UPDATE snapshots SET workloads = $1, workloads_read = $2`, b.Bytes(), true); err != nil {
 			t.Fatal(err)
 		}
 		got, _, err := read(t, target)

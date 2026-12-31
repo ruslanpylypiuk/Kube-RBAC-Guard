@@ -2409,11 +2409,11 @@ A ServiceAccount also holds what is granted to its groups: `system:serviceaccoun
 |---|---|---|
 | `list` | `deployments`, `statefulsets`, `daemonsets` (`apps`), `cronjobs` (`batch`) | Beside `list` on pods, ReplicaSets and Jobs: `serve` and `collect --publish-snapshot`, as before, and now `report`, `generate`, `check` and `mcp` that read a live cluster |
 
-The chart grants them where it grants the other three: with `ui.enabled` or `publishSnapshot`. The default ClusterRole stays as it is.
+The chart grants the four always, so that `report` in the pod of the default install knows the CronJobs, and the other three with `ui.enabled` or `publishSnapshot`, as before. Not the pods by default: only the web UI and the note on pods that started before the window need them.
 
-Nothing fails without them. When one of the four new kinds is forbidden, the rest is used. When pods, ReplicaSets or Jobs cannot be listed, or for `--snapshot-file`, no workload is known. A confidence line then says which kinds were not listed and what can read `Unused` because of it. `doctor` warns of them.
+Nothing fails without them. When one of the four new kinds is forbidden, the rest is used. When pods, ReplicaSets or Jobs cannot be listed, no pod leads to its workload, and the four are judged by what their own objects say. That can only add doubt: a workload at zero counts as the only one, although a pod nobody listed may run beside it. For `--snapshot-file` no workload is known. A confidence line then says which kinds were not listed and what can read `Unused` because of it. `doctor` warns of them.
 
-**The store.** No new table, no new column and no new grant. The workloads are in the column `workloads` of `snapshots` already, as gzipped JSON, and older readers ignore the new fields. A reader must tell "no CronJob" from "written by a collector that lists none", so the kinds that were listed go into the comment of the gzip header, which older readers skip. Rejected: a column. On Postgres only the tables' owner can add one, and every other collector would stop at the upgrade until it has. It could also go stale: a collector of an older version writes the workloads and does not know the column.
+**The store.** No new table, no new column and no new grant. The workloads are in the column `workloads` of `snapshots` already, as gzipped JSON, and older readers ignore the new fields. A reader must tell "no CronJob" from "written by a collector that lists none", so the kinds that were listed go into the comment of the gzip header, which older readers skip. `workloads_read` stays what 0.4.0 takes it for: the pods were listed. Rejected: a column. On Postgres only the tables' owner can add one, and every other collector would stop at the upgrade until it has. It could also go stale: a collector of an older version writes the workloads and does not know the column.
 
 **Limits**
 
@@ -2461,7 +2461,7 @@ Decision.Keeps(longRunning)   whether an event that shows the outcome is logged
 
 | Check | Fails | Warns |
 |---|---|---|
-| API and permissions | The API does not answer, or the identity may not list the four RBAC kinds (`SelfSubjectAccessReview`) | It may not list pods, ReplicaSets or Jobs |
+| API and permissions | The API does not answer, or the identity may not list the four RBAC kinds (`SelfSubjectAccessReview`) | It may not list one of the seven kinds that say which workloads there are |
 | `managedFields` | No RBAC object has them, so nothing can be dated and nothing reads `Unused` | Some objects lack them |
 | Audit log, by a sample of its end: the last 8 MiB of the file, or the last minutes in CloudWatch Logs | It cannot be read, or holds no event | Its last event is older than 15 minutes |
 | Decisions in the sample | Most requests carry no `authorization.k8s.io/decision` | |

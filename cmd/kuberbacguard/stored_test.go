@@ -229,7 +229,8 @@ func TestStoredRBACNeedsNoCluster(t *testing.T) {
 
 // A login that may not list a kind of workload gets the report it can have,
 // from the API and from what a collector with that login stored, and both say
-// what is missing. The forbidden CronJob's verdicts are as if there were none.
+// what is missing. A forbidden CronJob's verdicts are as if there were none, and
+// one that may be listed needs no pods, as in the pod of the default chart.
 func TestForbiddenWorkloadsAreSaid(t *testing.T) {
 	snap, err := kube.ReadSnapshotFile(fixtureSnapshot)
 	if err != nil {
@@ -238,9 +239,12 @@ func TestForbiddenWorkloadsAreSaid(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
 		forbidden  []string
+		cronJob    bool
 	}{
-		{"cronjobs and deployments", "Of the cluster's workloads, cronjobs, deployments were not listed", []string{"/apis/batch/v1/cronjobs", "/apis/apps/v1/deployments"}},
-		{"pods", "The cluster's workloads were not read", []string{"/api/v1/pods"}},
+		{"cronjobs and deployments", "Of the cluster's workloads, cronjobs, deployments were not listed", []string{"/apis/batch/v1/cronjobs", "/apis/apps/v1/deployments"}, false},
+		{"pods and what leads to a workload", "Of the cluster's workloads, jobs, pods, replicasets were not listed", []string{"/api/v1/pods", "/apis/apps/v1/replicasets", "/apis/batch/v1/jobs"}, true},
+		{"all", "The cluster's workloads were not read", []string{"/api/v1/pods", "/apis/apps/v1/replicasets", "/apis/batch/v1/jobs", "/apis/batch/v1/cronjobs",
+			"/apis/apps/v1/deployments", "/apis/apps/v1/statefulsets", "/apis/apps/v1/daemonsets"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := filepath.Join(t.TempDir(), "kbg.db")
@@ -259,8 +263,8 @@ func TestForbiddenWorkloadsAreSaid(t *testing.T) {
 				if said := strings.Join(r.Confidence, "\n"); !strings.Contains(said, tc.want) {
 					t.Errorf("%s: confidence %q lacks %q", args[0], said, tc.want)
 				}
-				if strings.Contains(out, "its CronJob") || r.Summary.Unused == 0 {
-					t.Errorf("%s: summary %+v, or a word of a CronJob nobody listed", args[0], r.Summary)
+				if strings.Contains(out, "its CronJob ci/release ") != tc.cronJob || r.Summary.Unused == 0 {
+					t.Errorf("%s: summary %+v, and the CronJob is known: want %t", args[0], r.Summary, tc.cronJob)
 				}
 				if out, err = runJSON("generate", db, args...); err != nil || !strings.Contains(out, tc.want) {
 					t.Errorf("generate %s: %v; it does not say %q", args[0], err, tc.want)

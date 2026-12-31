@@ -32,8 +32,8 @@ for name in file webhook-tls webhook-http eks; do
 	# shellcheck disable=SC2046
 	out=$(helm template kbg "$CHART" --namespace kuberbacguard $(values "$name"))
 	rules=$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$out")
-	check "$name ClusterRole is read-only RBAC" \
-		test "$rules" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]}]'
+	check "$name ClusterRole lists the RBAC and what runs as each account, without pods" \
+		test "$rules" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]},{"apiGroups":["apps"],"resources":["deployments","statefulsets","daemonsets"],"verbs":["list"]},{"apiGroups":["batch"],"resources":["cronjobs"],"verbs":["list"]}]'
 	kinds=$(yq -N '.kind' <<<"$out" | sort | tr '\n' ' ')
 	case $name in
 	file) want="ClusterRole ClusterRoleBinding DaemonSet PersistentVolumeClaim Service ServiceAccount " ;;
@@ -122,8 +122,8 @@ args=$(helm template kbg "$CHART" --set mode=file --set 'cluster=eu: prod' --set
 check "every arg renders as a string" test "$(yq -o=json -I=0 '[.[] | type] | unique' <<<"$args")" = '["!!str"]'
 check "cluster and extraArgs keep ': '" test "$(yq -o=json -I=0 '[.[] | select(. == "--cluster=eu: prod" or . == "--note=a: b")]' <<<"$args")" = '["--cluster=eu: prod","--note=a: b"]'
 
-# UI: off by default. With it the ClusterRole adds only reads of pods and the
-# workloads that own them, and no rendering grants a verb beyond list.
+# UI: off by default. With it the ClusterRole adds only reads of pods,
+# ReplicaSets and Jobs, and no rendering grants a verb beyond list.
 check "the UI is off by default" \
 	test "$(helm template kbg "$CHART" | yqs 'select(.kind == "DaemonSet") | [.spec.template.spec.containers[].name] | join(",")')" = collect
 basic_ui=(--set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui)
@@ -152,7 +152,7 @@ check "a refresh that is not a duration is refused" bash -c "! helm template kbg
 check "ui.maxRBACAge is passed when set, for a refresh above 15m" bash -c "! grep -q -- --max-rbac-age <<<\"\$1\" &&
 	helm template kbg '$CHART' --set ui.enabled=true --set ui.refresh=30m --set ui.maxRBACAge=1h | grep -q -- '\"--max-rbac-age=1h\"' &&
 	! helm template kbg '$CHART' --set ui.enabled=true --set ui.maxRBACAge=long >/dev/null 2>&1" _ "$ui_none"
-check "UI ClusterRole adds reads of pods and workloads only" \
+check "UI ClusterRole adds reads of pods, replicasets and jobs only" \
 	test "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" = '[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles","clusterroles","rolebindings","clusterrolebindings"],"verbs":["list"]},{"apiGroups":[""],"resources":["pods"],"verbs":["list"]},{"apiGroups":["apps"],"resources":["replicasets","deployments","statefulsets","daemonsets"],"verbs":["list"]},{"apiGroups":["batch"],"resources":["jobs","cronjobs"],"verbs":["list"]}]'
 others=$(for out in "$file" "$hook" "$eks" "$ui_none" "$ui_basic" "$ui_oidc"; do
 	yq -N 'select(.kind == "ClusterRole" or .kind == "Role") | .rules[].verbs[]' <<<"$out"
@@ -275,7 +275,7 @@ publish_ok() { # helm args...; the collector alone publishes, with the UI's Clus
 	[[ $(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$out") == "$(yq -o=json -I=0 'select(.kind == "ClusterRole") | .rules' <<<"$ui_none")" ]] &&
 		[[ $(yq -N 'select(.kind == "Deployment" or .kind == "DaemonSet") | .spec.template.spec.containers[] | select(.args[] == "--publish-snapshot") | .name' <<<"$out") == collect ]]
 }
-check "publishSnapshot adds list on pods and workloads and no other verb: file" publish_ok --set mode=file
+check "publishSnapshot adds list on pods, replicasets and jobs and no other verb: file" publish_ok --set mode=file
 check "publishSnapshot adds the same in webhook HA on Postgres" publish_ok "${ha[@]}"
 check "publishSnapshot adds the same in eks on Postgres" publish_ok --set mode=eks --set eks.clusterName=demo --set eks.region=us-west-2 "${pg[@]}"
 check "publishSnapshot with the UI adds nothing twice" publish_ok "${ha[@]}" --set ui.enabled=true

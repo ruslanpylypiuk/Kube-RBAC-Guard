@@ -101,8 +101,10 @@ func TestCluster(t *testing.T) {
 		t.Errorf("RBAC that may not be listed gives %+v and identity %q", checks, uid)
 	}
 	checks, _ = Cluster(ctx, api(both, "pods", "cronjobs"))
-	expect(t, checks, "permissions", Warn, "not pods, cronjobs", "a monthly CronJob")
+	expect(t, checks, "permissions", Warn, "not cronjobs, pods", "a monthly CronJob needs can read Unused. The chart grants them.", "whose pods started before the window")
 	expect(t, checks, "managedFields", Pass)
+	checks, _ = Cluster(ctx, api(both, "pods", "replicasets", "jobs")) // the chart's default
+	expect(t, checks, "permissions", Warn, "not pods, replicasets, jobs", "Without them a report does not say whose pods", "ui.enabled or publishSnapshot")
 
 	checks, _ = Cluster(ctx, api(map[string]bool{"cluster-admin": false, "view": true}))
 	expect(t, checks, "managedFields", Warn, "1 of 2", "ClusterRole cluster-admin")
