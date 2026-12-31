@@ -405,7 +405,9 @@ func (ps *policies) unseen(s rbac.Subject, ns string) []possible {
 							out = appendPossible(out, possible{concrete{verb: grantsWhatItHolds}, why})
 						}
 						for _, part := range u.parts {
-							out = appendPossible(out, possible{part, why})
+							for _, c := range countedAs(part) {
+								out = appendPossible(out, possible{c, why})
+							}
 						}
 					}
 				}
@@ -413,6 +415,22 @@ func (ps *policies) unseen(s rbac.Subject, ns string) []possible {
 		}
 	}
 	ps.hidden[key] = out
+	return out
+}
+
+// countedAs are the requests that audit counts for one of c: itself, and what
+// was checked with it.
+func countedAs(c concrete) []concrete {
+	out := []concrete{c}
+	for _, ic := range audit.ImpliedChecks {
+		if part, ok := meet(c, concrete{apiGroup: ic.APIGroup, resource: ic.Resource + "/" + ic.Subresource}); ok && c.verb == ic.Verb {
+			part.verb = ic.Implies
+			out = append(out, part)
+		}
+	}
+	if (c.verb == "patch" || c.verb == "update") && !strings.Contains(c.resource, "/") {
+		out = append(out, concrete{verb: "create", apiGroup: c.apiGroup, resource: c.resource})
+	}
 	return out
 }
 

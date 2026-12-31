@@ -35,6 +35,7 @@ var words = policytest.Words{
 // remap turns some resources of a generated cluster into ones that the log
 // says more of than their own use: exec, which is checked twice, roles, whose
 // writers need what they grant, and finalizers, which are checked with a write.
+// Some writes create their object.
 func remap(rng *rand.Rand, c *cluster) {
 	type kind struct{ group, resource, sub string }
 	to := map[kind]kind{}
@@ -84,6 +85,12 @@ func remap(rng *rand.Rand, c *cluster) {
 	}
 	grants := rbac.ExpandGrants(c.snap)
 	c.requests = slices.DeleteFunc(c.requests, func(r request) bool { return !allowed(grants, r) })
+	for i := range c.requests {
+		r := &c.requests[i]
+		create := *r
+		create.key.Verb = "create"
+		r.created = (r.key.Verb == "patch" || r.key.Verb == "update") && r.key.Subresource == "" && rng.Intn(2) == 0 && allowed(grants, create)
+	}
 }
 
 // logged are the requests of c that p logs with their outcome.
@@ -122,11 +129,18 @@ func verdictOf(res Result) map[string]rbac.Permission {
 // nothing may read Unused that would not with the whole log, whatever was
 // kept out. Following what is proposed then takes no access that was used,
 // logged or not. And the policy itself only turns Unused into Unobservable.
+//
+// What a group holds is needed only for requests made in it. The whole log can
+// doubt more than that, as one row has all of a user's requests of a kind, and
+// says only which groups they had in common: with another request made outside
+// the group, it no longer tells that those in it had escalate. So a group's
+// permission may also read Unused as it does with all requests made in the
+// group.
 func TestAPolicyNeverMakesAnythingUnused(t *testing.T) {
 	t.Parallel()
 	const seed, cases = 20270105, 1000
 	p := newPipeline(t)
-	lacking, doubted, unused := 0, 0, 0
+	lacking, doubted, unused, byGroup := 0, 0, 0, 0
 	for i := range int64(cases) {
 		rng := rand.New(rand.NewSource(seed + i))
 		whole := genCluster(rng)
@@ -153,12 +167,24 @@ func TestAPolicyNeverMakesAnythingUnused(t *testing.T) {
 			t.Fatalf("case %d: %s\ncluster:\n%spolicy: %s\nlogged:\n%swith the policy:\n%s", i, fmt.Sprintf(format, args...), whole, told.AuditPolicies[0].Policy, showRequests(short.requests), showResult(with))
 		}
 		complete, blind := verdictOf(all), verdictOf(without)
+		unusedIn := func(id string) bool {
+			rest, ok := strings.CutPrefix(id, "Group:")
+			if !ok {
+				return false
+			}
+			group, _, _ := strings.Cut(rest, " via ")
+			inside := whole
+			inside.requests = slices.DeleteFunc(slices.Clone(whole.requests), func(r request) bool { return !slices.Contains(r.groups, group) })
+			usage, _ := p.collect(inside)
+			byGroup++
+			return verdictOf(Analyze(whole.snap, usage, w, opts))[id].Verdict == rbac.Unused
+		}
 		for id, perm := range verdictOf(with) {
 			was := blind[id]
 			switch {
 			case perm.Verdict == rbac.Unused:
 				unused++
-				if complete[id].Verdict != rbac.Unused {
+				if complete[id].Verdict != rbac.Unused && !unusedIn(id) {
 					fail("%s reads Unused, and %s with the whole log: %s", id, complete[id].Verdict, complete[id].Reason)
 				}
 				if was.Verdict != rbac.Unused {
@@ -178,7 +204,7 @@ func TestAPolicyNeverMakesAnythingUnused(t *testing.T) {
 	if lacking < cases/4 || doubted < cases/4 || unused < cases/4 {
 		t.Errorf("in %d cases %d logs lack a request, %d permissions are doubted and %d read Unused: the test shows little", cases, lacking, doubted, unused)
 	}
-	t.Logf("%d logs lack a request, %d permissions are doubted, %d read Unused", lacking, doubted, unused)
+	t.Logf("%d logs lack a request, %d permissions are doubted, %d read Unused, %d of them compared by group", lacking, doubted, unused, byGroup)
 }
 
 // A policy that logs everything, in whatever way, changes nothing.
@@ -276,6 +302,10 @@ func TestWhatAPolicyHides(t *testing.T) {
 			policy: "[{level: None, verbs: [get]}", want: map[string]string{"get pods/exec": "get on pods/exec", "create pods/exec": "create is checked with them"}},
 		{name: "a write carries a check", rules: []rbacv1.PolicyRule{rule("create", "", "pods"), rule("update", "apps", "deployments/finalizers,deployments/scale")},
 			policy: "[{level: None, verbs: [create]}", want: map[string]string{"create pods": "create on pods", "update deployments/finalizers": "never logged as a request, and the audit policy may keep create on pods"}},
+		{name: "a patch may create, and so carry the check of a create", rules: []rbacv1.PolicyRule{rule("patch", certsGroup, "certificatesigningrequests"), rule("create", certsGroup, "certificatesigningrequests/nodeclient")},
+			policy: "[{level: None, verbs: [patch]}", want: map[string]string{"patch certificatesigningrequests": "patch on certificatesigningrequests", "create certificatesigningrequests/nodeclient": "never logged as a request, and the audit policy may keep patch on certificatesigningrequests"}},
+		{name: "exec by GET is counted as a write, which carries a check", rules: []rbacv1.PolicyRule{rule("get", "", "pods/exec"), rule("update", "apps", "deployments/finalizers")},
+			policy: "[{level: None, verbs: [get]}", want: map[string]string{"get pods/exec": "get on pods/exec", "update deployments/finalizers": "never logged as a request, and the audit policy may keep get on pods/exec"}},
 		{name: "a write of a role by one who may not escalate", rules: []rbacv1.PolicyRule{rule("create", rbacGroup, "roles"), rule("get", "", "pods")},
 			policy: "[{level: None, resources: [{group: rbac.authorization.k8s.io}]}", want: map[string]string{"create roles": "create on roles", "get pods": "may be needed to grant it to others"}},
 		{name: "a write of a role by one who may", rules: []rbacv1.PolicyRule{rule("create,escalate", rbacGroup, "roles"), rule("get", "", "pods")},
