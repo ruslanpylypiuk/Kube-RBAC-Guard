@@ -2,15 +2,18 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
-## Unreleased
+## 0.5.0 (2026-12-31)
 
 ### Upgrade notes, from 0.4.0
 
-- **A report lists fewer `Unused` permissions than 0.4.0 did, and more `Unobservable` ones,** when a login may list the workloads: what a ServiceAccount did not use, and a CronJob that did not run in the window or a workload at zero replicas may need. Generated plans keep those bindings, and `check --strict` fails on taking them away. [Workloads that did not run](docs/internals/verdicts.md#workloads-that-did-not-run)
+- **A report lists fewer `Unused` permissions than 0.4.0 did, and more `Unobservable` ones,** when a login may list the workloads: what a ServiceAccount did not use, and a CronJob that did not run in the window or a workload at zero replicas may need. Generated plans keep those bindings. Generate again any plan you kept from 0.4.0 and have not applied. [Workloads that did not run](docs/internals/verdicts.md#workloads-that-did-not-run)
 - **New permission: `list` on `deployments`, `statefulsets`, `daemonsets` and `cronjobs`.** The chart's ClusterRole gets it at the upgrade, with any values, so that `report` in the collector's pod knows them. It still lists pods, ReplicaSets and Jobs only with `ui.enabled` or `publishSnapshot`. Nothing else in the default rendering changes. A login of your own for `report`, `generate`, `check`, `mcp` or `serve` keeps working without it, and a confidence line then says what is missing. [What it needs from your cluster](docs/how-it-works.md#what-it-needs-from-your-cluster)
 - `report`, `generate`, `check` and `mcp` now also list pods, ReplicaSets and Jobs when they read the cluster, as `serve` did.
 - With `--rbac stored` and on the central page, a cluster is judged by its workloads once its collector has this version. That takes no new column and no new grant.
-- **Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component):** start a collector of this version with the tables' owner first. It adds a column to the table `windows`. Until then a new collector with another login stops at its start with `must be owner of table windows`, and collectors of 0.4.0 go on as before. No new grant is needed. On SQLite, and on Postgres with one login, there is nothing to do.
+- **Postgres with [logins of their own](docs/deploy.md#a-login-for-each-component):** start a collector of this version with the tables' owner first. It adds a column to the table `windows`. Until then a new collector with another login stops at its start with `must be owner of table windows`, and collectors of 0.4.0 go on as before. No new grant is needed, but from 0.3.0 you also need those of the [0.4.0 notes](#040-2026-12-29). On SQLite, and on Postgres with one login, there is nothing to do.
+- **The audit policy counts only once you name it,** with `--audit-policy-file` or the chart's `auditPolicy.configMap`. What the policy may keep out of the log then reads `Unobservable` too. If your policy has rules with `level: None`, or omits the stage `ResponseComplete`, name it: without it such a permission can still read `Unused`. [A policy that leaves requests out](docs/deploy.md#a-policy-that-leaves-requests-out)
+- `helm upgrade --reuse-values --version 0.5.0` works. The only new value is `auditPolicy.configMap`, and its `name` is empty until you set it. No value, command or flag was removed or renamed.
+- `check`, `doctor` and `report --fail-on` are new, and nothing runs them for you. The exit codes of `report` without the flag are as before. After the upgrade, `doctor` in the collector's pod says whether the setup is complete. [Check a setup](docs/guides/doctor.md)
 
 ### Added
 

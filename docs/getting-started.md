@@ -11,7 +11,7 @@ This page takes you from an install to a list of permissions you can remove. You
 Linux and macOS, on amd64 and arm64. Set `VERSION` to one from the [releases page](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
 ```bash
-VERSION=0.4.0
+VERSION=0.5.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz
@@ -124,7 +124,7 @@ kuberbacguard doctor --audit-log /var/log/kubernetes/audit.log --cluster prod --
   --audit-policy-file /etc/kubernetes/audit-policy.yaml
 ```
 
-It is on the `main` branch and not in version 0.4.0. [Check a setup](guides/doctor.md) explains each line it prints.
+[Check a setup](guides/doctor.md) explains each line it prints.
 
 If the policy has to leave requests out, give it to `collect` too, with the same flag. What it may hide then reads `Unobservable`, not `Unused`. [A policy that leaves requests out](deploy.md#a-policy-that-leaves-requests-out)
 

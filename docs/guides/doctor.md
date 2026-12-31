@@ -2,9 +2,6 @@
 
 `Unused` means that the audit log shows no use. That is only worth something if a use would have been logged, counted, and compared with the right cluster. `kuberbacguard doctor` checks each of these on your setup and says what to do about what it finds. It writes nothing, neither to the cluster nor to the database.
 
-> [!NOTE]
-> `doctor` is on the `main` branch and not in version 0.4.0. Until the next release, install with `go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@main`.
-
 Run it before the first `collect`, again when the collector has run for a few minutes, and after each change of the audit policy, the log's place, or the database.
 
 ## Run it

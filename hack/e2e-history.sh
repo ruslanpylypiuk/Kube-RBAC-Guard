@@ -17,12 +17,13 @@
 #    are the lists the API server's audit log holds.
 # 3. The upgrade of docs/deploy.md: release 0.3.0 of the chart as
 #    krg_collector, which does not own the tables, and its central page as
-#    krg_ui, both upgraded to this chart. Until the new grants the collector is
-#    ready, answers every batch 200 and stores its snapshot, the central page
-#    is not held, and the log names the grant. The central page shows the
-#    cluster while there is no table, and refuses it with the grant in the
-#    error once there is one. After the SQL of the guide the same pods keep and
-#    read the history.
+#    krg_ui, both upgraded to this chart too early. The new collector stops,
+#    because only the owner can add a column, and the old one goes on. After a
+#    start with the owner's login it is ready. Until the new grants it answers
+#    every batch 200 and stores its snapshot, the central page is not held, and
+#    the log names the grant. The central page shows the cluster while there is
+#    no table, and refuses it with the grant in the error once there is one.
+#    After the SQL of the guide the same pods keep and read the history.
 #
 # BIN=<binary> runs another build in parts 1 and 2.
 set -euo pipefail
@@ -251,11 +252,12 @@ owner_starts() { # image
 	grep -q collecting "$WORK/owner.log" || { cat "$WORK/owner.log" >&2; fail "the owner's collector of $1 did not start"; }
 }
 
+wait_ready=(--wait --timeout 3m)
 release() { # install or upgrade, release, namespace, login, chart and its args...
 	local verb=$1 release=$2 ns=$3 login=$4
 	shift 4
 	helm --kube-context "$CTX" "$verb" "$release" "$@" -n "$ns" --set database.url="postgres://$login@$PG_HOST:5432/kuberbacguard" \
-		--set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca --wait --timeout 3m >"$WORK/$verb-$release.txt" ||
+		--set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca "${wait_ready[@]}" >"$WORK/$verb-$release.txt" ||
 		fail "helm $verb $release failed"
 }
 collector_args=(--set mode=webhook --set cluster="$CLUSTER" --set webhook.tls.secretName=kbg-webhook-tls --set publishSnapshot=true
@@ -308,36 +310,42 @@ forward
 check "$OLD_VERSION: held on the central page" "$(until_is false 90 held)" false
 check "$OLD_VERSION: tables named history" "$(sql kuberbacguard <<<"SELECT count(*) FROM pg_tables WHERE tablename = 'history'")" 0
 
-step "helm upgrade of both to this chart, before the new grants"
+errors=$(audit_errors)
+gave_up() { echo $(($(audit_errors) - errors)); }
+pods() { k -n "$COLLECT_NS" get pod -l app.kubernetes.io/instance=kbg -o name | wc -l; }
+stops() { # prints how often a pod's log says why it stopped
+	k -n "$COLLECT_NS" logs -l app.kubernetes.io/instance=kbg --tail=-1 2>/dev/null | grep -cF "must be owner of table windows" || true
+}
+
+step "helm upgrade of both to this chart, before a start with the owner's login"
+wait_ready=() # it does not get ready before the owner's start
 release upgrade kbg "$COLLECT_NS" krg_collector "${new[@]}" "${collector_args[@]}"
+wait_ready=(--wait --timeout 3m)
 release upgrade central "$CENTRAL_NS" krg_ui "${new[@]}" --set central.enabled=true
 forward
-pods() { k -n "$COLLECT_NS" get pod -l app.kubernetes.io/instance=kbg -o name | wc -l; }
+check "helm's notes name the grants" "$(grep -c 'GRANT .* ON history, births TO' "$WORK/upgrade-kbg.txt")" 2
+check "too early: the new collector's log names the table" "$(until_is 1 60 stops)" 1
+got=$(batches 200)
+check "too early: the old one answers more batches 200" "$(until_is yes 60 more_batches "$got")" yes
+check "too early: events the API server gave up" "$(gave_up)" 0
+check "too early: the cluster's page" "$(view)" 200
+
+step "a start of this version with the owner's login adds the column and the tables"
+owner_starts "$IMAGE"
+k -n "$COLLECT_NS" rollout restart deployment/kbg-kuberbacguard >/dev/null
+k -n "$COLLECT_NS" rollout status deployment/kbg-kuberbacguard --timeout=120s >/dev/null || fail "the collector does not start after the owner's"
 [[ $(until_is 1 60 pods) == 1 ]] || fail "the collector of $OLD_VERSION does not stop"
 pod=$(k -n "$COLLECT_NS" get pod -l app.kubernetes.io/instance=kbg -o jsonpath='{.items[0].metadata.name}')
-errors=$(audit_errors)
-check "helm's notes name the grants" "$(grep -c 'GRANT .* ON history, births TO' "$WORK/upgrade-kbg.txt")" 2
 grant="GRANT SELECT, INSERT, UPDATE ON history TO krg_collector"
-
-# degraded checks a collector that keeps no history and does the rest.
-degraded() { # what is missing
-	local got
-	got=$(batches 200)
-	check "$1: more batches answered 200" "$(until_is yes 60 more_batches "$got")" yes
-	check "$1: batches answered otherwise" "$(batches other)" 0
-	check "$1: events the API server gave up" "$(($(audit_errors) - errors))" 0
-	verdict "$1: the stored snapshot's age" "$(snapshot_age)s" test "$(snapshot_age)" -le 10 || failures=$((failures + 1))
-	check "$1: held on the central page" "$(until_is false 30 held)" false
-	check "$1: folded, unchanged" "$(pod_reads folded) $(pod_reads unchanged)" "0 0"
-	verdict "$1: failed" "$(pod_reads failed)" test "$(pod_reads failed)" -gt 0 || failures=$((failures + 1))
-}
-check "no table: the log names the grant, once" "$(until_is 1 15 logged "$grant")" 1
-degraded "no table"
-check "no table: the cluster's page" "$(view)" 200
-step "a start of this version with the owner's login creates the table"
-owner_starts "$IMAGE"
 check "no grant: the log names it, once" "$(until_is 1 15 logged "permission denied for table history: $grant")" 1
-degraded "no grant"
+got=$(batches 200)
+check "no grant: more batches answered 200" "$(until_is yes 60 more_batches "$got")" yes
+check "no grant: batches answered otherwise" "$(batches other)" 0
+check "no grant: events the API server gave up" "$(gave_up)" 0
+verdict "no grant: the stored snapshot's age" "$(snapshot_age)s" test "$(snapshot_age)" -le 10 || failures=$((failures + 1))
+check "no grant: held on the central page" "$(until_is false 30 held)" false
+check "no grant: folded, unchanged" "$(pod_reads folded) $(pod_reads unchanged)" "0 0"
+verdict "no grant: failed" "$(pod_reads failed)" test "$(pod_reads failed)" -gt 0 || failures=$((failures + 1))
 k -n "$CENTRAL_NS" rollout restart deployment/central-kuberbacguard-ui >/dev/null
 k -n "$CENTRAL_NS" rollout status deployment/central-kuberbacguard-ui --timeout=120s >/dev/null || fail "the central page does not start"
 forward
