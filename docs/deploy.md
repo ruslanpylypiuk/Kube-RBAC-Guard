@@ -636,7 +636,7 @@ One page can show every cluster whose collector writes to one Postgres database.
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
    ```
 
-   At every `snapshotRefresh` (5m) the collector then also lists pods, ReplicaSets, Deployments, StatefulSets, DaemonSets, Jobs and CronJobs, which the ClusterRole allows it, and stores them with the RBAC.
+   At every `snapshotRefresh` (5m) the collector then also lists pods, ReplicaSets, Deployments, StatefulSets, DaemonSets, Jobs and CronJobs, which the ClusterRole allows it with this value, and stores them with the RBAC.
 
 2. Create the login `krg_ui` as in [a login for each component](#a-login-for-each-component), and store its password and the CA where the page will run, in one of the clusters or in another:
 
@@ -702,7 +702,7 @@ A permission that was added too recently for the threshold is grey with the word
 | `oidc` | users of your identity provider who are in the allow lists | an Ingress with TLS |
 | `proxy` | users an authenticating proxy, such as an oauth2-proxy sidecar, signed in | an Ingress to the proxy |
 
-Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `list` on pods, ReplicaSets, Deployments, StatefulSets, DaemonSets, Jobs and CronJobs: they say which workload runs as a ServiceAccount, and [which did not run in the window](internals/verdicts.md#workloads-that-did-not-run). It never gets `get`, `watch` or a write verb: the code only lists.
+Every signed-in user sees every subject: the page is a map of who can do what, so the allow lists decide who may see it. With the UI enabled, the ClusterRole also gets `list` on pods, ReplicaSets and Jobs, which say which workload runs as a ServiceAccount. It never gets `get`, `watch` or a write verb: the code only lists.
 
 The UI runs as user 65532. To share the SQLite database with the collector, which runs as root in file mode, the pod runs both with primary group 65532 and `fsGroup: 65532`, and the collector creates the database with mode `0660`, so the UI can take its read locks in the `-shm` file and write exceptions. Keep the `data` volume writable for the `ui` container, as the chart mounts it, even with `ui.readOnly`.
 
@@ -895,7 +895,15 @@ kubectl -n kuberbacguard exec -i "$POD" -- kuberbacguard report \
   --cluster prod --format markdown < krg_report-password > report.md
 ```
 
-The report reads the live RBAC snapshot with the chart's ServiceAccount, which has only `list` on Roles, ClusterRoles, RoleBindings and ClusterRoleBindings. So it does not know the workloads, and what a monthly CronJob needs can read `Unused`: a confidence line says so. With `publishSnapshot` or `ui.enabled` the ClusterRole also has `list` on [the workloads](internals/verdicts.md#workloads-that-did-not-run). To report from your own machine, with your own login, needs neither.
+The report reads the live RBAC snapshot with the chart's ServiceAccount. Its ClusterRole has only `list`, on:
+
+| Resources | When | What for |
+|---|---|---|
+| Roles, ClusterRoles, RoleBindings, ClusterRoleBindings | Always | The RBAC to compare the log with |
+| Deployments, StatefulSets, DaemonSets, CronJobs | Always | To know [which workloads did not run](internals/verdicts.md#workloads-that-did-not-run), so that what a monthly CronJob needs does not read `Unused` |
+| Pods, ReplicaSets, Jobs | With `ui.enabled` or `publishSnapshot` | The workload behind each running pod, and the note on pods that started before the window. Without them a confidence line says that this note is missing |
+
+To report from your own machine, with your own login, needs none of these.
 
 ## Metrics
 

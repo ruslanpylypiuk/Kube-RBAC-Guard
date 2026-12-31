@@ -94,26 +94,40 @@ func ResolveWorkloads(pods []Pod, owners map[Object]Owner, declared []rbac.Workl
 	return out
 }
 
-// ListWorkloads lists pods, ReplicaSets, Jobs and rbac.WorkloadKinds in all
-// namespaces, all at once, and resolves the workloads. Each page is reduced to
-// owners and names before the next is read, so memory follows the page size,
-// not the cluster.
+// ListWorkloads lists rbac.PodKinds and rbac.WorkloadKinds in all namespaces,
+// all at once, and resolves the workloads. Each page is reduced to owners and
+// names before the next is read, so memory follows the page size, not the
+// cluster.
 //
-// A login that may not list one of rbac.WorkloadKinds gets the rest, and the
-// result names the kind. Any other failure is an error.
+// A login that may not list some kinds gets the rest, and the result names
+// them. The pods are of use only with all of rbac.PodKinds. Nothing to go by,
+// and any other failure, is an error.
 func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads, error) {
 	var pods []Pod
 	owners, jobs := map[Object]Owner{}, map[Object]Owner{}
-	var mu sync.Mutex // of the two below
+	var mu sync.Mutex // of the three below
 	var declared []rbac.Workload
 	var unlisted []string
+	var forbidden error
 	add := func(w rbac.Workload) {
 		mu.Lock()
 		defer mu.Unlock()
 		declared = append(declared, w)
 	}
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error {
+	list := func(kind string, list func() error) {
+		g.Go(func() error {
+			err := list()
+			if !apierrors.IsForbidden(err) {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			unlisted, forbidden = append(unlisted, kind), err
+			return nil
+		})
+	}
+	list("pods", func() error {
 		return pages(ctx, "pods", cs.CoreV1().Pods("").List, func(l *corev1.PodList) string {
 			for _, p := range l.Items {
 				pods = append(pods, Pod{Namespace: p.Namespace, Name: p.Name, ServiceAccount: p.Spec.ServiceAccountName,
@@ -122,7 +136,7 @@ func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads
 			return l.Continue
 		})
 	})
-	g.Go(func() error {
+	list("replicasets", func() error {
 		return pages(ctx, "replicasets", cs.AppsV1().ReplicaSets("").List, func(l *appsv1.ReplicaSetList) string {
 			for _, rs := range l.Items {
 				owners[Object{Kind: "ReplicaSet", Namespace: rs.Namespace, Name: rs.Name}] = Controller(rs.OwnerReferences)
@@ -130,7 +144,7 @@ func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads
 			return l.Continue
 		})
 	})
-	g.Go(func() error {
+	list("jobs", func() error {
 		return pages(ctx, "jobs", cs.BatchV1().Jobs("").List, func(l *batchv1.JobList) string {
 			for _, j := range l.Items {
 				owner := Controller(j.OwnerReferences)
@@ -145,19 +159,7 @@ func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads
 		})
 	})
 
-	optional := func(kind string, list func() error) {
-		g.Go(func() error {
-			err := list()
-			if !apierrors.IsForbidden(err) {
-				return err
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			unlisted = append(unlisted, kind)
-			return nil
-		})
-	}
-	optional("cronjobs", func() error {
+	list("cronjobs", func() error {
 		return pages(ctx, "cronjobs", cs.BatchV1().CronJobs("").List, func(l *batchv1.CronJobList) string {
 			for _, c := range l.Items {
 				w := declare("CronJob", c.ObjectMeta, c.Spec.JobTemplate.Spec.Template)
@@ -171,7 +173,7 @@ func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads
 			return l.Continue
 		})
 	})
-	optional("daemonsets", func() error {
+	list("daemonsets", func() error {
 		return pages(ctx, "daemonsets", cs.AppsV1().DaemonSets("").List, func(l *appsv1.DaemonSetList) string {
 			for _, d := range l.Items {
 				w := declare("DaemonSet", d.ObjectMeta, d.Spec.Template)
@@ -181,7 +183,7 @@ func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads
 			return l.Continue
 		})
 	})
-	optional("deployments", func() error {
+	list("deployments", func() error {
 		return pages(ctx, "deployments", cs.AppsV1().Deployments("").List, func(l *appsv1.DeploymentList) string {
 			for _, d := range l.Items {
 				w := declare("Deployment", d.ObjectMeta, d.Spec.Template)
@@ -191,7 +193,7 @@ func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads
 			return l.Continue
 		})
 	})
-	optional("statefulsets", func() error {
+	list("statefulsets", func() error {
 		return pages(ctx, "statefulsets", cs.AppsV1().StatefulSets("").List, func(l *appsv1.StatefulSetList) string {
 			for _, s := range l.Items {
 				w := declare("StatefulSet", s.ObjectMeta, s.Spec.Template)
@@ -204,9 +206,17 @@ func ListWorkloads(ctx context.Context, cs kubernetes.Interface) (rbac.Workloads
 	if err := g.Wait(); err != nil {
 		return rbac.Workloads{}, err
 	}
-	maps.Copy(owners, jobs)
 	slices.Sort(unlisted)
-	return rbac.Workloads{Read: true, Items: ResolveWorkloads(pods, owners, declared), Unlisted: unlisted}, nil
+	out := rbac.Workloads{Read: true, Unlisted: unlisted}
+	if !out.PodsRead() {
+		if !slices.ContainsFunc(rbac.WorkloadKinds, func(k string) bool { return !slices.Contains(unlisted, k) }) {
+			return rbac.Workloads{}, forbidden
+		}
+		pods = nil
+	}
+	maps.Copy(owners, jobs)
+	out.Items = ResolveWorkloads(pods, owners, declared)
+	return out, nil
 }
 
 // declare is a workload as its own object describes it.

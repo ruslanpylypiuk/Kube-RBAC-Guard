@@ -38,7 +38,7 @@ func newDoubts(workloads rbac.Workloads, w rbac.Window) doubts {
 	for _, sa := range slices.SortedFunc(maps.Keys(accounts), rbac.CompareSubjects) {
 		of := accounts[sa]
 		slices.SortFunc(of, func(a, b rbac.Workload) int { return cmp.Compare(a.String(), b.String()) })
-		why := idleReason(of, w, pauses)
+		why := idleReason(of, w, pauses, workloads.PodsRead())
 		if why == "" {
 			if n := workloadNote(of, w); n != "" {
 				d.notes[sa] = n
@@ -79,8 +79,9 @@ func more(n int, one, many string) string {
 
 // idleReason says which of the workloads of one ServiceAccount the window
 // does not show at work: one that runs from time to time and did not, or
-// every one there is, scaled to zero. It has no "; ", which joins reasons.
-func idleReason(workloads []rbac.Workload, w rbac.Window, pauses map[string]time.Duration) string {
+// every one there is, scaled to zero. Unless the pods were read, one that has
+// only pods may run beside those. It has no "; ", which joins reasons.
+func idleReason(workloads []rbac.Workload, w rbac.Window, pauses map[string]time.Duration, podsRead bool) string {
 	var whys []string
 	var zero []rbac.Workload
 	for _, l := range workloads {
@@ -90,15 +91,19 @@ func idleReason(workloads []rbac.Workload, w rbac.Window, pauses map[string]time
 			zero = append(zero, l)
 		}
 	}
+	only := "only workload"
+	if !podsRead {
+		only = "only listed workload"
+	}
 	switch {
 	case len(whys) > 0:
 		return whys[0] + more(len(whys)-1, "more workload like it", "more workloads like it")
 	case len(zero) == 0 || slices.ContainsFunc(workloads, atWork):
 		return ""
 	case len(zero) == 1:
-		return "only workload, " + zero[0].String() + ", is scaled to zero"
+		return only + ", " + zero[0].String() + ", is scaled to zero"
 	}
-	return "only workloads are scaled to zero: " + zero[0].String() + more(len(zero)-1, "more", "more")
+	return only + "s are scaled to zero: " + zero[0].String() + more(len(zero)-1, "more", "more")
 }
 
 func scaledToZero(l rbac.Workload) bool { return l.Replicas != nil && *l.Replicas == 0 }
@@ -193,7 +198,7 @@ func workloadNote(workloads []rbac.Workload, w rbac.Window) string {
 }
 
 // Unlisted says which workloads nobody listed, and what can read Unused
-// because of it. It is empty when every kind was.
+// because of it, or goes without its note. It is empty when every kind was.
 func Unlisted(workloads rbac.Workloads) string {
 	what, cure := "", ""
 	kinds := workloads.Unlisted
@@ -206,14 +211,23 @@ func Unlisted(workloads rbac.Workloads) string {
 		return ""
 	default:
 		what = "Of the cluster's workloads, " + strings.Join(kinds, ", ") + " were not listed"
-		cure = "The login that reads the cluster needs list on them. A collector older than this version lists none."
+		cure = "The login that reads the cluster needs list on them."
+		if slices.Equal(kinds, rbac.WorkloadKinds) {
+			cure += " A collector older than this version lists none."
+		}
 	}
-	var whose []string
+	var whose, effects []string
 	if slices.Contains(kinds, "cronjobs") {
 		whose = append(whose, "a CronJob that did not run in the window")
 	}
-	if len(kinds) > len(whose) {
+	if slices.ContainsFunc(kinds, func(k string) bool { return k != "cronjobs" && slices.Contains(rbac.WorkloadKinds, k) }) {
 		whose = append(whose, "a workload scaled to zero")
 	}
-	return what + ", so what " + strings.Join(whose, " or ") + " needs can read Unused. " + cure
+	if len(whose) > 0 {
+		effects = append(effects, "what "+strings.Join(whose, " or ")+" needs can read Unused")
+	}
+	if workloads.Read && !workloads.PodsRead() {
+		effects = append(effects, "no note says whose pods started before the window")
+	}
+	return what + ", so " + strings.Join(effects, ", and ") + ". " + cure
 }

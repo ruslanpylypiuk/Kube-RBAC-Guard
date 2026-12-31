@@ -53,8 +53,8 @@ type View struct {
 	// Workloads are those with pods. Of one without any the page has only the
 	// reason it gives its ServiceAccount's permissions.
 	Workloads []Workload `json:"workloads"`
-	// WorkloadsRead is false when the workloads were not listed: RBAC came
-	// from a file, or listing them failed. An identity without a workload
+	// WorkloadsRead is false when the pods were not listed: RBAC came from a
+	// file, or listing them failed. An identity without a workload
 	// then may still run pods.
 	WorkloadsRead bool `json:"workloadsRead"`
 	// Coverage is how much of the whole window the audit log covered.
@@ -337,7 +337,7 @@ func (in Inputs) View(idle time.Duration) View { return in.view(idle, nil) }
 
 // view derives the view, which proposes nothing when held is set.
 func (in Inputs) view(idle time.Duration, held *Held) (v View) {
-	v = View{Workloads: nodes(in.Workloads.Items), WorkloadsRead: in.Workloads.Read, Coverage: coverage(in.Window), GeneratedAt: in.At,
+	v = View{Workloads: nodes(in.Workloads.Items), WorkloadsRead: in.Workloads.PodsRead(), Coverage: coverage(in.Window), GeneratedAt: in.At,
 		IdlePresets: idleList, DefaultIdle: defaultIdle(in.Window), ExceptionDurations: durationList}
 	defer func() {
 		if in.Warning == "" {

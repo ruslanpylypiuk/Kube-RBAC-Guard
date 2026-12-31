@@ -644,7 +644,7 @@ func (c *Collector) observe(ctx context.Context, snap rbac.Snapshot, began time.
 func (c *Collector) logUnlisted(kinds []string) {
 	list := strings.Join(kinds, ", ")
 	if list != "" && list != c.unlisted {
-		c.cfg.Logf("this login may not list %s, so a permission that such a workload needs at its next run can read Unused: give it list on them, as the chart's ClusterRole does", list)
+		c.cfg.Logf("this login may not list %s, so a report of the stored snapshot knows less of the workloads, and says what can read Unused for it: give it list on them, as the chart's ClusterRole does", list)
 	}
 	c.unlisted = list
 }

@@ -5,9 +5,14 @@ import (
 	"time"
 )
 
-// The kinds whose own objects say more of a workload than its pods do. The
-// kinds are named as `kubectl get` takes them.
-var WorkloadKinds = []string{"cronjobs", "daemonsets", "deployments", "statefulsets"}
+// The kinds that say which workloads there are, named as `kubectl get` takes
+// them. PodKinds are the pods and what leads from one to its workload.
+// WorkloadKinds are those whose own objects say more of a workload than its
+// pods do.
+var (
+	PodKinds      = []string{"jobs", "pods", "replicasets"}
+	WorkloadKinds = []string{"cronjobs", "daemonsets", "deployments", "statefulsets"}
+)
 
 // Workload is the top owner of a set of pods, or one that has none now, and
 // the ServiceAccount they run as.
@@ -45,15 +50,21 @@ func (w Workload) Account() Subject {
 type Workloads struct {
 	Read  bool
 	Items []Workload
-	// Unlisted are those of WorkloadKinds that could not be listed, so Items
-	// has such a workload only for its pods, and without its own fields.
+	// Unlisted are the kinds that could not be listed. Items has a workload of
+	// one of WorkloadKinds then only for its pods, and without its own fields.
+	// Without one of PodKinds it has no pods.
 	Unlisted []string
 }
 
-// Listed are those of WorkloadKinds that were listed.
+// Listed are the kinds that were listed.
 func (w Workloads) Listed() []string {
 	if !w.Read {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(WorkloadKinds), func(k string) bool { return slices.Contains(w.Unlisted, k) })
+	return slices.DeleteFunc(slices.Concat(WorkloadKinds, PodKinds), func(k string) bool { return slices.Contains(w.Unlisted, k) })
+}
+
+// PodsRead reports whether Items has the pods.
+func (w Workloads) PodsRead() bool {
+	return w.Read && !slices.ContainsFunc(PodKinds, func(k string) bool { return slices.Contains(w.Unlisted, k) })
 }

@@ -70,7 +70,7 @@ kuberbacguard doctor --cluster prod --db 'postgres://krg_report@db.example.com:5
 
 | Check | What it means when it does not pass |
 |---|---|
-| `API`, `permissions` | The identity cannot `list` Roles, ClusterRoles, RoleBindings, or ClusterRoleBindings in every namespace. The line under it has the ClusterRole to create. A missing `list` on pods, ReplicaSets, Deployments, StatefulSets, DaemonSets, Jobs, or CronJobs is a warning: a report then cannot tell [which workloads did not run](../internals/verdicts.md#workloads-that-did-not-run) |
+| `API`, `permissions` | The identity cannot `list` Roles, ClusterRoles, RoleBindings, or ClusterRoleBindings in every namespace. The line under it has the ClusterRole to create. A missing `list` on Deployments, StatefulSets, DaemonSets, or CronJobs is a warning: a report then cannot tell [which workloads did not run](../internals/verdicts.md#workloads-that-did-not-run). So is one on pods, ReplicaSets, or Jobs, which the chart grants only with `ui.enabled` or `publishSnapshot`: a report then does not say whose pods started before the window |
 | `managedFields` | The RBAC does not say [when it was last changed](../internals/verdicts.md#when-a-grant-last-changed), so nothing reads `Unused`. A file for `--snapshot-file` needs `--show-managed-fields` |
 | `audit log` | The log cannot be read, holds no event, or ended more than 15 minutes ago. `doctor` reads the last 8 MiB of the file, or the last 15 minutes from CloudWatch Logs |
 | `decisions` | The events do not carry `authorization.k8s.io/decision`, so no request can be credited to a permission |

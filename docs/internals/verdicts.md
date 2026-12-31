@@ -228,7 +228,7 @@ These rules only add doubt. A ServiceAccount without a workload is judged as bef
 
 **Whether it ran** is known from `status.lastScheduleTime`, which holds only the last run. If that one is after the log's end, or in a stretch that went unread, an earlier run counts only when a stretch that was read is at least as long as the longest pause, and the CronJob existed for all of it (`ranIn`).
 
-**What it takes.** `list` on `cronjobs`, `deployments`, `statefulsets` and `daemonsets`, beside pods, ReplicaSets and Jobs. Without one of the four, the rest is used. Without pods, ReplicaSets or Jobs, or with `--snapshot-file`, no workload is known. A confidence line, and a note in each plan that takes something away, say which kinds are missing.
+**What it takes.** `list` on `cronjobs`, `deployments`, `statefulsets` and `daemonsets`, and on pods, ReplicaSets and Jobs. Without one of the first four, the rest is used. Pods lead to their workload only with all of the last three. Without them the first four still give their reasons, as in the pod of the [chart's default](../deploy.md#report), but nothing says whose pods started before the window. And a ServiceAccount whose Deployment is at zero reads `Unobservable` although a pod without one may run as it. With none of the first four and not all of the last three, or with `--snapshot-file`, no workload is known. A confidence line, and a note in each plan that takes something away, say which kinds are missing.
 
 What the rules do not see:
 
