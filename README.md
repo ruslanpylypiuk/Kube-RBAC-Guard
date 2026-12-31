@@ -243,7 +243,7 @@ kuberbacguard doctor --audit-log /var/log/kubernetes/audit.log --cluster prod --
 
 `doctor` prints a line for each thing a report depends on, and what to do about it. [Check a setup](docs/guides/doctor.md)
 
-Pick a window that covers your slowest cycle. A permission used only by a monthly CronJob shows as Unused in a one-week window.
+Pick a window that covers your slowest cycle. What the ServiceAccount of a monthly CronJob did not use in a one-week window reads Unobservable, if the login may list CronJobs. A person or a script that needs a permission once a month leaves no such trace, and it reads Unused.
 
 &nbsp;
 

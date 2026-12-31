@@ -410,8 +410,8 @@ func TestHeldFromTheLimitAfterTheLastGoodRead(t *testing.T) {
 }
 
 // (e) A view that is not held has the bytes it had before views could be:
-// the hash of its JSON, without the field and the confidence line added since,
-// is still the one that was its entity tag then.
+// the hash of its JSON, without the field and the confidence lines added and
+// changed since, is still the one that was its entity tag then.
 func TestViewThatIsNotHeldIsUnchanged(t *testing.T) {
 	const before = `"1bc0532967617cc20e9c0b1d"`
 	r := newRBACServer(t)
@@ -419,6 +419,8 @@ func TestViewThatIsNotHeldIsUnchanged(t *testing.T) {
 	then := bytes.Replace(body, []byte(`"defaultIdle":"",`), nil, 1)
 	then = regexp.MustCompile(`"A grant whose role or binding last changed inside the window[^"]*",`).ReplaceAll(then, nil)
 	then = regexp.MustCompile(`,"seen":\{.*?\}\}`).ReplaceAll(then, nil)
+	then = bytes.Replace(then, []byte(" or from a workload that did not run"), nil, 1)
+	then = bytes.Replace(then, []byte("such as by a disaster"), []byte("such as by a monthly CronJob or a disaster"), 1)
 	if tag := etag(then); tag != before {
 		t.Errorf("hash %s, want %s: %s", tag, before, body)
 	}

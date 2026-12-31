@@ -6,11 +6,16 @@
 # scalar in a manifest are indented. An indented # line is compared, since it
 # may be part of a value. Both sides render with the working tree's Chart.yaml,
 # so a release that changes the chart's version changes both alike.
+#
+# A rendering that is meant to change passes when chart-diff.expected holds its
+# changed lines, as diff prints them, and no others. A pull request that changes
+# one replaces what the file has: at its base the lines no longer differ.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REF=${1:-origin/main}
 base=$(git -C "$ROOT" merge-base "$REF" HEAD)
+expected=$ROOT/hack/chart-diff.expected
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -35,6 +40,8 @@ for m in "${modes[@]}"; do
 		helm template kbg "$ROOT/charts/kuberbacguard" --namespace kuberbacguard ${m#*:} --set ui.enabled=$ui >"$work/head.yaml"
 		if cmp -s <(without_comments "$work/base.yaml") <(without_comments "$work/head.yaml"); then
 			echo "  PASS  $name renders as at ${base:0:12}"
+		elif [[ -f $expected ]] && cmp -s "$expected" <(diff <(without_comments "$work/base.yaml") <(without_comments "$work/head.yaml") | grep '^[<>]'); then
+			echo "  PASS  $name differs from ${base:0:12} by the lines of chart-diff.expected"
 		else
 			echo "  FAIL  $name renders differently from ${base:0:12}:"
 			diff -u --label base --label head "$work/base.yaml" "$work/head.yaml" | sed 's/^/        /' || true

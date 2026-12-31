@@ -66,7 +66,7 @@ A request count can read "up to 40", with a reason. The log then does not tell w
 A log cannot vouch when it is empty, ends more than `--max-audit-lag` ago, was not read for more than half of its time, covers less than `--idle`, or has nothing that matches the cluster's RBAC. Treat 2 as a failure, as CI systems do by default.
 
 > [!WARNING]
-> Exit code 0 does not prove that the change breaks nothing. It says that no request in the recorded time would be refused. A CronJob that did not run in that time is not in the log. The end of the output says from when to when requests were recorded, and which parts of that time are missing.
+> Exit code 0 does not prove that the change breaks nothing. It says that no request in the recorded time would be refused. What a CronJob that did not run in that time needs is not in the log. When `check` reads the cluster, it lists what such a CronJob loses under "Taken away", and `--strict` fails on it. With `--snapshot-file` it knows no CronJob, and says so. The end of the output says from when to when requests were recorded, and which parts of that time are missing.
 
 A database that is a day old passes almost anything. With `--idle 168h` there is no answer until the log covers 7 days. It also limits the replay to what was used in the last 7 days, so take the longest time you have.
 

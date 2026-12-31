@@ -127,7 +127,7 @@ kuberbacguard doctor --audit-log /var/log/kubernetes/audit.log --cluster prod --
 It is on the `main` branch and not in version 0.4.0. [Check a setup](guides/doctor.md) explains each line it prints.
 
 > [!IMPORTANT]
-> Choose a time that covers your slowest cycle. A permission that only a monthly CronJob uses reads `Unused` after one week.
+> Choose a time that covers your slowest cycle. After one week the tool cannot say what a monthly CronJob needs: it reads `Unobservable`. What a person needs once a month reads `Unused`.
 
 ## Read the report
 

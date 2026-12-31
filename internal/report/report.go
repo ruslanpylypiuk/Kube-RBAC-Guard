@@ -121,7 +121,7 @@ func Build(res analyze.Result, generatedAt time.Time) Report {
 		GeneratedAt:       generatedAt.UTC(),
 		Window:            res.Window,
 		IdleSeconds:       int64(res.Idle / time.Second),
-		Confidence:        confidence(res.Window, res.Dating),
+		Confidence:        confidence(res.Window, res.Dating, res.Workloads),
 		RemovableBindings: res.Removals,
 		DanglingBindings:  res.Dangling,
 		ExcludedSubjects:  res.Excluded,
@@ -249,12 +249,12 @@ func datingLine(d analyze.Dating, weak int, w rbac.Window) string {
 // changesDoc is the section on how a change of a grant is dated, and missed.
 const changesDoc = "https://ruslanpylypiuk.github.io/Kube-RBAC-Guard/internals/verdicts/#when-a-grant-last-changed"
 
-func confidence(w rbac.Window, d analyze.Dating) []string {
-	first := fmt.Sprintf("Usage was observed from %s (%s). A permission used less often than that, such as by a monthly CronJob or a disaster recovery runbook, shows as Unused.",
-		period(w.Start, w.End), analyze.Short(w.End.Sub(w.Start)))
+func confidence(w rbac.Window, d analyze.Dating, workloads rbac.Workloads) []string {
+	first := fmt.Sprintf("Usage was observed from %s (%s). A permission used less often than that, such as by %s, shows as Unused.",
+		period(w.Start, w.End), analyze.Short(w.End.Sub(w.Start)), rareUse(workloads))
 	if !w.ObservedFrom.IsZero() {
-		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s; the collector observed from %s. A permission idle for longer, such as one used by a monthly CronJob, shows as Unused. Request counts include earlier requests of the same kind.",
-			analyze.Short(w.End.Sub(w.Start)), period(w.Start, w.End), Stamp(w.ObservedFrom))
+		first = fmt.Sprintf("A permission counts as used only if it was used in the last %s before the window's end, from %s; the collector observed from %s. A permission idle for longer, such as one used by %s, shows as Unused. Request counts include earlier requests of the same kind.",
+			analyze.Short(w.End.Sub(w.Start)), period(w.Start, w.End), Stamp(w.ObservedFrom), rareUse(workloads))
 	}
 	first += uncovered(w)
 	dates := "A grant whose role or binding last changed inside the window, by its managedFields, reads Unobservable, and so does one whose ServiceAccount the log shows created in it. " +
@@ -266,10 +266,23 @@ func confidence(w rbac.Window, d analyze.Dating) []string {
 	out := []string{
 		first,
 		"Only requests in the API server audit log count. The audit policy must log every request at Metadata level; anything it skips looks unused.",
-		"Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart. They are never proposed for removal.",
+		"Unobservable grants may be needed although the log shows no use: their use is not credited to the subject, or comes only at a restart or from a workload that did not run. They are never proposed for removal.",
 		dates,
 	}
+	if s := analyze.Unlisted(workloads); s != "" {
+		out = append(out, s)
+	}
 	return append(out, DataLoss(w)...)
+}
+
+// rareUse is an example of a use that a window can miss without a word. What
+// a CronJob needs is not one when CronJobs were listed.
+func rareUse(workloads rbac.Workloads) string {
+	const runbook = "a disaster recovery runbook"
+	if slices.Contains(workloads.Listed(), "cronjobs") {
+		return runbook
+	}
+	return "a monthly CronJob or " + runbook
 }
 
 // uncovered says how much of the window the log covers, if not all of it.

@@ -19,11 +19,13 @@ const rbacGroup = "rbac.authorization.k8s.io"
 // listed are what the commands list, in every namespace.
 var listed = []struct {
 	group, resource string
-	// optional resources only name the workloads of a ServiceAccount.
+	// optional resources are the workloads of the ServiceAccounts: without
+	// them a report cannot tell which did not run.
 	optional bool
 }{
 	{rbacGroup, "roles", false}, {rbacGroup, "clusterroles", false}, {rbacGroup, "rolebindings", false}, {rbacGroup, "clusterrolebindings", false},
-	{"", "pods", true}, {"apps", "replicasets", true}, {"batch", "jobs", true},
+	{"", "pods", true}, {"apps", "replicasets", true}, {"apps", "deployments", true}, {"apps", "statefulsets", true}, {"apps", "daemonsets", true},
+	{"batch", "jobs", true}, {"batch", "cronjobs", true},
 }
 
 // Cluster checks that the API answers, that this identity may list what the
@@ -57,7 +59,7 @@ func Cluster(ctx context.Context, cs kubernetes.Interface) (checks []Check, uid 
 	}
 	if len(optional) > 0 {
 		checks = append(checks, warn(permissions, who+" may list the RBAC, and not "+strings.Join(optional, ", "),
-			"Only the web UI and collect --publish-snapshot list these, to show which workloads run as a ServiceAccount. The chart grants them with ui.enabled or publishSnapshot."))
+			"Without them a report cannot tell which workloads did not run, so what a monthly CronJob needs can read Unused. The chart grants them with ui.enabled or publishSnapshot."))
 	} else {
 		checks = append(checks, pass(permissions, "%s may list the RBAC, and the workloads", who))
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 )
 
 // fakeAPI answers LIST requests with an empty first page that points to a
@@ -67,7 +71,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func kindOf(path string) string {
 	return map[string]string{"roles": "Role", "clusterroles": "ClusterRole", "rolebindings": "RoleBinding",
-		"clusterrolebindings": "ClusterRoleBinding", "pods": "Pod", "replicasets": "ReplicaSet", "jobs": "Job"}[path[strings.LastIndex(path, "/")+1:]]
+		"clusterrolebindings": "ClusterRoleBinding", "pods": "Pod", "replicasets": "ReplicaSet", "jobs": "Job",
+		"cronjobs": "CronJob", "daemonsets": "DaemonSet", "deployments": "Deployment", "statefulsets": "StatefulSet"}[path[strings.LastIndex(path, "/")+1:]]
 }
 
 func client(t *testing.T, want int) (kubernetes.Interface, *fakeAPI) {
@@ -105,18 +110,121 @@ func TestLoadSnapshotListsKindsConcurrently(t *testing.T) {
 	}
 }
 
-// Pods, ReplicaSets and Jobs are listed at once and still resolve owners.
+// The seven kinds are listed at once and still resolve owners.
 func TestListWorkloadsListsConcurrently(t *testing.T) {
-	cs, f := client(t, 3)
+	cs, f := client(t, 7)
 	got, err := ListWorkloads(context.Background(), cs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.peak != 3 {
-		t.Errorf("%d lists in flight at most, want 3", f.peak)
+	if f.peak != 7 {
+		t.Errorf("%d lists in flight at most, want 7", f.peak)
 	}
-	if len(got) != 1 || got[0].Kind != "Deployment" || got[0].Name != "web" || got[0].ServiceAccount != "web" {
+	i := slices.IndexFunc(got.Items, func(w rbac.Workload) bool { return len(w.Pods) > 0 })
+	if !got.Read || got.Unlisted != nil || len(got.Items) != 5 || i < 0 || got.Items[i].Kind != "Deployment" || got.Items[i].Name != "web" || got.Items[i].ServiceAccount != "web" {
 		t.Errorf("workloads %+v; requests %v", got, f.paths)
+	}
+}
+
+// api answers a LIST of each kind with its items, 403 for a kind that is
+// forbidden, and 404 for one that is broken.
+func api(t *testing.T, items map[string]string, forbidden, broken []string) kubernetes.Interface {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plural := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case slices.Contains(forbidden, plural):
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"%s is forbidden"}`, plural)
+		case slices.Contains(broken, plural):
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404,"message":"%s is broken"}`, plural)
+		default:
+			fmt.Fprintf(w, `{"kind":"%sList","metadata":{},"items":[%s]}`, kindOf(r.URL.Path), items[plural])
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL, QPS: 100, Burst: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cs
+}
+
+var workloadItems = map[string]string{
+	"pods": `
+		{"metadata":{"name":"web-5d-x","namespace":"demo","ownerReferences":[{"kind":"ReplicaSet","name":"web-5d","controller":true,"apiVersion":"apps/v1","uid":"u"}]},
+		 "spec":{"serviceAccountName":"web"},"status":{"phase":"Running","startTime":"2026-12-02T10:00:00Z"}},
+		{"metadata":{"name":"web-5d-y","namespace":"demo","ownerReferences":[{"kind":"ReplicaSet","name":"web-5d","controller":true,"apiVersion":"apps/v1","uid":"u"}]},
+		 "spec":{"serviceAccountName":"web"},"status":{"phase":"Running","startTime":"2026-12-05T10:00:00Z"}},
+		{"metadata":{"name":"nightly-1-z","namespace":"demo","ownerReferences":[{"kind":"Job","name":"nightly-1","controller":true,"apiVersion":"batch/v1","uid":"u"}]},
+		 "spec":{"serviceAccountName":"nightly"},"status":{"phase":"Succeeded","startTime":"2026-12-05T03:00:00Z"}},
+		{"metadata":{"name":"new","namespace":"demo","creationTimestamp":"2026-12-06T00:00:00Z"},"spec":{"serviceAccountName":"new"},"status":{"phase":"Pending"}}`,
+	"replicasets": `{"metadata":{"name":"web-5d","namespace":"demo","ownerReferences":[{"kind":"Deployment","name":"web","controller":true,"apiVersion":"apps/v1","uid":"u"}]}}`,
+	"jobs": `
+		{"metadata":{"name":"nightly-1","namespace":"demo","ownerReferences":[{"kind":"CronJob","name":"nightly","controller":true,"apiVersion":"batch/v1","uid":"u"}]},"spec":{"suspend":true}},
+		{"metadata":{"name":"done","namespace":"demo"},"spec":{"template":{"spec":{"serviceAccountName":"done"}}}},
+		{"metadata":{"name":"held","namespace":"demo"},"spec":{"suspend":true,"template":{"spec":{"serviceAccountName":"held"}}}}`,
+	"cronjobs": `
+		{"metadata":{"name":"nightly","namespace":"demo","creationTimestamp":"2026-11-01T00:00:00Z"},
+		 "spec":{"schedule":"0 3 * * *","jobTemplate":{"spec":{"template":{"spec":{"serviceAccountName":"nightly"}}}}},"status":{"lastScheduleTime":"2026-12-05T03:00:00Z"}},
+		{"metadata":{"name":"paused","namespace":"demo","creationTimestamp":"2026-11-01T00:00:00Z"},
+		 "spec":{"schedule":"@monthly","suspend":true,"jobTemplate":{"spec":{"template":{"spec":{}}}}}}`,
+	"daemonsets":   `{"metadata":{"name":"agent","namespace":"demo"},"spec":{"template":{"spec":{"serviceAccountName":"agent"}}},"status":{"desiredNumberScheduled":3}}`,
+	"deployments":  `{"metadata":{"name":"web","namespace":"demo"},"spec":{"replicas":2,"template":{"spec":{"serviceAccountName":"web"}}}}`,
+	"statefulsets": `{"metadata":{"name":"db","namespace":"demo"},"spec":{"replicas":0,"template":{"spec":{"serviceAccountName":"db"}}}}`,
+}
+
+// A workload is described by its own object and by its pods, and is there
+// without pods too. A finished pod does not count as started.
+func TestListWorkloadsReadsEachKind(t *testing.T) {
+	got, err := ListWorkloads(context.Background(), api(t, workloadItems, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	none := []string{}
+	want := rbac.Workloads{Read: true, Items: []rbac.Workload{
+		{Namespace: "demo", Kind: "CronJob", Name: "nightly", ServiceAccount: "nightly", Pods: []string{"nightly-1-z"},
+			Schedule: "0 3 * * *", Created: at("2026-11-01T00:00:00Z"), LastRun: at("2026-12-05T03:00:00Z")},
+		{Namespace: "demo", Kind: "CronJob", Name: "paused", ServiceAccount: "default", Pods: none, Suspended: true, Schedule: "@monthly", Created: at("2026-11-01T00:00:00Z")},
+		{Namespace: "demo", Kind: "DaemonSet", Name: "agent", ServiceAccount: "agent", Pods: none, Replicas: new(int32(3))},
+		{Namespace: "demo", Kind: "Deployment", Name: "web", ServiceAccount: "web", Pods: []string{"web-5d-x", "web-5d-y"}, Started: at("2026-12-05T10:00:00Z"), Replicas: new(int32(2))},
+		{Namespace: "demo", Kind: "Job", Name: "held", ServiceAccount: "held", Pods: none, Suspended: true},
+		{Namespace: "demo", Kind: "Pod", Name: "new", ServiceAccount: "new", Pods: []string{"new"}, Started: at("2026-12-06T00:00:00Z")},
+		{Namespace: "demo", Kind: "StatefulSet", Name: "db", ServiceAccount: "db", Pods: none, Replicas: new(int32(0))},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// A login of the chart before it listed CronJobs gets what its role allows,
+// and the kinds it does not are named. Any other failure is one.
+func TestListWorkloadsWithoutItsNewPermissions(t *testing.T) {
+	got, err := ListWorkloads(context.Background(), api(t, workloadItems, []string{"deployments", "cronjobs"}, nil))
+	if err != nil || !got.Read || !slices.Equal(got.Unlisted, []string{"cronjobs", "deployments"}) || !slices.Equal(got.Listed(), []string{"daemonsets", "statefulsets"}) {
+		t.Fatalf("%v, %+v", err, got)
+	}
+	for _, w := range got.Items {
+		if w.Schedule != "" || w.Kind == "Deployment" && (w.Replicas != nil || len(w.Pods) != 2) {
+			t.Errorf("a workload known by its pods alone: %+v", w)
+		}
+	}
+	for _, kind := range []string{"pods", "replicasets", "jobs"} {
+		if got, err := ListWorkloads(context.Background(), api(t, workloadItems, []string{kind}, nil)); err == nil || got.Read || !strings.HasPrefix(err.Error(), "list "+kind+": ") {
+			t.Errorf("%s forbidden: %v, %+v", kind, err, got)
+		}
+	}
+	if got, err := ListWorkloads(context.Background(), api(t, workloadItems, nil, []string{"cronjobs"})); err == nil || got.Read {
+		t.Errorf("cronjobs broken: %v, %+v", err, got)
 	}
 }
 

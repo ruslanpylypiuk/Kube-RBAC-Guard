@@ -2360,7 +2360,77 @@ A row is refused when some `g` may have allowed it and no `h` keeps that. So RBA
 - [x] Unit: names that were not recorded, a group that the requester had only at times, an aggregated ClusterRole whose child changes, a wildcard replaced by what was seen, each reason for exit code 2, and golden files of the three formats.
 - [x] Live, on kind: `hack/e2e-check.sh`. For six changes `check` names the requests that `kubectl auth can-i` refuses once the change is applied, and no other: nothing changed, a wildcard narrowed to what was used, two verbs taken away, another object name, a rule taken out of a child of an aggregated ClusterRole, and a binding deleted. RBAC from a file and a copy of the database give the same.
 
-**Not covered.** The replay knows the requests of the window and no others. A CronJob that did not run in it, or a code path that no one took, breaks without a finding, unless the log says that it cannot tell. Admission policies and other authorizers are not asked.
+**Not covered.** The replay knows the requests of the window and no others. A code path that no one took breaks without a finding, unless the log says that it cannot tell. Of a CronJob that did not run in it [8.2](#82-workload-aware-verdicts) knows. Admission policies and other authorizers are not asked.
+
+### 8.2 Workload-aware verdicts
+
+A permission reads `Unused` when no request of the window needed it. That says little of a workload that did not run in the window: a monthly CronJob, a suspended one, a Deployment at zero replicas. Its next run needs what this one never showed. Until now the report only warned of it in general. The API server knows which workloads those are, so the verdict can.
+
+**Data shape**
+
+```
+Workload   {namespace, kind, name, serviceAccount, pods[]}, as before, and new
+           started      when the newest of its unfinished pods started
+           replicas     how many pods it asks for: Deployment, StatefulSet, DaemonSet. Absent when that is not known
+           suspended    CronJob, and a Job without an owner
+           schedule, created, lastRun   CronJob
+Workloads  {read, items[], unlisted[]}. unlisted are the kinds the login may not list
+Options.Workloads   what Analyze, Generate and Check judge by. The zero value is: not read
+```
+
+A workload is now also listed when it has no pod. Its ServiceAccount is then that of its pod template, `default` when the template names none.
+
+**Rules.** Each one adds doubt or a note. None takes a reason away, so a workload that is not in the list changes nothing.
+
+| The ServiceAccount has | Effect on what no request used |
+|---|---|
+| A CronJob whose longest pause between two runs is longer than the window. With `--idle` the window is that long | `Unobservable`: "its CronJob ns/name runs less often than the window" |
+| A CronJob that is suspended, or a suspended Job without an owner | `Unobservable`: "its CronJob ns/name is suspended" |
+| A CronJob whose last run is before the window, or that never ran | `Unobservable`: "its CronJob ns/name did not run in the window" |
+| Workloads scaled to zero, and none that runs | `Unobservable`: "its only workload, Deployment ns/name, is scaled to zero" |
+| A workload whose unfinished pods all started before the window | The verdict stays, with the note "startup-only calls are not in the window; restart before acting" |
+
+The reason goes where the date of a grant goes since phase 7: on every permission of the grant, beside its other reasons. So one rule in `newPass` gives the same answer everywhere:
+
+- `report`, the UI and `mcp` show the reason, and nothing is proposed for removal or narrowing.
+- `generate` leaves the binding as it is, and says why. A plan that drops something carries the note.
+- `check` lists such a permission as one the log cannot vouch for, and fails on it with `--strict`.
+- The count of permissions that are only too new, on the command line and on the page, leaves out one with a second reason, as it already does.
+
+A ServiceAccount also holds what is granted to its groups: `system:serviceaccounts`, `system:serviceaccounts:<namespace>` and `system:authenticated`. The first four rules apply to those grants too, and the reason names the member.
+
+**The last run.** `status.lastScheduleTime` is the last one only. When it is after the window's end, because the log lags, or in a stretch that was not read, an earlier run must be in the log: some stretch that was read, after the CronJob was created and before its last run, has to be as long as the longest pause. If none is, the rule applies.
+
+**The schedule** is parsed by `github.com/robfig/cron/v3`. It is a new dependency, and the only one: the CronJob controller and the validation of the API server use the same version of it (v3.0.1 in Kubernetes 1.35), so what the cluster accepts is read the same way, and it needs no module itself. Rejected: a parser of our own. Day of month and day of week are joined by "or" unless one is `*`, and names, steps, `?` and `@every` all have rules of their own. The longest pause is found by walking four years of the schedule, day by day, in UTC. The time zone moves every run alike, except for the hour of a clock change. A schedule that cannot be read, or that never comes, makes the rule apply.
+
+**New permissions**
+
+| Verb | Kinds | Who |
+|---|---|---|
+| `list` | `deployments`, `statefulsets`, `daemonsets` (`apps`), `cronjobs` (`batch`) | Beside `list` on pods, ReplicaSets and Jobs: `serve` and `collect --publish-snapshot`, as before, and now `report`, `generate`, `check` and `mcp` that read a live cluster |
+
+The chart grants them where it grants the other three: with `ui.enabled` or `publishSnapshot`. The default ClusterRole stays as it is.
+
+Nothing fails without them. When one of the four new kinds is forbidden, the rest is used. When pods, ReplicaSets or Jobs cannot be listed, or for `--snapshot-file`, no workload is known. A confidence line then says which kinds were not listed and what can read `Unused` because of it. `doctor` warns of them.
+
+**The store.** No new table, no new column and no new grant. The workloads are in the column `workloads` of `snapshots` already, as gzipped JSON, and older readers ignore the new fields. A reader must tell "no CronJob" from "written by a collector that lists none", so the kinds that were listed go into the comment of the gzip header, which older readers skip. Rejected: a column. On Postgres only the tables' owner can add one, and every other collector would stop at the upgrade until it has. It could also go stale: a collector of an older version writes the workloads and does not know the column.
+
+**Limits**
+
+- Only the workloads of now are known. A Deployment that was at zero for most of the window and runs today, or a CronJob that was deleted, leaves no trace.
+- A workload of another kind, such as an Argo Rollout or what an operator creates, is known by its pods. At zero pods it is not known.
+- A ServiceAccount with one workload at zero and another that runs keeps its verdicts, with a note that names the one at zero.
+- A run in the window shows what that run did. A code path it did not take reads `Unused`, as before.
+- The start of a pod is judged, not that of a container: after a crash in the window the note is there although the calls are too.
+- A program outside the cluster that uses a token of the ServiceAccount is no workload.
+
+**Checks**
+
+- [x] Property (`TestWorkloadsOnlyAddDoubt`), on generated clusters, whose requests went through the collector and a store, and generated workloads: with the workloads every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, no removal is new, following the report or a plan still allows each recorded request, and the count of permissions that are only too new does not grow. 400 clusters a run. Two runs of 4,000 on other seeds: 12,857 permissions went to `Unobservable`, 12,496 plans, no failure.
+- [x] Unit: each rule in the report, the plan and the check at once (`TestWorkloadRules`), grants of groups, the schedules, against a walk of every run and by fuzzing, a kind that may not be listed, the stored form with a row of 0.4.0, the page's counts, `mcp` against the report, and a golden file.
+- [x] Live, on kind: `hack/e2e-cronjob.sh`. Of seven ServiceAccounts with one Role, those of a monthly CronJob, a suspended one and a Deployment at zero read `Unobservable`, 9 permissions that the merge base reads `Unused`. A CronJob of every minute, a Deployment and a ServiceAccount without a workload read as before. In the whole cluster `Unused` went from 62 to 50 permissions and `Unobservable` from 29 to 41: the other three are built-in grants of `system:authenticated`. Stored RBAC, `generate` and `check` agree. A login with 0.4.0's ClusterRole gets the old verdicts and a line that says so. After a run, a scale-up and a restart the three read like any other.
+
+`make chart-diff` fails when a default rendering changes, and `ui.enabled` renders the new permissions. So the lines that are meant to change are in `hack/chart-diff.expected`, and it passes only when they are the whole difference.
 
 ### Phase 8.3: prove the log is complete
 

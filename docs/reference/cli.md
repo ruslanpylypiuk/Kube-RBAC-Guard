@@ -80,7 +80,7 @@ Read the audit log and record which permissions each subject used. [Turn on the 
 | `--mode string` | `file` | Event source: file (tail `--audit-log`), webhook (receive the API server audit webhook on `--listen`) or eks (read an EKS cluster's audit log from CloudWatch Logs) |
 | `--no-snapshot` | | Do not read RBAC; object names are not recorded, resourceNames grants report Unobservable, and no history of the RBAC is kept |
 | `--poll-interval duration` | | **file mode.** How often the log is checked for new lines (default 1s); eks mode: how often CloudWatch Logs is searched (default 30s) |
-| `--publish-snapshot` | | At every `--snapshot-refresh` also list pods, ReplicaSets and Jobs, and store the RBAC and the workloads in `--db`, for report and generate `--rbac stored` |
+| `--publish-snapshot` | | At every `--snapshot-refresh` also list pods and the workloads that own them, CronJobs among them, and store the RBAC and the workloads in `--db`, for report and generate `--rbac stored` |
 | `--quiet-gap duration` | `10m` | A silence of the whole log at least this long is recorded as a gap; in file and webhook mode it is time nothing was written, which the log does not cover; 0 turns it off |
 | `--region string` | | **eks mode.** AWS region of the cluster (default: `AWS_REGION` or the profile's region) |
 | `--reset-cursor` | | **eks mode.** Replace the saved `--settle`, `--late` and `--margin`; both passes restart at the older position, so up to `--late` of records may be counted twice |

@@ -91,7 +91,7 @@ kuberbacguard generate --cluster prod --db rbac.db \
 
 !!! warning "`Unused` covers only the time you recorded"
 
-    A permission that only a monthly CronJob uses reads `Unused` after one week. Record for as long as your slowest cycle, and [read the report's confidence lines](guides/review-a-report.md#read-the-warnings-and-the-confidence-lines) before you remove anything.
+    After one week a permission that someone needs once a month reads `Unused`. Record for as long as your slowest cycle, and [read the report's confidence lines](guides/review-a-report.md#read-the-warnings-and-the-confidence-lines) before you remove anything.
 
 ## What you get
 
