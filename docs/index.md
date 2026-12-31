@@ -29,7 +29,7 @@ KubeRBACGuard reads the API server's audit log, compares what each subject did w
 === "Release binary"
 
     ```bash
-    VERSION=0.4.0
+    VERSION=0.5.0
     OS=$(uname -s | tr '[:upper:]' '[:lower:]')
     ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
     FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz

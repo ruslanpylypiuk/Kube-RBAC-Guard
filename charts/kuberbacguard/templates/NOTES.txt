@@ -103,13 +103,15 @@ docs/deploy.md#a-login-for-each-component, and put its password in a file:
 {{- if and .Release.IsUpgrade .Values.database.url }}
 
 Since 0.4.0 the collectors keep the history of each cluster's RBAC, and when
-its ServiceAccounts were created, in two new tables, history and births. If the
-logins do not all own the tables, start a collector of this version with the
-login that does, which creates them, and then run as that login:
+its ServiceAccounts were created, in two new tables, history and births. 0.5.0
+adds a column to the table windows. If the logins do not all own the tables,
+start a collector of this version with the login that does, which creates all
+three. Until then the others stop with "must be owner of table windows". Then
+run as that login:
 
   GRANT SELECT, INSERT, UPDATE ON history, births TO krg_collector;
   GRANT SELECT ON history, births TO krg_report, krg_ui;
 
-Until then a collector works as before and keeps neither, and its log says so.
-See docs/deploy.md#grant-the-history-after-an-upgrade.
+Without these grants a collector keeps neither, and its log says so. The column
+needs none. See docs/deploy.md#grant-the-history-after-an-upgrade.
 {{- end }}

@@ -2,9 +2,6 @@
 
 A pull request that narrows a role looks right until the workload is refused in production. `check` finds that out before the merge. It builds the RBAC your cluster would have with the proposed manifests, replays the requests a collector recorded against it, and exits with 1 if one of them would be refused.
 
-> [!NOTE]
-> `check` and `report --fail-on` are on the `main` branch and not in version 0.4.0. Until the next release, install with `go install github.com/ruslanpylypiuk/Kube-RBAC-Guard/cmd/kuberbacguard@main`.
-
 You need recorded usage that covers your slowest cycle, and the RBAC manifests as they will be applied.
 
 ## Run it once by hand
@@ -111,7 +108,7 @@ jobs:
 
       - name: Install kuberbacguard
         env:
-          VERSION: 0.5.0 # the first release after 0.4.0
+          VERSION: 0.5.0 # or later
         run: |
           file=kuberbacguard_${VERSION}_linux_amd64.tar.gz
           url=https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/v$VERSION

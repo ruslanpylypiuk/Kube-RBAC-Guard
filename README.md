@@ -67,7 +67,7 @@ Roles accumulate permissions. Nobody removes them, because nobody can prove whic
 Install the CLI on Linux or macOS from a [release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases):
 
 ```bash
-VERSION=0.4.0
+VERSION=0.5.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz
@@ -361,7 +361,7 @@ The Helm chart runs the collector in one of three modes:
 
 ```bash
 # 1) Install in file mode
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 \
   -n kuberbacguard --create-namespace \
   --set mode=file --set cluster=prod
 
@@ -382,7 +382,7 @@ The page proposes nothing from RBAC it could not read lately. When RBAC was last
 `serve --all-clusters` shows every cluster in one database. The page opens on a card per cluster, the ones that need attention first, and each opens that cluster's map. It asks no Kubernetes API: each cluster's collector stores its RBAC beside its counts (`collect --publish-snapshot`). In the chart, `publishSnapshot=true` turns that on for a collector that writes Postgres, and `central.enabled=true` installs the page as a release of its own:
 
 ```bash
-helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.4.0 \
+helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 \
   -n kuberbacguard-central --create-namespace --set central.enabled=true \
   --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
   --set database.passwordSecret.name=central-db
