@@ -59,6 +59,7 @@ Read the audit log and record which permissions each subject used. [Turn on the 
 | Flag | Default | Description |
 |---|---|---|
 | `--audit-log string` | | **file mode.** Path of the API server audit log (`--audit-log-path`) |
+| `--audit-policy-file string` | | The audit policy the API server runs with (its `--audit-policy-file`), stored in `--db` for every report: what it may keep out of the log reads Unobservable; read once, at the start |
 | `--class-quiet-gap duration` | `6h` | **eks mode.** A silence of get, list or watch requests this long while others arrive makes that verb's grants Unobservable; 0 turns it off |
 | `--cluster string` | `default` | Cluster name recorded with every access |
 | `--cluster-uid string` | | The cluster's identity, stored with its window; a flush under the same `--cluster` with another identity is refused (default: the UID of ClusterRole cluster-admin in the RBAC snapshot) |
@@ -102,6 +103,7 @@ Compare recorded usage with the cluster's RBAC. [Review a report](../guides/revi
 
 | Flag | Default | Description |
 |---|---|---|
+| `--audit-policy-file string` | | The audit policy the API server runs with (its `--audit-policy-file`): what it may keep out of the log reads Unobservable; added to those that collect `--audit-policy-file` stored |
 | `--cluster string` | `default` | Cluster name used by collect |
 | `--context string` | | Kubeconfig context |
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
@@ -129,6 +131,7 @@ Replay recorded usage against changed RBAC manifests, to fail a pull request tha
 | Flag | Default | Description |
 |---|---|---|
 | `--after path` | | Path of the RBAC manifests to check, as they will be applied: a file, a directory, or - for stdin; repeat it for more |
+| `--audit-policy-file string` | | The audit policy the API server runs with (its `--audit-policy-file`): what it may keep out of the log reads Unobservable; added to those that collect `--audit-policy-file` stored |
 | `--cluster string` | `default` | Cluster name used by collect |
 | `--context string` | | Kubeconfig context |
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
@@ -158,6 +161,7 @@ Least-privilege roles and bindings for an identity, and the steps to move it to 
 | Flag | Default | Description |
 |---|---|---|
 | `--all` | | Plan for every User and ServiceAccount that holds a permission the plan takes away |
+| `--audit-policy-file string` | | The audit policy the API server runs with (its `--audit-policy-file`): what it may keep out of the log reads Unobservable; added to those that collect `--audit-policy-file` stored |
 | `--cluster string` | `default` | Cluster name used by collect |
 | `--context string` | | Kubeconfig context |
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |
@@ -184,6 +188,7 @@ Serve the web UI and its API. [Web UI](../deploy.md#web-ui) covers sign-in, exce
 | Flag | Default | Description |
 |---|---|---|
 | `--all-clusters` | | Serve every cluster in the database, with a switcher in the page, each by the RBAC its collector stored with `--publish-snapshot`; no Kubernetes API is asked |
+| `--audit-policy-file string` | | The audit policy the API server runs with (its `--audit-policy-file`): what it may keep out of the log reads Unobservable; added to those that collect `--audit-policy-file` stored; read once, at the start |
 | `--auth string` | `none` | Sign-in: none (loopback `--listen` only), basic, oidc or proxy |
 | `--cluster string` | `default` | Cluster name used by collect |
 | `--clusters-in-memory int` | `3` | **all-clusters.** How many clusters keep their views in memory; the one asked for least recently is read again when it is opened |
@@ -225,6 +230,7 @@ Answer an AI assistant's questions about the report, over stdin and stdout (MCP)
 |---|---|---|
 | `--all-clusters` | | Answer for every cluster in the database, each by the RBAC its collector stored with `--publish-snapshot`; no Kubernetes API is asked |
 | `--allow-writes` | | Let the client add and remove exceptions; it can otherwise only read |
+| `--audit-policy-file string` | | The audit policy the API server runs with (its `--audit-policy-file`): what it may keep out of the log reads Unobservable; added to those that collect `--audit-policy-file` stored |
 | `--cluster string` | `default` | Cluster name used by collect |
 | `--context string` | | Kubeconfig context |
 | `--db string` | `kuberbacguard.db` | Database written by collect: a SQLite file, or a `postgres://user@host/db` URL without a password |

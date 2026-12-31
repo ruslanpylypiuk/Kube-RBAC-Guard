@@ -3,12 +3,14 @@
 package auditpolicy
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -74,6 +76,16 @@ func ReadFile(path string) (*Policy, error) {
 		return nil, fmt.Errorf("audit policy %s: %w", path, err)
 	}
 	return p, nil
+}
+
+// Text is the policy as Parse reads it, the same for policies that log the
+// same way however their files are written.
+func (p *Policy) Text() string {
+	text, err := json.Marshal(auditv1.Policy{TypeMeta: metav1.TypeMeta{APIVersion: "audit.k8s.io/v1", Kind: "Policy"}, OmitStages: p.OmitStages, Rules: p.Rules})
+	if err != nil {
+		panic(err) // it holds only strings, lists and bools
+	}
+	return string(text)
 }
 
 // Request is what the audit policy is asked about a request. The user and the

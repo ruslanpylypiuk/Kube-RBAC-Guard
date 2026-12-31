@@ -81,6 +81,17 @@ The window keeps, in `Seen`, the first and last event time of each tracked class
 
 An audit policy, or a managed platform, can leave a whole kind of request out of the log. If the window never saw a single `list` from anyone, then "no `list` on secrets was recorded" proves nothing about secrets. So the analysis makes every permission of an unseen class `Unobservable`, whatever the source (`silences` in [`internal/analyze/tables.go`](../../internal/analyze/tables.go)). A silence of a class inside the window is a class gap, which only the EKS source records.
 
+## The audit policy
+
+With `collect --audit-policy-file` the window also holds the policy, as text, with the time of the first and the last event that a collector read with it (`Window.AuditPolicies` in [`internal/rbac/types.go`](../../internal/rbac/types.go)). Every reader of the database then knows [what the log leaves out](verdicts.md#requests-the-audit-policy-leaves-out): `report`, `generate`, `check`, `mcp`, the web UI, and the central page.
+
+- A policy with other rules is kept beside the first one. A comment or another order of keys is no other policy, because the text is written from the parsed rules.
+- The analysis asks those that a collector had during the window, and always the last one, which nothing says has changed since. One that ended before the window started does not count (`PoliciesInForce`).
+- A collector without the flag adds none and removes none.
+- A policy given to the reader counts for the whole window, beside the stored ones.
+
+A collector cannot see that the API server's policy changed. Give it the new file when you change the policy. [`doctor`](../guides/doctor.md) compares the end of the log with a policy.
+
 ## Settled time
 
 `Settled` is set by a source that reads a log out of order. Every record dated before it was read. Records dated after it may still arrive late. The EKS source sets it through `Collector.Advance`. When `End` is later than `Settled`, the report adds a line saying that requests in late records may be missing.

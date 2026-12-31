@@ -126,6 +126,8 @@ kuberbacguard doctor --audit-log /var/log/kubernetes/audit.log --cluster prod --
 
 It is on the `main` branch and not in version 0.4.0. [Check a setup](guides/doctor.md) explains each line it prints.
 
+If the policy has to leave requests out, give it to `collect` too, with the same flag. What it may hide then reads `Unobservable`, not `Unused`. [A policy that leaves requests out](deploy.md#a-policy-that-leaves-requests-out)
+
 > [!IMPORTANT]
 > Choose a time that covers your slowest cycle. After one week the tool cannot say what a monthly CronJob needs: it reads `Unobservable`. What a person needs once a month reads `Unused`.
 

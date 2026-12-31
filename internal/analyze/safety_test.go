@@ -29,6 +29,8 @@ type request struct {
 	groups []string
 	key    rbac.AccessKey
 	logged string
+	// created is set for an update or a patch that created its object.
+	created bool
 }
 
 type cluster struct {
@@ -73,7 +75,7 @@ func auditEvents(reqs []request) []*auditv1.Event {
 	for i, r := range reqs {
 		at := metav1.NewMicroTime(start.Add(time.Duration(i) * time.Second))
 		code := int32(200)
-		if r.key.Verb == "create" {
+		if r.key.Verb == "create" || r.created {
 			code = 201
 		}
 		k := r.key

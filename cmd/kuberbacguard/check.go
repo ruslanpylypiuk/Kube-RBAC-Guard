@@ -11,10 +11,28 @@ import (
 	"time"
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/analyze"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/auditpolicy"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/kube"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/report"
 )
+
+// policyFlag is the help of --audit-policy-file where a report is made.
+const policyFlag = "the audit policy the API server runs with (its --audit-policy-file): what it may keep out of the log reads Unobservable; added to those that collect --audit-policy-file stored"
+
+// readPolicy reads the audit policy in the file at path. One that cannot be
+// read leaves no answer: without it a permission may read Unused only because
+// its requests are not logged.
+func readPolicy(path string) ([]rbac.AuditPolicy, error) {
+	if path == "" {
+		return nil, nil
+	}
+	p, err := auditpolicy.ReadFile(path)
+	if err != nil {
+		return nil, noAnswer{err}
+	}
+	return []rbac.AuditPolicy{{Policy: p.Text()}}, nil
+}
 
 // noAnswer is why a gate, check or report --fail-on, neither passes nor
 // fails: exit code 2, while 1 is a finding.

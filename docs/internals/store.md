@@ -31,7 +31,7 @@ On SQLite the connection enforces the read-only handle as well: `openSQLiteReadO
 | Table | Primary key | Holds |
 |---|---|---|
 | `usage` | Every key column: cluster, subject kind, subject namespace, subject name, verb, API group, resource, subresource, namespace, name, and non-resource URL | `count`, `first_seen`, `last_seen`, `groups`, `common_groups` |
-| `windows` | `cluster` | Start and end, event counters, sources, named resources, gaps, webhook batch counters, `seen`, `settled_at`, `cluster_uid` |
+| `windows` | `cluster` | Start and end, event counters, sources, named resources, gaps, webhook batch counters, `seen`, `settled_at`, `cluster_uid`, `audit_policies` |
 | `cursors` | `(cluster, source)` | `position` as bytes, and `pending` |
 | `exceptions` | `id` | Cluster, target (subject, binding, role, scope), end time, reason, author, creation time |
 | `snapshots` | `cluster` | `taken_at`, `checked_at`, `sha256` of the RBAC, `rbac` and `workloads` as gzipped JSON, `workloads_read`. The comment in the gzip header of `workloads` names the kinds that were listed |

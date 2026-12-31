@@ -127,6 +127,21 @@ const (
 // carriedSpots explains why t can be exercised unlogged inside wrote, the
 // writes the grant's subject made in its scope.
 func carriedSpots(t tuple, wrote []concrete) []spot {
+	return carriedBy(t, func(row carriedCheck) string {
+		if !slices.ContainsFunc(wrote, func(w concrete) bool {
+			return slices.Contains(row.CarrierVerbs, w.verb) && (row.Carrier.APIGroup == "*" || row.Carrier.APIGroup == w.apiGroup) &&
+				(row.Carrier.Resource == "*" || row.Carrier.Resource == w.resource)
+		}) {
+			return ""
+		}
+		return "; the subject " + row.Carried + " in the window"
+	})
+}
+
+// carriedBy explains why t can be exercised unlogged inside another request.
+// carrier says that the subject made it, or may have, in the end of a sentence,
+// and is empty when it did not.
+func carriedBy(t tuple, carrier func(carriedCheck) string) []spot {
 	var out []spot
 	wildcard := t.resource == rbacv1.ResourceAll
 	for _, row := range carriedResources {
@@ -136,10 +151,8 @@ func carriedSpots(t tuple, wrote []concrete) []spot {
 			!wildcard && (anyResource && !strings.HasSuffix(t.resource, suffix) || !anyResource && t.resource != row.Resource) {
 			continue
 		}
-		if !slices.ContainsFunc(wrote, func(w concrete) bool {
-			return slices.Contains(row.CarrierVerbs, w.verb) && (row.Carrier.APIGroup == "*" || row.Carrier.APIGroup == w.apiGroup) &&
-				(row.Carrier.Resource == "*" || row.Carrier.Resource == w.resource)
-		}) {
+		made := carrier(row)
+		if made == "" {
 			continue
 		}
 		group := row.APIGroup
@@ -150,7 +163,7 @@ func carriedSpots(t tuple, wrote []concrete) []spot {
 		if wildcard {
 			name, resource = "* includes "+row.Resource, row.Resource
 		}
-		out = append(out, spot{"resource " + name + ": " + row.Verb + " is " + row.Why + ", never logged as a request; the subject " + row.Carried + " in the window",
+		out = append(out, spot{"resource " + name + ": " + row.Verb + " is " + row.Why + ", never logged as a request" + made,
 			[]concrete{{verb: row.Verb, apiGroup: group, resource: resource}}})
 	}
 	return out

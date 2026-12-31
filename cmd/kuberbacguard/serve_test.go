@@ -226,6 +226,7 @@ func TestServeRefusesFlagsItCannotServe(t *testing.T) {
 		{[]string{"--all-clusters", "--kubeconfig", missing}, "serve: --kubeconfig does not apply to --all-clusters"},
 		{[]string{"--all-clusters", "--context", "kind"}, "serve: --context does not apply to --all-clusters"},
 		{[]string{"--all-clusters", "--snapshot-file", snapshot}, "serve: --snapshot-file does not apply to --all-clusters"},
+		{[]string{"--all-clusters", "--audit-policy-file", snapshot}, "serve: --audit-policy-file does not apply to --all-clusters: give each cluster's policy to its collector"},
 		{[]string{"--all-clusters", "--cluster", "a"}, "serve: --cluster does not apply to --all-clusters"},
 		{[]string{"--htpasswd-file", missing}, "serve: --htpasswd-file does not apply to --auth none"},
 		{[]string{"--auth", "basic", "--session-ttl", "1h"}, "serve: --session-ttl does not apply to --auth basic"},

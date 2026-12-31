@@ -118,7 +118,8 @@ type SubjectNote struct {
 // Unvouched says why the whole window cannot vouch for a permission that no
 // request used, if it cannot.
 func Unvouched(w rbac.Window, idle time.Duration) []string {
-	return slices.Concat(unreadReason(w), shortReason(w, idle))
+	_, _, unreadable := readPolicies(w)
+	return slices.Concat(unreadReason(w), shortReason(w, idle), unreadable)
 }
 
 // Check replays usage against after, the RBAC once a change of before is

@@ -25,6 +25,16 @@ snapshotRefresh: 5m
 publishSnapshot: false
 extraArgs: []
 
+# The audit policy the API server runs with, the file of its own
+# --audit-policy-file, from a ConfigMap in this namespace
+# (docs/deploy.md#a-policy-that-leaves-requests-out). What it may keep out of
+# the log then reads Unobservable, not Unused. The collector reads it at its
+# start and stores it for every report. Empty: no policy is known.
+auditPolicy:
+  configMap:
+    name: ""
+    key: policy.yaml
+
 # SQLite database. One collector writes it, so the volume is ReadWriteOnce.
 # Not rendered with database.url.
 persistence:

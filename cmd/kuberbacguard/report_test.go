@@ -413,6 +413,9 @@ const unrunCause = " or from a workload that did not run"
 // seenField is what the fixture's window gained since then.
 var seenField = regexp.MustCompile(`(?s),\n    "seen": \{.*?\n    \}`)
 
+// policyHint is what the line on the audit policy gained since then.
+var policyHint = regexp.MustCompile(` Give the policy to collect with [^"\n]*`)
+
 // lagSum is the sum of the JSON and the Markdown report at the clock at,
 // without what was added since.
 func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string {
@@ -429,8 +432,10 @@ func lagSum(t *testing.T, snapshot string, at time.Time, args ...string) string 
 		if !workloadsLine.MatchString(out) || !strings.Contains(out, unrunCause) {
 			t.Errorf("the %s report does not say that it knows no workloads", format)
 		}
-		out = strings.Replace(workloadsLine.ReplaceAllString(out, ""), unrunCause, "", 1)
-		all = append(all, seenField.ReplaceAllString(changesLine.ReplaceAllString(out, ""), "")...)
+		for _, added := range []*regexp.Regexp{changesLine, workloadsLine, seenField, policyHint} {
+			out = added.ReplaceAllString(out, "")
+		}
+		all = append(all, strings.Replace(out, unrunCause, "", 1)...)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(all))[:24]
 }

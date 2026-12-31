@@ -86,6 +86,9 @@ func newMCP(args []string) (*mcp.Server, error) {
 	if err != nil {
 		return nil, usageError{"mcp", err}
 	}
+	if _, err := readPolicy(*in.auditPolicy); err != nil { // every answer reads it again
+		return nil, fmt.Errorf("mcp: %w", err)
+	}
 	src := &mcpSource{in: in, includeSystem: *includeSystem}
 	cfg := mcpserver.Config{Source: src, Version: buildVersion(), Public: src.public, Logf: log.Printf}
 	if !*all {

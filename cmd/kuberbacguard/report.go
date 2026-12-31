@@ -105,6 +105,7 @@ func failReport(res analyze.Result, level rbac.RiskLevel) error {
 type inputs struct {
 	fs                                                                       *flag.FlagSet
 	db, dbPasswordFile, cluster, kubeconfig, kubeContext, snapshotFile, rbac *string
+	auditPolicy                                                              *string
 	ignoreExceptions                                                         *bool
 	maxAuditLag, maxRBACAge, idle                                            *time.Duration
 	// all is mcp's --all-clusters, which refuses --cluster and --rbac live, so
@@ -121,6 +122,7 @@ func inputFlags(fs *flag.FlagSet) inputs {
 		kubeconfig:       fs.String("kubeconfig", "", "kubeconfig for the RBAC snapshot (default: standard loading rules)"),
 		kubeContext:      fs.String("context", "", "kubeconfig context"),
 		snapshotFile:     fs.String("snapshot-file", "", "read RBAC from this file ("+rbac.SnapshotCommand+") instead of the API"),
+		auditPolicy:      fs.String("audit-policy-file", "", policyFlag),
 		ignoreExceptions: fs.Bool("ignore-exceptions", false, "treat permissions that exceptions keep as Unused, as if no exception existed"),
 		maxAuditLag: fs.Duration("max-audit-lag", 15*time.Minute,
 			"propose nothing when the audit log ends this long before RBAC was read from the API: grants and requests since then are not in it"),
@@ -215,6 +217,10 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 	if err := in.check(); err != nil {
 		return l, usageError{cmd, err}
 	}
+	given, err := readPolicy(*in.auditPolicy)
+	if err != nil {
+		return l, fmt.Errorf("%s: %w", cmd, err)
+	}
 	st, err := store.OpenReadOnly(*in.db, store.PasswordFile(*in.dbPasswordFile))
 	if err != nil {
 		return l, fmt.Errorf("%s: %w", cmd, err)
@@ -227,6 +233,7 @@ func (in inputs) load(ctx context.Context, cmd string) (loaded, error) {
 		return r, err
 	})
 	l.usage, l.window, l.dates = d.Usage, d.Window, d.Dates
+	l.window.AuditPolicies = append(l.window.AuditPolicies, given...)
 	if err != nil {
 		return l, fmt.Errorf("%s: %w", cmd, err)
 	}

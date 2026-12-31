@@ -14,7 +14,7 @@ import (
 const (
 	auditPolicy = "audit policy"
 	inForce     = "policy in force"
-	everything  = "Log every request at level Metadata: docs/getting-started.md has the policy. Until then a permission that only such requests use can read Unused."
+	everything  = "Log every request at level Metadata: docs/getting-started.md has the policy. Until then give collect this policy with --audit-policy-file, so that a permission only such requests use reads Unobservable, not Unused."
 )
 
 var (

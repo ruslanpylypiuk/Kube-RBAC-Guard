@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS windows (
 	events_received  BIGINT NOT NULL DEFAULT 0,
 	events_undecided BIGINT NOT NULL DEFAULT 0,
 	events_unauthenticated BIGINT NOT NULL DEFAULT 0,
-	cluster_uid      TEXT   NOT NULL DEFAULT ''
+	cluster_uid      TEXT   NOT NULL DEFAULT '',
+	audit_policies   TEXT   NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS cursors (
 	cluster  TEXT NOT NULL,
@@ -153,6 +154,7 @@ var added = []struct{ table, name, def, zero string }{
 	{"windows", "events_unauthenticated", "BIGINT NOT NULL DEFAULT 0", "0"},
 	{"usage", "common_groups", "TEXT NOT NULL DEFAULT '[]'", "'[]'"},
 	{"windows", "cluster_uid", "TEXT NOT NULL DEFAULT ''", "''"},
+	{"windows", "audit_policies", "TEXT NOT NULL DEFAULT '[]'", "'[]'"},
 }
 
 // selectList lists names for a SELECT from table, each column the database
@@ -173,18 +175,18 @@ func selectList(missing map[string]string, table string, names ...string) string
 var windowColumns = []string{"start_at", "end_at", "events_seen", "events_counted", "events_denied", "events_malformed",
 	"sources", "named_resources", "gaps", "webhook_batches_received", "webhook_batches_rejected", "webhook_batches_throttled",
 	"events_truncated", "seen", "settled_at", "events_duplicate", "events_received", "events_undecided", "events_unauthenticated",
-	"cluster_uid"}
+	"cluster_uid", "audit_policies"}
 
 // windowRow holds the columns of a windows row that a read decodes.
 type windowRow struct {
-	start, end, settled        int64
-	sources, named, gaps, seen string
+	start, end, settled                  int64
+	sources, named, gaps, seen, policies string
 }
 
 func (r *windowRow) dest(w *rbac.Window) []any {
 	return []any{&r.start, &r.end, &w.EventsSeen, &w.EventsCounted, &w.EventsDenied, &w.EventsMalformed, &r.sources, &r.named, &r.gaps,
 		&w.WebhookBatches.Received, &w.WebhookBatches.Rejected, &w.WebhookBatches.Throttled, &w.EventsTruncated, &r.seen, &r.settled,
-		&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided, &w.EventsUnauthenticated, &w.ClusterUID}
+		&w.EventsDuplicate, &w.EventsReceived, &w.EventsUndecided, &w.EventsUnauthenticated, &w.ClusterUID, &r.policies}
 }
 
 func (r windowRow) decode(w *rbac.Window) error {
@@ -192,7 +194,7 @@ func (r windowRow) decode(w *rbac.Window) error {
 	for _, f := range []struct {
 		src string
 		dst any
-	}{{r.sources, &w.Sources}, {r.named, &w.NamedResources}, {r.gaps, &w.Gaps}, {r.seen, &w.Seen}} {
+	}{{r.sources, &w.Sources}, {r.named, &w.NamedResources}, {r.gaps, &w.Gaps}, {r.seen, &w.Seen}, {r.policies, &w.AuditPolicies}} {
 		if err := json.Unmarshal([]byte(f.src), f.dst); err != nil {
 			return err
 		}
@@ -209,6 +211,9 @@ func (r windowRow) decode(w *rbac.Window) error {
 	if len(w.Seen) == 0 {
 		w.Seen = nil
 	}
+	if len(w.AuditPolicies) == 0 {
+		w.AuditPolicies = nil
+	}
 	return nil
 }
 
@@ -218,11 +223,12 @@ func windowValues(w rbac.Window) []any {
 	named, _ := json.Marshal(nonNilNamed(w.NamedResources))
 	gaps, _ := json.Marshal(nonNilGaps(w.Gaps))
 	seen, _ := json.Marshal(nonNilSeen(w.Seen))
+	policies, _ := json.Marshal(append([]rbac.AuditPolicy{}, w.AuditPolicies...))
 	return []any{w.Cluster, toNanos(w.Start), toNanos(w.End), w.EventsSeen, w.EventsCounted, w.EventsDenied,
 		w.EventsMalformed, string(sources), string(named), string(gaps),
 		w.WebhookBatches.Received, w.WebhookBatches.Rejected, w.WebhookBatches.Throttled,
 		w.EventsTruncated, string(seen), toNanos(w.Settled), w.EventsDuplicate, w.EventsReceived,
-		w.EventsUndecided, w.EventsUnauthenticated, w.ClusterUID}
+		w.EventsUndecided, w.EventsUnauthenticated, w.ClusterUID, string(policies)}
 }
 
 // usageColumns are the key and value columns of a usage row after cluster,

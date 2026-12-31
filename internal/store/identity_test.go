@@ -61,9 +61,9 @@ func TestFirstFlushClaimsAnOlderDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trunk := strings.Replace(schema, ",\n\tcluster_uid      TEXT   NOT NULL DEFAULT ''", "", 1)
+	trunk := strings.Replace(schema, ",\n\tcluster_uid      TEXT   NOT NULL DEFAULT '',\n\taudit_policies   TEXT   NOT NULL DEFAULT '[]'", "", 1)
 	if trunk == schema {
-		t.Fatal("the schema has no cluster_uid column to leave out")
+		t.Fatal("the schema has no cluster_uid and audit_policies columns to leave out")
 	}
 	if _, err := db.Exec(trunk + `INSERT INTO windows (cluster, start_at, end_at, events_seen, events_counted, events_denied,
 		events_malformed, sources, named_resources, gaps) VALUES ('kind', 0, 0, 7, 5, 1, 0, '[]', '[]', '[]');`); err != nil {

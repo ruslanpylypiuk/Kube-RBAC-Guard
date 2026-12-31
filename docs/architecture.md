@@ -81,7 +81,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 |---|---|---|
 | `internal/rbac` | Domain types (`Subject`, `AccessKey`, `Usage`, `Window`, `Gap`, `Cursor`, `Grant`, `Finding`, `Verdict`), the rule matcher vendored from the API server (`match.go`), grant expansion (`grants.go`), aggregated ClusterRole tracing (`aggregate.go`), the dates of rules and subjects (`history.go`), and the workload (`workload.go`) | yes |
 | `internal/audit` | Turning one audit event into access keys: stage pairing, the allow decision, impersonation, implied checks, and text escaping (`normalize.go`). Decoding a log line that was cut short (`decode.go`) | yes |
-| `internal/auditpolicy` | Reading an audit policy, and deciding what it logs of a request as the API server does | no |
+| `internal/auditpolicy` | Reading an audit policy, deciding what it logs of a request as the API server does (`policy.go`), and what it may hide of a permission (`permission.go`) | yes, but for `ReadFile` |
 | `internal/source` | Reading a log file, receiving webhook batches, or searching CloudWatch Logs, and producing `(event, cursor)` pairs | no |
 | `internal/collect` | The in-memory counts between flushes, the observation window delta, the flush schedule, and the commit a webhook waits for | no |
 | `internal/store` | Persisted counts, windows, cursors, exceptions, RBAC snapshots, RBAC histories, and ServiceAccount creations, in SQLite or Postgres. The merge rules (`merge.go`) are pure | no |
@@ -95,7 +95,7 @@ Each package has one job. The packages marked pure do no input or output, which 
 | `internal/doctor` | The checks of `doctor`: the RBAC, a sample of the audit log, the audit policy, the webhook, and the database | no |
 | `internal/metrics` | Prometheus metrics and `/healthz` for `collect` | no |
 
-Only `cmd/kuberbacguard` wires packages together. `analyze` depends on `rbac`, `audit` (for `audit.Text`), and `risk`, and on nothing that reads a file or a network.
+Only `cmd/kuberbacguard` wires packages together. `analyze` depends on `rbac`, `audit` (for `audit.Text` and `audit.ImpliedChecks`), `auditpolicy`, and `risk`, and it reads no file and no network.
 
 The analysis is pure for a reason. A verdict is a function of four values: the RBAC snapshot, the usage rows, the window, and the options. You can reproduce any verdict from a saved database and a saved snapshot, and the test suite can check the function with fixed inputs.
 

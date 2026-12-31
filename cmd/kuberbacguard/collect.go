@@ -75,6 +75,7 @@ func runCollect(ctx context.Context, args []string) error {
 	clusterUID := fs.String("cluster-uid", "", "the cluster's identity, stored with its window; a flush under the same --cluster with another identity is refused (default: the UID of ClusterRole cluster-admin in the RBAC snapshot)")
 	refresh := fs.Duration("snapshot-refresh", 5*time.Minute, "how often the RBAC is reread, for its object names and its history; at 1h or more, an object that changed between two reads is dated as a whole by the later one")
 	publish := fs.Bool("publish-snapshot", false, "at every --snapshot-refresh also list pods and the workloads that own them, CronJobs among them, and store the RBAC and the workloads in --db, for report and generate --rbac stored")
+	policyFile := fs.String("audit-policy-file", "", "the audit policy the API server runs with (its --audit-policy-file), stored in --db for every report: what it may keep out of the log reads Unobservable; read once, at the start")
 	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address for /metrics and /healthz; empty disables them")
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -90,6 +91,10 @@ func runCollect(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	policies, err := readPolicy(*policyFile)
+	if err != nil {
+		return fmt.Errorf("collect: %w", err)
+	}
 	m := metrics.New()
 	cfg := collect.Config{
 		Cluster:         *cluster,
@@ -98,6 +103,9 @@ func runCollect(ctx context.Context, args []string) error {
 		SnapshotRefresh: *refresh,
 		Observer:        m,
 		Logf:            log.Printf,
+	}
+	if len(policies) > 0 {
+		cfg.AuditPolicy = policies[0].Policy
 	}
 	var (
 		src  collect.Source

@@ -814,6 +814,7 @@ func TestMCPFlags(t *testing.T) {
 	}{
 		{[]string{"--all-clusters", "--cluster", "a"}, "--cluster does not apply to --all-clusters"},
 		{[]string{"--all-clusters", "--snapshot-file", "a"}, "--snapshot-file does not apply to --all-clusters"},
+		{[]string{"--all-clusters", "--audit-policy-file", "a"}, "--audit-policy-file does not apply to --all-clusters"},
 		{[]string{"--all-clusters", "--rbac", "live"}, "--rbac live does not apply to --all-clusters"},
 		{[]string{"--rbac", "stored", "--context", "a"}, "--context does not apply to --rbac stored"},
 		{[]string{"--max-audit-lag", "0s"}, "--max-audit-lag must be positive"},

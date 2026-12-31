@@ -637,7 +637,7 @@ func TestPostgresReadOnlyReadsAnOlderSchema(t *testing.T) {
 	if err := pgFlush(w, 1, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.db.Exec(`ALTER TABLE windows DROP COLUMN cluster_uid; ALTER TABLE usage DROP COLUMN common_groups`); err != nil {
+	if _, err := w.db.Exec(`ALTER TABLE windows DROP COLUMN cluster_uid; ALTER TABLE windows DROP COLUMN audit_policies; ALTER TABLE usage DROP COLUMN common_groups`); err != nil {
 		t.Fatal(err)
 	}
 	r, err := openPostgresReadOnly(target, options{})

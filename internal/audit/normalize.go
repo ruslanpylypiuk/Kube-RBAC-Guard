@@ -61,9 +61,9 @@ type Access struct {
 // KeepNameFunc decides whether objectRef.name is part of the key.
 type KeepNameFunc func(apiGroup, resource, subresource string) bool
 
-// impliedChecks are second authorizations that are never logged when they
+// ImpliedChecks are second authorizations that are never logged when they
 // succeed. An observed access on the left also counts as the verb on the right.
-var impliedChecks = []struct {
+var ImpliedChecks = []struct {
 	Verb, APIGroup, Resource, Subresource string
 	Implies                               string
 }{
@@ -75,7 +75,7 @@ var impliedChecks = []struct {
 // ImpliedBy returns the access that k is counted along with, when k is the
 // second check of one.
 func ImpliedBy(k rbac.AccessKey) (rbac.AccessKey, bool) {
-	for _, ic := range impliedChecks {
+	for _, ic := range ImpliedChecks {
 		if k.NonResourceURL == "" && k.Verb == ic.Implies && k.APIGroup == ic.APIGroup && k.Resource == ic.Resource && k.Subresource == ic.Subresource {
 			k.Verb = ic.Verb
 			return k, true
@@ -241,7 +241,7 @@ func accesses(cluster string, ev *auditv1.Event, keepName KeepNameFunc) []Access
 	var out []Access
 	if ev.Annotations[DecisionAnnotation] == decisionAllow {
 		out = append(out, Access{Key: request, Groups: groups, Time: at})
-		for _, ic := range impliedChecks {
+		for _, ic := range ImpliedChecks {
 			if request.NonResourceURL == "" && request.Verb == ic.Verb && request.APIGroup == ic.APIGroup &&
 				request.Resource == ic.Resource && request.Subresource == ic.Subresource {
 				implied := request

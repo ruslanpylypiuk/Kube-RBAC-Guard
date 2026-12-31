@@ -419,6 +419,7 @@ func TestViewThatIsNotHeldIsUnchanged(t *testing.T) {
 	then := bytes.Replace(body, []byte(`"defaultIdle":"",`), nil, 1)
 	then = regexp.MustCompile(`"A grant whose role or binding last changed inside the window[^"]*",`).ReplaceAll(then, nil)
 	then = regexp.MustCompile(`,"seen":\{.*?\}\}`).ReplaceAll(then, nil)
+	then = regexp.MustCompile(` Give the policy to collect with [^"]*`).ReplaceAll(then, nil)
 	then = bytes.Replace(then, []byte(" or from a workload that did not run"), nil, 1)
 	then = bytes.Replace(then, []byte("such as by a disaster"), []byte("such as by a monthly CronJob or a disaster"), 1)
 	if tag := etag(then); tag != before {

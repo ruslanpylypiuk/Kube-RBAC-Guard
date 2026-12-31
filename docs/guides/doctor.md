@@ -90,7 +90,17 @@ kuberbacguard doctor --cluster prod --db 'postgres://krg_report@db.example.com:5
 WARN  audit policy  it logs reads and writes, but not what these of its 8 rules match: rules[2] (level None)
 ```
 
-A permission that only such requests use reads `Unused`, because the log shows nobody using it. Give the rule `level: Metadata`, restart the API server, and start a new observation. If a rule must stay, for example to keep lease renewals out, do not act on `Unused` for what it matches: add an [exception](../deploy.md#exceptions) for it.
+A permission that only such requests use reads `Unused`, because the log shows nobody using it. Give the rule `level: Metadata`, restart the API server, and start a new observation.
+
+If a rule must stay, for example to keep lease renewals out, give the policy to the collector. What the rule may hide then reads `Unobservable`, with the rule in the reason, and is not proposed for removal:
+
+```bash
+kuberbacguard collect --cluster prod --db rbac.db \
+  --audit-log /var/log/kubernetes/audit.log \
+  --audit-policy-file /etc/kubernetes/audit-policy.yaml
+```
+
+The chart takes it [from a ConfigMap](../deploy.md#a-policy-that-leaves-requests-out). `report`, `generate`, `check`, `serve` and `mcp` have the same flag, for a database whose collector was not given the policy.
 
 > [!WARNING]
 > A log that shows some requests is no proof that it shows all. Without `--audit-policy-file`, `doctor` cannot tell what is missing.
