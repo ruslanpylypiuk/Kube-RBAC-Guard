@@ -2,6 +2,12 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
+## Unreleased
+
+### Changed
+
+- The web UI stays responsive on a large cluster. With 100,000 granted permissions the Dangerous list and its filter answer in a fraction of a second where they took several, and the page takes half the memory. The Dangerous list and the removal candidates show 200 rows, and a button under them shows more. Their counts and the filter cover every row, as before.
+
 ## 0.5.0 (2026-12-31)
 
 ### Upgrade notes, from 0.4.0
