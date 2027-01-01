@@ -179,7 +179,7 @@ A view is the report plus the workloads behind each ServiceAccount, for one idle
 The UI is long-running, so its inputs can go stale in a way a one-shot `report` cannot. Two rules handle that.
 
 - A read that fails keeps the last good inputs and retries every 10 seconds. The view carries a warning.
-- Once the last good RBAC read is `--max-rbac-age` old (15 minutes by default), a request waits for a fresh read. If that read fails too, the view is held: every would-be `Unused` reads `Unobservable`, and the page proposes nothing (`Config.held`).
+- Once the last good RBAC read is `--max-rbac-age` old (15 minutes by default), a request waits for a fresh read. If that read fails too, the view is held: every would-be `Unused` reads `Unobservable`, and the page proposes nothing (`Config.held`). It says "not judged while RBAC is stale", or "while the audit log lags", in place of each count, because a zero would read as "nothing is unused". The same words stand where the threshold asks for more log than there is.
 
 The UI never shows removal candidates computed from grants it could not confirm recently. `serve` refuses to start with `--refresh` longer than `--max-rbac-age`, because every view would then be held between refreshes. With `--all-clusters` the collector's refresh sets that age, so the check does not apply.
 
@@ -199,7 +199,7 @@ The server marks `index.html` with `data-all-clusters`. Only then does the page 
 
 ### The overview
 
-With `--all-clusters` the page opens on one card per cluster: the clusters that need attention first, each with the share of its permissions that is unused, its removal candidates, and its dangerous grants. `GET /api/v1/clusters` carries the numbers as `summary` ([`internal/ui/summary.go`](../../internal/ui/summary.go)).
+With `--all-clusters` the page opens on one card per cluster: the clusters that need attention first, each with the share of its permissions that is unused, its removal candidates, and its dangerous grants. Those that an exception keeps are counted apart, as `excepted`. `GET /api/v1/clusters` carries the numbers as `summary` ([`internal/ui/summary.go`](../../internal/ui/summary.go)).
 
 - **A summary counts the cluster's default view,** so a card agrees with the header of the map it opens. The server decides what that view is: `defaultIdle` in the view is the threshold it opens on, and `system` on a subject is what the page hides until asked. The page counts the lists it draws, for either position of its switch. `TestSummaryEqualsThePagesCounts` runs the page's own model on 62 views and compares.
 - **A held cluster has no removal counts.** `summary.removals` is absent, and the card shows the cluster's age and why nothing is proposed. The dangerous grants are still counted. From the first list that calls a cluster held, a summary counted before that is no longer sent. Neither is one counted before the latest exception was written, or from RBAC that has passed `--max-rbac-age`.
@@ -225,6 +225,17 @@ A card has one of these states, in the order the cards come.
 The page offers 3, 7, and 30 days. A preset narrows the window to that much covered time before its end ([How readers narrow the window](window.md#how-readers-narrow-the-window)). The list is fixed (`idleList`), so the cache holds at most one view per preset and a client cannot make the server compute views without bound.
 
 `idle=auto` is the preset named in the view's `defaultIdle`: a week, or the whole window while the log is shorter. A page whose link names no threshold asks for that, so it needs one request however short the log is.
+
+### What the page may not hide
+
+A shorter picture must never read as a better one. These rules are in `groupRows` and `model.confined` ([`model.js`](../../internal/ui/web/model.js)), `chipsFor` ([`chain.js`](../../internal/ui/web/chain.js)) and `summary` ([`panel.js`](../../internal/ui/web/panel.js)).
+
+- **Rules share a row in the chain** only if they have the same group, resource and `resourceNames`. Two rules that give one verb different verdicts stay apart, so neither verdict covers the other.
+- **Where the verbs of a row do not all fit,** the used ones are folded first, and unused or dangerous ones only for want of room. "+N" has the mark of the worst that is behind it: a triangle for a dangerous verb.
+- **A rule that another one makes redundant** is not counted as narrowable, because no plan edits it. It is counted apart.
+- **A grant used in only some namespaces** is narrowed by the plan although nothing of it is unused. `confined` in the view names those ([`confined.go`](../../internal/analyze/confined.go)), and the panel says so. `TestConfinedGrantsAreWhatPlansNarrow` compares them with the plans.
+- **What a plan takes away beyond unused permissions** is in the plan dialog, above the YAML.
+- **A dangerous grant that an exception keeps** has its own mark and its own count.
 
 ### Permissions too new to judge
 

@@ -69,7 +69,8 @@ export function lengthText(ms) {
 /* Kubernetes manages its built-in roles and bindings, labelled kubernetes.io/bootstrapping=rbac-defaults or annotated
    rbac.authorization.kubernetes.io/autoupdate=true: it relies on them, and the API server restores the annotated ones on
    restart. When it manages both the binding and its role, the binding's unused permissions are not removal candidates. A
-   binding of the operator's own to such a role still is one: it can be removed, or pointed at a narrower role. */
+   binding of the operator's own to such a role still is one: it can be removed, or pointed at a narrower role. And of a
+   binding it manages alone, the permissions are candidates, by an edit of the role, though the binding itself stays. */
 export const roleManaged = b => !!(b.managed && b.managed.role);
 export const managedBinding = b => !!(b.managed && b.managed.role && b.managed.binding);
 export const MANAGED_TIP = 'Managed by Kubernetes: a built-in role (label kubernetes.io/bootstrapping=rbac-defaults or annotation rbac.authorization.kubernetes.io/autoupdate=true). Kubernetes relies on it and restores it on restart, so edits are reverted.';
@@ -115,6 +116,8 @@ export function newText({ by, at }, model, when, now = Date.now()) {
 /* What marks a permission as dangerous: its High or Critical risk, when nobody uses it and the operator can remove it. */
 export const dangerOf = (p, managed = false, names = null) => p.risk && p.risk.level !== 'Medium' && verdictClass(p.verdict, managed) === 'unused'
   ? (names ? { ...p.risk, names } : p.risk) : null;
+/* Whether it is as dangerous, but not to remove: the log cannot tell, or an exception keeps it. */
+const stillDangerous = p => !!p.risk && p.risk.level !== 'Medium' && (p.verdict === 'Unobservable' || p.verdict === 'Excepted');
 /* What a danger gives, from the catalogue; a rule that names its objects (resourceNames) reaches only those. */
 export function dangerText(id, catalogue, names) {
   if (!(names && names.length)) return catalogue[id];
@@ -138,13 +141,16 @@ export function countPerms(subject) {
 
 // A rule that other subjects still use through the same role stays in the role, whatever this subject did with it.
 export const staysInRole = rule => !!rule.staysInRole;
+// Another rule of this subject allowed every request it allowed: it can go whole, so it is not one to narrow.
+export const redundant = rule => rule.verdict === 'Redundant';
 
+/* The rules of its roles that the operator can edit, by what to do with each. */
 function countActions(subject) {
-  const a = { remove: 0, narrow: 0 };
+  const a = { remove: 0, narrow: 0, redundant: 0 };
   for (const b of bindingsOf(subject)) for (const r of b.rules || []) {
     const action = r.suggestion && r.suggestion.action;
     if (staysInRole(r) || roleManaged(b)) continue;
-    if (action === 'RemoveRule') a.remove++; else if (action === 'NarrowRule') a.narrow++;
+    if (redundant(r)) a.redundant++; else if (action === 'RemoveRule') a.remove++; else if (action === 'NarrowRule') a.narrow++;
   }
   return a;
 }
@@ -225,36 +231,38 @@ export function permissionsText(permissions, max = 3) {
   return [...shown, ...(verbs.size > max ? [`+${verbs.size - max} more`] : [])].join('; ');
 }
 
-/* One row per set of resources that share an API group and the same verdict and danger for every verb. A verb granted by
-   several rules reads as the first of VERDICTS that one of them has. Each verb keeps refs, [rule, permission] indexes into
-   the binding of its never-used permissions, which are what excepting it covers, and its newOf. */
-const VERDICTS = ['Used', 'Unused', 'Unobservable', 'Excepted'];
+/* One row per set of resources that share an API group, the object names that limit them (only, null for every object) and
+   the same verdict and danger for every verb. A verb that several rules grant with different verdicts puts its resource in
+   more than one row, so that no verdict hides another. Each verb keeps refs, [rule, permission] indexes into the binding of
+   its never-used permissions, which are what excepting it covers, its newOf, and risky: whether it is stillDangerous. */
 export function groupRows(binding) {
   const managed = managedBinding(binding);
   const resources = new Map();
   (binding.rules || []).forEach((rule, ri) => (rule.permissions || []).forEach((p, pi) => {
-    const name = p.nonResourceURL || p.resource, group = p.nonResourceURL ? 'url' : (p.apiGroup || '');
-    const key = JSON.stringify([group, name]);
-    if (!resources.has(key)) resources.set(key, { group, name, verbs: new Map() });
-    const verbs = resources.get(key).verbs, seen = verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
-    const danger = dangerOf(p, managed, namesOf(rule)), fresh = newOf(p);
-    if (!seen) verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger, fresh });
+    const name = p.nonResourceURL || p.resource, group = p.nonResourceURL ? 'url' : (p.apiGroup || ''), objects = namesOf(rule);
+    const only = objects && [...new Set(objects)].sort(), key = JSON.stringify([group, name, only]);
+    if (!resources.has(key)) resources.set(key, []);
+    const parts = resources.get(key), fits = part => !part.verbs.has(p.verb) || part.verbs.get(p.verb).verdict === p.verdict;
+    let part = parts.find(fits);
+    if (!part) parts.push(part = { group, name, only, verbs: new Map() });
+    const seen = part.verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
+    const danger = dangerOf(p, managed, objects), fresh = newOf(p), risky = stillDangerous(p);
+    if (!seen) part.verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger, fresh, risky });
     else {
       seen.count += p.count || 0;
       seen.refs = seen.refs.concat(refs);
-      if (VERDICTS.indexOf(p.verdict) < VERDICTS.indexOf(seen.verdict)) { seen.verdict = p.verdict; seen.fresh = fresh; }
-      else if (p.verdict === seen.verdict) seen.fresh = seen.fresh && fresh && [seen.fresh, fresh].sort(byLatest)[0];
-      // a rule that names its objects is less dangerous than one that does not
+      seen.risky = seen.risky || risky;
+      seen.fresh = seen.fresh && fresh && [seen.fresh, fresh].sort(byLatest)[0];
       if (danger && (!seen.danger || danger.level === 'Critical')) seen.danger = danger;
     }
   }));
   const rows = new Map();
-  for (const res of resources.values()) {
+  for (const res of [...resources.values()].flat()) {
     const verbs = [...res.verbs.values()].sort((a, b) => verbOrder(a.verb) - verbOrder(b.verb));
-    const signature = JSON.stringify([res.group, ...verbs.map(v => [v.verb, v.verdict, v.danger && v.danger.level, v.danger && v.danger.id, v.fresh])]);
+    const signature = JSON.stringify([res.group, res.only, ...verbs.map(v => [v.verb, v.verdict, v.danger && v.danger.level, v.danger && v.danger.id, v.fresh])]);
     const row = rows.get(signature);
-    if (!row) rows.set(signature, { group: res.group, names: [res.name], managed, verbs: verbs.map(v => ({ ...v })) });
-    else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); }); }
+    if (!row) rows.set(signature, { group: res.group, names: [res.name], only: res.only, managed, verbs: verbs.map(v => ({ ...v })) });
+    else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); v.risky = v.risky || verbs[i].risky; }); }
   }
   return [...rows.values()];
 }
@@ -388,6 +396,12 @@ export function buildModel(view, idle) {
     listed[part].push(full);
     dangers.get(k)[part].push(full);
   }
+  // subject -> the cluster-wide bindings it used in only some namespaces, which a plan narrows to those
+  const confined = new Map();
+  for (const c of view.confined || []) {
+    const k = subjectKey(c.subject);
+    confined.set(k, [...(confined.get(k) || []), c]);
+  }
   // running: ServiceAccount -> how many workloads run as it
   const nodes = [], byId = new Map(), running = new Map();
   const add = (node, ...ids) => {
@@ -397,6 +411,9 @@ export function buildModel(view, idle) {
     node.dangers = dangers.get(node.skey) || parts();
     // dangerous access to remove, narrow or review: the map marks it
     node.atRisk = node.dangers.remove.length + node.dangers.narrow.length + node.dangers.review.length > 0;
+    // all of its dangerous access is kept by exceptions: still dangerous, so the map has a mark for it too
+    node.riskKept = !node.atRisk && node.dangers.kept.length > 0;
+    node.confined = confined.get(node.skey) || [];
     // the bindings to delete or leave, those Kubernetes maintains along with their role aside: it restores them
     const mine = removable.get(node.skey);
     node.removals = bindingsOf(node.subject).flatMap(b => {
@@ -448,6 +465,9 @@ export function buildModel(view, idle) {
   const idlePresets = seconds(view.idlePresets), preset = idlePresets.find(p => p.name === idle) || null;
   const applied = !!(preset && report.window && report.window.observedFrom), coveredMs = coveredOf(view), observed = lengthOf(coveredMs);
   const within = applied ? ` in ${preset.last}` : preset ? ` in the ${observed} observed` : '';
+  // a threshold longer than the time the log covered: the server calls nothing unused. One exactly as long leaves the
+  // window as it was too, but counts it whole
+  const blocked = !!preset && !applied && !(coveredMs >= preset.ms), held = view.held || null;
   return {
     report, nodes, byId, shares, dangers: listed, systemCount: nodes.filter(n => n.system).length,
     // the requests each rule allowed: in the view's window, and before an idle threshold
@@ -456,10 +476,12 @@ export function buildModel(view, idle) {
     exceptions: new Map((report.exceptions || []).map(e => [e.id, e])),
     // preset: the threshold asked for; idle: its name when it applies. observed is the time the log covered, which a
     // threshold is measured against, not its span
-    preset, idle: applied ? idle : '', coveredMs, observed, within, unusedLabel: 'unused' + within,
+    preset, idle: applied ? idle : '', coveredMs, observed, within, unusedLabel: 'unused' + within, blocked,
     // false when the server did not list the workloads: an identity without one may still run in a pod
     workloadsRead: view.workloadsRead !== false,
     // set when nothing is proposed: the report's first warnings say why
-    held: view.held || null,
+    held,
+    // why what was not seen used is not called unused, for the whole view, else '': a 0 would read as nothing to remove
+    unjudged: held ? `not judged while ${held.staleRBAC ? 'RBAC is stale' : 'the audit log lags'}` : blocked ? `not judged until the log covers ${preset.label}` : '',
   };
 }

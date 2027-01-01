@@ -86,6 +86,7 @@ func (p *Prepared) With(exceptions []rbac.Exception) Result {
 		}
 		res.Findings = append(res.Findings, f)
 	}
+	res.Confined = ps.confined(states)
 	res.Removals, res.Excluded, res.ManagedBindings = removals(states, ps.groupsOf, ps.bootstrap, p.opts)
 	res.Risks = risks(states, p.locations, ps.groupsOf, ps.bootstrap, p.opts)
 	res.Risks.Catalogue = describe(res)

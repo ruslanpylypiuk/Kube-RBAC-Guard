@@ -18,6 +18,11 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 - In the web UI, a namespace drawn as a bubble counts its ServiceAccounts without pods, in its dots and its text. Its ring and its danger mark already counted them.
 - In the web UI, a click on a node under a hovered access chain reaches the node, and closing the panel opens no chain. In a narrow window the footer no longer covers the names of the last bubbles.
 - In the web UI, the reasons in the Dangerous list and the panel write times and lengths as the rest of the page does, "13 days" in place of `312h57m`.
+- The page no longer shows "0 unused" for what it could not judge. When RBAC is stale, the audit log lags, or the threshold asks for more log than there is, it says "not judged" and why, and the plan button is off. [Stale data is held, not hidden](docs/internals/report-generate-ui.md#stale-data-is-held-not-hidden)
+- In the chain, a rule limited by `resourceNames` is no longer drawn together with one that is not, and an unused verb is no longer hidden behind a used one, or behind "+N". [What the page may not hide](docs/internals/report-generate-ui.md#what-the-page-may-not-hide)
+- The page says when a plan narrows a cluster-wide grant to the namespaces it was used in, where it said "Nothing to trim". The plan dialog warns about it above the YAML.
+- Dangerous grants that an exception keeps are marked on the map, and counted as "5 + 3 excepted" in the header and on the overview's cards. `GET /api/v1/clusters` has them as `summary.excepted`.
+- Redundant rules are no longer counted as rules to narrow. The panel counts them apart, and says which rule makes them redundant.
 - `generate --all` on a large cluster took minutes of CPU, because every plan searched all of the cluster's bindings again. With 100,000 grants and 10,000 ServiceAccounts it now takes seconds. `generate --subject` and the plan in the web UI analyze only the bindings that reach the identity, and the UI keeps a plan until an exception or the cluster's data changes. The plans are the same, byte for byte.
 
 ## 0.5.0 (2026-12-31)

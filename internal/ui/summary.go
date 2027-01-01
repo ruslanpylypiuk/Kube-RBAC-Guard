@@ -19,9 +19,11 @@ type Summary struct {
 	// it may read as something to remove, or as nothing left to.
 	Removals *Removals `json:"removals,omitempty"`
 	// Dangerous are the dangerous grants to remove, narrow or review, and
-	// Critical those of that level.
+	// Critical those of that level. Excepted are the ones an exception keeps,
+	// in neither count.
 	Dangerous int `json:"dangerous"`
 	Critical  int `json:"critical"`
+	Excepted  int `json:"excepted"`
 }
 
 // Removals are what a view proposes to remove.
@@ -49,7 +51,8 @@ func (v View) summary() *Summary {
 			for _, rule := range b.Rules {
 				r.Total += len(rule.Permissions)
 				for _, p := range rule.Permissions {
-					// Kubernetes restores a binding it manages along with its role
+					// Out of reach only when Kubernetes manages both: a binding it
+					// manages alone stays, and its role can still be narrowed
 					if p.Verdict == rbac.Unused && (!b.Managed.Binding || !b.Managed.Role) {
 						r.Unused++
 					}
@@ -71,6 +74,11 @@ func (v View) summary() *Summary {
 		out.Dangerous++
 		if row.Level == rbac.Critical {
 			out.Critical++
+		}
+	}
+	for _, row := range v.Report.Risks.Kept {
+		if !hidden[row.Subject] || row.Everyone {
+			out.Excepted++
 		}
 	}
 	return out

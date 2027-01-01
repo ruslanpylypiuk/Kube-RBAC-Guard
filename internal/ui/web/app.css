@@ -216,6 +216,8 @@ body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, bod
 .counted b::before { content: "("; color: var(--muted); font-weight: 400; }
 .counted b::after { content: ")"; color: var(--muted); font-weight: 400; }
 .counted .count-label { margin-right: -3px; }
+.counted .kept { color: var(--excepted-ink); font-weight: 400; }
+.counted .kept .count-label { margin: 0; }
 .popover {
   position: absolute; top: 42px; left: 0; width: 380px; max-width: calc(100vw - 32px); max-height: min(70vh, 560px); overflow-y: auto;
   padding: 5px; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
@@ -452,7 +454,10 @@ body.pinned #more { display: none; }
 #chain .more { fill: var(--muted); font: 11.5px var(--ui); }
 #chain .sum { fill: var(--muted); font: 12px var(--ui); }
 #chain .sum .n { fill: var(--ink); font-weight: 650; }
+#chain .res .only { fill: var(--muted); font-weight: 400; }
 #chain .c text { font: 12.5px var(--ui); font-variant-numeric: tabular-nums; }
+#chain .c.rest text { fill: var(--muted); }
+#chain .more.unused { fill: var(--unused-ink); }
 #chain .c .n { font-size: 11px; fill: var(--faint); }
 #chain .c.used text { fill: var(--used-ink); }
 #chain .c.unused text { fill: var(--unused-ink); }
@@ -467,20 +472,20 @@ body.pinned #more { display: none; }
 #chain .colh { fill: var(--faint); font: 600 10px var(--ui); letter-spacing: .06em; }
 #chain .key { fill: var(--faint); font: 11px var(--ui); }
 /* a pinned chain: excepted, dangerous and new verbs explain themselves; a never-used one, hovered or focused, offers to except it */
-#chain.pinned .c.excepted, #chain.pinned .c.danger, #chain.pinned .c.fresh, #chain.pinned .c[data-refs] { pointer-events: auto; }
+#chain.pinned .c.excepted, #chain.pinned .c.danger, #chain.pinned .c.fresh, #chain.pinned .c.rest, #chain.pinned .c[data-refs] { pointer-events: auto; }
 #chain.pinned .c[data-refs] { cursor: pointer; outline: none; }
 #chain .c .ex { visibility: hidden; }
 #chain.pinned .c[data-refs]:hover .ex, #chain.pinned .c[data-refs]:focus .ex, #chain.pinned .c[data-refs][aria-expanded="true"] .ex { visibility: visible; }
 #chain.pinned .c[data-refs]:hover .hl, #chain.pinned .c[data-refs]:focus .hl, #chain.pinned .c[data-refs][aria-expanded="true"] .hl { stroke: var(--unused); stroke-width: 1.2; }
 #chain .c .ex rect { fill: var(--unused); }
 #chain .c.unused .ex text { fill: var(--on-unused); font: 600 11px var(--ui); }
-#chain .c.rest { fill: var(--muted); font: 12px var(--ui); }
 
 /* verdict marks: filled, hollow, dashed, so they read without colour */
 .mark { fill: none; stroke-width: 1.5; }
 .mark.used { fill: var(--used); stroke: var(--used); }
 .mark.unused { stroke: var(--unused); }
 .mark.danger { fill: var(--unused-ink); stroke: var(--unused-ink); stroke-width: .8; stroke-linejoin: round; }
+.mark.danger-kept { stroke: var(--excepted-ink); stroke-width: 1.2; stroke-linejoin: round; }
 .mark.managed { stroke: var(--managed); }
 .mark.unobs { stroke: var(--unobs); stroke-dasharray: 1.6 1.4; }
 .mark.excepted { stroke: var(--excepted); stroke-width: 1.15; stroke-linecap: round; stroke-linejoin: round; }
@@ -591,6 +596,7 @@ details.note summary { cursor: pointer; }
 .tag.managed { color: var(--managed-ink); border-color: transparent; background: var(--managed-fill); }
 .tag.Unobservable { color: var(--unobs-ink); border: 1px dashed var(--line); background: transparent; }
 .tag.Excepted { color: var(--excepted-ink); border-color: var(--line); background: transparent; }
+.tag.Redundant { color: var(--ink); border-color: var(--control-line); background: transparent; }
 .grid-wrap {
   overflow-x: auto; scrollbar-width: thin;
   /* a shade on the right edge while more of the grid lies beyond it */
@@ -653,6 +659,7 @@ button.link:hover { text-decoration: underline; }
 .identity-actions .btn { height: 30px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; gap: 7px; }
 .identity-actions .btn[data-except]:hover { border-color: var(--excepted); }
 .identity-actions .btn[data-plan]:hover { border-color: var(--accent); }
+.identity-actions .btn:disabled, .identity-actions .btn:disabled:hover { border-color: var(--line); color: var(--muted); cursor: default; }
 .btn[aria-busy="true"] { color: var(--muted); cursor: progress; }
 
 /* ---------- dialogs: adding an exception and the generated roles ---------- */
@@ -721,6 +728,10 @@ form.except .buttons .btn:disabled { opacity: .6; cursor: progress; }
 #plan { width: 680px; }
 .plan .body { display: grid; gap: 10px; padding: 14px 18px 16px; }
 .plan .what, .plan .advice { margin: 0; font-size: 12.5px; text-wrap: pretty; }
+.plan .warn { padding: 9px 12px; border-radius: 10px; background: var(--unused-fill); font-size: 12.5px; text-wrap: pretty; overflow-wrap: anywhere; }
+.plan .warn b { color: var(--unused-ink); font-weight: 650; }
+.plan .warn p { margin: 2px 0 0; }
+.plan .warn ul { display: grid; gap: 4px; margin: 4px 0 0; padding-left: 18px; }
 .plan .yaml { margin: 0; max-height: min(52vh, 520px); overflow: auto; }
 .plan .yaml:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .plan footer code { font: 11.5px var(--mono); color: var(--ink); overflow-wrap: anywhere; }
