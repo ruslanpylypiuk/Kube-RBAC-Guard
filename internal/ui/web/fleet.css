@@ -1,6 +1,9 @@
 /* The overview of every cluster (fleet.js), loaded only by a page that has one. */
 body.fleet #stage { display: none; }
 body.fleet #clusterBtn { max-width: none; }
+/* no cluster is open: its controls leave their room to the product's name */
+body.fleet .tools :is(.risks, .cands, .excs, .idle, .switch) { display: none; }
+@container bar (min-width: 601px) { body.fleet .brand:has(.clusters) strong { display: inline; } }
 body:not(.fleet) #fleet { display: none; }
 #fleet {
   position: fixed; inset: calc(60px + var(--notices-h, 0px)) 0 0; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
@@ -43,7 +46,11 @@ body:not(.fleet) #fleet { display: none; }
 #fleet .body { display: grid; gap: 3px; min-width: 0; }
 #fleet .body > b { overflow: hidden; margin-bottom: 3px; font-size: 14.5px; font-weight: 650; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
 #fleet .body strong { font-weight: 500; }
-#fleet .body small { color: var(--muted); font-size: 12px; text-wrap: pretty; overflow-wrap: anywhere; }
+/* a long reason is cut, so it does not stretch its row; the title has the whole of it */
+#fleet .body small {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
+  color: var(--muted); font-size: 12px; text-wrap: pretty; overflow-wrap: anywhere;
+}
 #fleet .body code { font: inherit; white-space: nowrap; }
 #fleet .body small:last-child { margin-top: 3px; }
 #fleet .stopped strong { color: var(--danger-ink); }

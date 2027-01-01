@@ -5,8 +5,8 @@ import { UI, textWidth, fit, plural } from './util.js';
 const F_LABEL = `500 12px ${UI}`, F_IDENTITY = `11px ${UI}`, F_TITLE = `600 12.5px ${UI}`, F_SUB = `12px ${UI}`, F_BUBBLE_SUB = `11.5px ${UI}`;
 export const PAD = 26;
 const TITLE = 32;
-// room kept free for the top controls, the legend and the page edge
-const TOP = 78, BOTTOM = 58, SIDE = 32;
+// room kept free for the top controls, over the footer and at the page edge
+const TOP = 78, OVER_FOOT = 18, SIDE = 32;
 // the least room the map is laid out in, however tall the notices over it grow
 const MIN_AREA = 160;
 /* The smallest the map's text may render, in px. A map that needs smaller text to fit is drawn at this size from its top
@@ -89,6 +89,10 @@ function regionsOf(nodes) {
     || (a.ns === CLUSTER) - (b.ns === CLUSTER) || a.ns.localeCompare(b.ns));
 }
 
+/* "2 workloads · 1 identity": everyone a bubble stands for. */
+export const membersText = (r, sep = ' · ') => [r.workloads.length && plural(r.workloads.length, 'workload'),
+  r.identities.length && plural(r.identities.length, 'identity', 'identities')].filter(Boolean).join(sep);
+
 /* One region: workloads in a staggered grid, identities without pods in a quieter row below. mode picks the CELL size.
    Identities have names while there are few, those with findings always, and with nameCols everyone, in at most that
    many columns: an open namespace names everyone in it. maxW caps the grid's width. */
@@ -135,6 +139,17 @@ function blockFor(region, mode, nameCols = 0, maxW = Infinity) {
   return { region, items, w: innerW + PAD * 2, h: unnamedTop + urows * ucw + 12 };
 }
 
+/* The size shelf gives the blocks at maxW, without placing them. */
+function shelfSize(blocks, maxW, gap) {
+  let w = 0, h = 0, rowW = 0, rowH = 0;
+  for (const b of blocks) {
+    if (rowW && rowW + gap + b.w > maxW) { w = Math.max(w, rowW); h += rowH + gap; rowW = rowH = 0; }
+    rowW = (rowW ? rowW + gap : 0) + b.w;
+    rowH = Math.max(rowH, b.h);
+  }
+  return { w: Math.max(w, rowW), h: h + rowH };
+}
+
 /* align: how a block shorter than its row sits in it, centred or on the row's bottom. */
 function shelf(blocks, maxW, gap, align) {
   const rows = [];
@@ -160,21 +175,22 @@ function shelf(blocks, maxW, gap, align) {
 function bestShelf(blocks, gap, area, maxScale, floor, align = '') {
   let best = null, flow = null, acc = 0;
   for (const maxW of blocks.map(b => (acc += b.w + gap) - gap)) {
-    const copy = blocks.map(b => ({ ...b }));
-    const size = shelf(copy, maxW, gap, align);
+    const size = shelfSize(blocks, maxW, gap);
     const s = Math.min(maxScale, area.w / size.w, area.h / size.h);
-    if (!best || s > best.s + 1e-6) best = { s, size, blocks: copy };
-    if (size.w * floor <= area.w && (!flow || size.h < flow.size.h)) flow = { size, blocks: copy };
+    if (!best || s > best.s + 1e-6) best = { s, size, maxW };
+    if (size.w * floor <= area.w && (!flow || size.h < flow.size.h)) flow = { size, maxW };
   }
-  return best.s >= floor ? { ...best, raw: best.s } : { ...(flow || best), s: floor, raw: best.s };
+  const pick = best.s >= floor ? best : flow || best, placed = blocks.map(b => ({ ...b }));
+  return { s: Math.max(best.s, floor), raw: best.s, size: shelf(placed, pick.maxW, gap, align), blocks: placed };
 }
 
-/* ns is the namespace opened from a bubble; it only applies while the map is crowded. top is the height of a notice under the header.
+/* ns is the namespace opened from a bubble; it only applies while the map is crowded. top is the height of the notices under
+   the header, foot that of the footer, whose key wraps in a narrow window.
    s, tx and ty are the camera, which starts at fit; shift slides the map aside for a pinned chain. */
-export function layout(nodes, { hideSystem, ns, W, H, top = 0 }) {
-  const area = { x: SIDE, y: TOP + top, w: Math.max(MIN_AREA, W - SIDE * 2), h: Math.max(MIN_AREA, H - TOP - top - BOTTOM) };
+export function layout(nodes, { hideSystem, ns, W, H, top = 0, foot = 40 }) {
+  const area = { x: SIDE, y: TOP + top, w: Math.max(MIN_AREA, W - SIDE * 2), h: Math.max(MIN_AREA, H - TOP - top - foot - OVER_FOOT) };
   const visible = nodes.filter(n => !(hideSystem && n.system));
-  const L = { W, H, top, s: 1, tx: 0, ty: 0, shift: { x: 0, y: 0 }, fit: null, size: null, crowded: false, single: null, ns: null, bubbles: null, blocks: [], pos: new Map(), visible };
+  const L = { W, H, top, foot, s: 1, tx: 0, ty: 0, shift: { x: 0, y: 0 }, fit: null, size: null, crowded: false, single: null, ns: null, bubbles: null, blocks: [], pos: new Map(), visible };
   const regions = regionsOf(visible);
   if (!regions.length) return L;
 
@@ -200,7 +216,8 @@ export function layout(nodes, { hideSystem, ns, W, H, top = 0 }) {
       }
     } else {
       const bubbles = regions.map(region => {
-        const n = region.workloads.length || region.identities.length;
+        // the ring and the mark count the accounts without pods too
+        const n = region.workloads.length + region.identities.length;
         // a namespace with nothing granted has nothing to review: a smaller bubble, under a shorter slot
         return region.stats.total ? { region, n, rad: Math.min(64, 22 + 5 * Math.sqrt(n)), w: BUBBLE_W, h: 196 }
           : { region, n, rad: Math.min(28, 12 + 2.5 * Math.sqrt(n)), w: BUBBLE_W, h: 136 };
@@ -209,9 +226,9 @@ export function layout(nodes, { hideSystem, ns, W, H, top = 0 }) {
       distinctLabels(titles);
       for (const t of titles) t.b.title = t.label;
       for (const b of bubbles) {
-        const r = b.region, what = r.workloads.length ? plural(r.workloads.length, 'workload') : plural(r.identities.length, 'identity', 'identities');
+        const r = b.region, what = membersText(r);
         const bare = [`${what} · no RBAC grants`, `${what}, no grants`].find(t => textWidth(t, F_BUBBLE_SUB) <= BUBBLE_W - 8);
-        b.sub = r.stats.total ? what : bare || fit(`${what}, no grants`, F_BUBBLE_SUB, BUBBLE_W - 8);
+        b.sub = r.stats.total ? fit(what, F_BUBBLE_SUB, BUBBLE_W - 8) : bare || fit(`${what}, no grants`, F_BUBBLE_SUB, BUBBLE_W - 8);
       }
       pick = bestShelf(bubbles, 0, area, 1.1, BUBBLE_FLOOR, 'bottom');
       L.bubbles = pick.blocks;

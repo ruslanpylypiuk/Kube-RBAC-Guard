@@ -2,7 +2,7 @@
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, loadClusters, changeException, removeExceptions, loadPlan } from './data.js';
 import {
-  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
+  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes, indexNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
   lengthText, heldHead, newText, timeText, datingText,
 } from './model.js';
@@ -87,7 +87,7 @@ function showStatus(kind, title, text, action) {
   loaded();
   L = null;
   mapEl.innerHTML = chainEl.innerHTML = $('#legend').innerHTML = '';
-  $('#foot').hidden = true;
+  $('#foot').hidden = $('#more').hidden = $('#mapTitle').hidden = true;
   $('#notice').hidden = $('#dating').hidden = $('#loss').hidden = $('#stale').hidden = true;
   svg.classList.remove('has-focus', 'is-pinned', 'searching');
   document.body.classList.remove('pinned', 'fleet');
@@ -129,7 +129,7 @@ function render() {
   nameCluster(report.cluster || '');
   if (view && view.unusable) {
     M = null;
-    showStatus('failed', 'No request was credited', `${view.unusable} This page checks again every few seconds.`);
+    showStatus('failed', 'No request was credited', `${sentence(view.unusable)} This page checks again every few seconds.`);
     return;
   }
   if (isEmpty(view)) {
@@ -156,9 +156,9 @@ function render() {
   drawDangers();
   drawCandidates();
   drawExceptions();
-  // the label hides in a narrow window; the switch keeps its name
+  // the label shortens, then hides, as the window narrows; the switch keeps its name
   const sysText = `Hide system identities (${M.systemCount})`;
-  $('#sysLabel').textContent = sysText;
+  $('#sysLabel').innerHTML = `Hide system<span class="aside"> identities</span> (${M.systemCount})`;
   $('#sys').setAttribute('aria-label', sysText);
   $('#sys').checked = st.hideSystem;
   search.value = st.query;
@@ -166,9 +166,11 @@ function render() {
 }
 
 function redraw() {
+  // a camera still on its way is kept as well as one at rest
+  if (L && L.fit && settleTimer) keepCamera();
   const top = $('#notices').offsetHeight;
   document.body.style.setProperty('--notices-h', top + 'px');
-  L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight, top });
+  L = layout(M.nodes, { hideSystem: st.hideSystem, ns: st.ns, W: innerWidth, H: innerHeight, top, foot: footHeight() });
   st.ns = L.ns;
   if (!L.visible.length) {
     showStatus('filtered', 'Only system identities here', 'Every workload and identity in this report belongs to the control plane or to kube-system, which the switch hides.',
@@ -177,16 +179,35 @@ function redraw() {
   }
   loaded();
   $('#status').hidden = true;
-  $('#foot').hidden = false;
+  $('#mapTitle').textContent = `Cluster ${M.report.cluster}`;
+  $('#mapTitle').hidden = false;
   document.body.classList.remove('blank');
   if (st.cam) restoreCamera(st.cam);
-  drawMap(mapEl, L);
+  quietly(() => drawMap(mapEl, L));
+  drawMore();
   roveAfterDraw();
   zoomReadout();
   drawCrumb();
   focusKey = null; focusEl = null;
   applySearch();
   applyFocus();
+}
+
+/* How tall the footer is under the whole map. A pinned panel narrows it and a shown chain changes its key, so then what it
+   was before counts. */
+let footH = 40;
+function footHeight() {
+  const foot = $('#foot');
+  foot.hidden = false;
+  if (innerWidth <= 900 || !document.body.classList.contains('pinned')) {
+    drawLegend(null);
+    // at its full width, which a closing panel has yet to give back
+    Object.assign(foot.style, { right: 0, transition: 'none' });
+    footH = foot.offsetHeight;
+    Object.assign(foot.style, { right: '', transition: '' });
+    document.body.style.setProperty('--foot-h', footH + 'px');
+  }
+  return footH;
 }
 
 /* "Hide system identities": on, no control-plane or kube-system identity is on the map, in the header's lists or in search. */
@@ -312,7 +333,7 @@ new ResizeObserver(() => {
 
 /* focused is the node whose chain is shown, if any. */
 function drawLegend(focused) {
-  const w = M.report.window || {};
+  const w = M.report.window || {}, visible = focused ? [] : M.nodes.filter(shownBySwitch);
   const idle = M.idle ? ` · unused means idle ${M.preset.label}` : blocked() ? ` · shorter than the ${M.preset.label} threshold` : '';
   const updated = raw.generatedAt ? ` · updated ${new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   $('#legend').innerHTML = focused
@@ -325,8 +346,8 @@ function drawLegend(focused) {
       + `<span><i class="chip unobs">get</i>unobservable, keep</span>`
     : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg><span>share of granted permissions ${M.unusedLabel}<span class="aside">, roles Kubernetes manages aside</span></span></span>`
       + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>${M.workloadsRead ? 'identity without a running pod' : 'identity (workloads were not read)'}</span>`
-      + (L && L.visible.some(n => n.atRisk) ? `<span>${markHtml('danger')}dangerous access</span>` : '')
-      + (L && L.visible.some(n => !n.stats.total) ? `<span><svg viewBox="-9 -9 18 18" aria-hidden="true"><circle r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 3.2" opacity=".6"/></svg>no RBAC grants</span>` : '')
+      + (visible.some(n => n.atRisk) ? `<span>${markHtml('danger')}dangerous access</span>` : '')
+      + (visible.some(n => !n.stats.total) ? `<span><svg viewBox="-9 -9 18 18" aria-hidden="true"><circle r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 3.2" opacity=".6"/></svg>no RBAC grants</span>` : '')
       + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${esc(logText())}${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
 }
 
@@ -380,9 +401,10 @@ function drawFocusChain(quiet) {
   chainAt = { id, x: sp.x, y: sp.y };
 }
 /* focus: a pin moves keyboard focus to the panel's heading, and an unpin back to the node that was pinned. A node the
-   switch hides shows the system identities first. */
-function pin(id, focus = false) {
+   switch hides shows the system identities first. hover: the node whose chain an unpin leaves, the one under the pointer. */
+function pin(id, focus = false, hover = null) {
   held = false;
+  st.hover = id ? null : hover;
   const was = st.pin, node = id && M.byId.get(id);
   if (node && node.system && st.hideSystem) setHideSystem(false);
   // no map yet, or a node inside a collapsed namespace: draw the map around it first
@@ -397,7 +419,7 @@ function pin(id, focus = false) {
   }
   if (!focus) return;
   if (st.pin) { const h = panel.querySelector('h2'); if (h) h.focus({ preventScroll: true }); }
-  else if (was && L.pos.has(was)) { const el = L.pos.get(was).el; rove(el); el.focus({ preventScroll: true }); }
+  else if (was && L.pos.has(was)) { const el = L.pos.get(was).el; rove(el); focusQuietly(el); }
 }
 
 /* ---------- keyboard on the map: one item in the tab order, the arrow keys move to the nearest item that way ---------- */
@@ -448,27 +470,37 @@ function holdHover(inside) {
   clearTimeout(hoverOut); clearTimeout(hoverIn);
   if (!inside) hoverOut = setTimeout(() => { st.hover = null; applyFocus(); }, 120);
 }
+/* Focus the page puts back on a map item opens no chain, and losing it while the map is drawn anew closes none. */
+let quiet = false;
+function quietly(run) {
+  quiet = true;
+  try { run(); } finally { quiet = false; }
+}
+const focusQuietly = el => quietly(() => el.focus({ preventScroll: true }));
 // on the document, not the map: Chrome makes an SVG element with a focus listener a tab stop of its own
 document.addEventListener('focusin', e => {
-  if (!mapEl.contains(e.target)) return;
-  rove(e.target.closest('.node, .bubble'));
+  if (quiet || !mapEl.contains(e.target)) return;
+  const item = e.target.closest('.node, .bubble');
+  rove(item);
+  // a press focuses what is under the pointer, which is in view
+  if (item && item.matches(':focus-visible')) reveal(item);
   const node = e.target.closest('.node');
   if (node && !st.pin) { st.hover = node.dataset.id; applyFocus(); }
 });
-document.addEventListener('focusout', e => { if (mapEl.contains(e.target) && !st.pin && st.hover) { st.hover = null; applyFocus(); } });
+document.addEventListener('focusout', e => { if (!quiet && mapEl.contains(e.target) && !st.pin && st.hover) { st.hover = null; applyFocus(); } });
 svg.addEventListener('click', e => {
   if (!L || swallowClick) return;
   const node = e.target.closest('.node'), bubble = e.target.closest('.bubble'), chip = e.target.closest('#chain .c[data-refs]');
   if (chip) openExcept(chip);
   else if (node) {
     const id = node.dataset.id;
-    if (st.pin === id) { st.hover = id; pin(null, true); } else pin(id, true);
+    if (st.pin === id) pin(null, true, id); else pin(id, true);
   } else if (bubble) openNamespace(bubble.dataset.ns);
   else if (!e.target.closest('.pill, .via-icon, .c')) pin(null);
 });
 
 /* ---------- camera: drag to pan, wheel or pinch to zoom, buttons and keys for both ---------- */
-const SLOP = 4, STEP = 1.4;
+const SLOP = 4, STEP = 1.4, PAN = 120;
 let held = false;          // the user moved the camera since the last pin, so a pinned chain no longer slides the map
 let swallowClick = false;  // the click that ends a drag is not a click on what it ends over
 let moved = false, settleTimer = 0;
@@ -477,9 +509,9 @@ const dragging = () => svg.classList.contains('dragging');
 const zoomRange = () => [L.fit.s * .5, Math.max(3, L.fit.s * 1.5)];
 
 // keeps a third of the map, or of the window when the map is larger, between the header and the footer
-const BAR_H = 60, FOOT_H = 40;
+const BAR_H = 60;
 function clampPan() {
-  const w = L.size.w * L.s, h = L.size.h * L.s, top = BAR_H + L.top, bottom = L.H - FOOT_H;
+  const w = L.size.w * L.s, h = L.size.h * L.s, top = BAR_H + L.top, bottom = L.H - L.foot;
   const kx = Math.min(w, L.W) / 3, ky = Math.min(h, bottom - top) / 3;
   L.tx = clamp(L.tx, kx - w, L.W - kx);
   L.ty = clamp(L.ty, top + ky - h, bottom - ky);
@@ -509,6 +541,33 @@ function zoomAt(x, y, factor) {
   L.s = s;
   clampPan();
 }
+/* The arrow keys and "More below": by so much, as far as the map goes. */
+function slideBy(dx, dy) {
+  if (!L || !L.fit) return;
+  takeCamera();
+  panBy(dx, dy);
+  moveCamera(true);
+}
+/* Slides the map just enough to show an item, a node with its name or a bubble, whole. */
+function reveal(el) {
+  if (!L || !L.fit) return;
+  const p = L.pos.get(el.dataset.id), b = !p && L.bubbles && L.bubbles.find(b => b.region.ns === el.dataset.ns);
+  if (!p && !b) return;
+  const at = (x, y) => screenOf(L, { x, y, r: 0 });
+  const [from, to] = p ? [at(p.x - p.r - 30, p.y - p.r - 12), at(p.x + p.r + 30, p.y + p.r + 26)] : [at(b.x, b.y), at(b.x + b.w, b.y + b.h)];
+  const into = (a, z, lo, hi) => a < lo ? lo - a : z > hi ? Math.max(hi - z, lo - a) : 0;
+  const covered = document.body.classList.contains('pinned') && innerWidth > 900 ? panel.offsetWidth : 0;
+  const dx = into(from.x, to.x, 8, L.W - covered - 8);
+  const dy = into(from.y, to.y, BAR_H + L.top + ($('#crumb').hidden ? 8 : 40), L.H - L.foot - ($('#more').hidden ? 8 : 48));
+  if (dx || dy) slideBy(dx, dy);
+}
+/* The map goes on under the footer: a button says so and slides to it. */
+const below = () => L.ty + L.shift.y + L.size.h * L.s - (L.H - L.foot);
+function drawMore() {
+  $('#more').hidden = !L || !L.fit || below() <= 16;
+}
+$('#more').addEventListener('click', () => slideBy(0, -Math.min(below() + 18, (L.H - L.foot - BAR_H - L.top) * .7)));
+
 /* Moves the map to the camera, animated for buttons and keys, at once for gestures. The chain is moved with
    its node while the camera moves and drawn again, at the new scale, once it settles. */
 function moveCamera(animate) {
@@ -519,14 +578,19 @@ function moveCamera(animate) {
     chainEl.style.transform = `translate(${f1(sp.x - chainAt.x)}px, ${f1(sp.y - chainAt.y)}px)`;
   }
   zoomReadout();
+  drawMore();
   clearTimeout(settleTimer);
   settleTimer = setTimeout(settle, animate ? 480 : 160);
 }
+function keepCamera() {
+  st.cam = held ? { k: L.s / L.fit.s, cx: (L.W / 2 - L.tx) / L.s, cy: (L.H / 2 - L.ty) / L.s } : null;
+}
 function settle() {
   clearTimeout(settleTimer);
+  settleTimer = 0;
   svg.classList.remove('moving');
-  if (!L) return;
-  st.cam = held ? { k: L.s / L.fit.s, cx: (L.W / 2 - L.tx) / L.s, cy: (L.H / 2 - L.ty) / L.s } : null;
+  if (!L || !L.fit) return;
+  keepCamera();
   if (chainAt) drawFocusChain(true);
   writeHash();
 }
@@ -1039,7 +1103,7 @@ function flyTo(id) {
   pin(id, true);
 }
 search.addEventListener('input', () => { st.query = search.value; selected = 0; applySearch(); });
-search.addEventListener('focus', applySearch);
+search.addEventListener('focus', () => { applySearch(); if (M) indexNodes(M.nodes); });
 search.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== search) { results.hidden = true; search.setAttribute('aria-expanded', 'false'); } }, 120));
 search.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); selected += e.key === 'ArrowDown' ? 1 : -1; applySearch(); }
@@ -1090,6 +1154,14 @@ function popover(btn, box, fill, left = false) {
 }
 addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidden && !p.btn.parentElement.contains(e.target)) p.show(false); });
 
+/* A long list draws this many rows, and as many more each time the button under them is pressed; opened again, it has as
+   many as it had. The counts and the filter go over every row, drawn or not. */
+const PAGE = 200;
+function countShown(button, shown, all) {
+  if (shown >= all) button.parentElement.remove();
+  else button.textContent = `${shown} of ${all} shown. Show ${Math.min(PAGE, all - shown)} more`;
+}
+
 /* The dangerous permissions: what to remove, what to narrow, and what nobody can tell from the audit log, by identity, each
    with the safe thing to do or why there is none; then those an exception keeps, with who excepted them and until when, so
    an exception never hides a danger. A pick flies to the identity and pins it. What is left out is always counted, so an
@@ -1097,31 +1169,42 @@ addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidd
 const riskBtn = $('#riskBtn'), riskList = $('#riskList'), riskQ = $('#riskQ'), risks = popover(riskBtn, riskList, fillDangers);
 let dangers = null;            // the lists as the switch leaves them
 let riskTab = '', riskTerm = ''; // the section shown, and the filter
+let riskRows = [], riskShown = PAGE; // the section's rows in the order they are drawn, and how many of them are
 const RISK_PARTS = [['remove', 'Remove'], ['narrow', 'Narrow'], ['review', 'Review'], ['kept', 'Excepted']];
 function drawDangers() {
   const d = dangers = dangerLists(M, st.hideSystem);
+  riskRows = []; // a closed list would keep the last view alive
   const who = new Set([...d.remove, ...d.narrow, ...d.review].map(r => r.node.id)).size;
   $('#riskN').textContent = d.n;
   riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')} to remove, narrow or review`);
   $('#riskSum').textContent = d.n ? `${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')}` : '';
   risks.update();
 }
-/* What a row is found by: the identity, its namespace, the permissions, the danger and its level, the binding and role. */
-const riskWords = r => [r.node.name, r.node.ns, r.subject.name, r.level, permissionsText(r.permissions, Infinity), dangerText(r.ids[0], M.report.risks.catalogue, r.names),
+/* What a row is found by: the identity, its namespace, the permissions, the danger and its level, the binding and role.
+   Kept on the row from the first filter on. */
+const riskWords = r => r.words ||= [r.node.name, r.node.ns, r.subject.name, r.level, permissionsText(r.permissions, Infinity), dangerText(r.ids[0], M.report.risks.catalogue, r.names),
   r.binding.name, r.role.name].join('\n').toLowerCase();
 /* opening: the list just opened, so it shows the first section with rows. */
 function fillDangers(opening) {
   const d = dangers, term = riskTerm.trim().toLowerCase();
   const rows = Object.fromEntries(RISK_PARTS.map(([key]) => [key, term ? d[key].filter(r => riskWords(r).includes(term)) : d[key]]));
-  if (opening || !RISK_PARTS.some(([key]) => key === riskTab)) riskTab = (RISK_PARTS.find(([key]) => rows[key].length) || RISK_PARTS[0])[0];
+  if (opening || !RISK_PARTS.some(([key]) => key === riskTab)) {
+    const [tab] = RISK_PARTS.find(([key]) => rows[key].length) || RISK_PARTS[0];
+    if (tab !== riskTab) riskShown = PAGE;
+    riskTab = tab;
+  }
   $('#riskTabs').innerHTML = RISK_PARTS.map(([key, title]) => `<button type="button" role="tab" id="risk-${key}" data-tab="${key}" aria-controls="riskParts"`
     + ` aria-selected="${key === riskTab}" tabindex="${key === riskTab ? 0 : -1}">${title} <b class="n">${rows[key].length}</b></button>`).join('');
   $('#riskParts').setAttribute('aria-labelledby', 'risk-' + riskTab);
-  $('#riskParts').innerHTML = dangerPart(riskTab, rows[riskTab], term);
+  // by identity, those with a Critical grant first
+  const worst = g => g.some(r => r.level === 'Critical') ? 0 : 1;
+  riskRows = byIdentity(rows[riskTab]).sort((a, b) => worst(a) - worst(b)).flat();
+  $('#riskParts').innerHTML = dangerPart(riskTab, term);
+  drawRisks(0, riskShown);
 }
-/* One section of the list: by identity, those with a Critical grant first. */
-function dangerPart(key, rows, term) {
-  const d = dangers, { catalogue, managed } = M.report.risks, short = shortWindow(), stuck = blocked();
+/* Draws the section's rows between two indexes, under those drawn before. */
+function drawRisks(from, to) {
+  const key = riskTab, { catalogue } = M.report.risks, stuck = blocked(), section = $('#riskParts section');
   const row = (r, { text, note }) => {
     const from = `${r.role.kind} ${r.role.name}, rule ${r.ruleIndex}, via ${r.binding.kind} ${r.binding.name}.`;
     return `<li><button type="button" data-id="${esc(r.node.id)}" title="${esc([...r.ids.slice(1).map(id => catalogue[id]), note, from].filter(Boolean).join(' '))}">`
@@ -1138,28 +1221,46 @@ function dangerPart(key, rows, term) {
     const rest = stuck ? r.why.split('; ').filter(x => !/idle threshold/.test(x)).join('; ') : r.why;
     return sentence(rest ? reasonsText(rest) : `unused in the ${M.observed} the log covers`);
   };
+  const action = { remove: r => actionOf(r, false), narrow: r => actionOf(r, true), review: r => ({ text: why(r), note: '' }), kept: r => ({ text: keptText(r, M.exceptions), note: '' }) }[key];
+  const before = riskRows[from - 1];
+  for (const g of byIdentity(riskRows.slice(from, to))) {
+    const items = g.map(r => row(r, action(r))).join('');
+    if (before && before.node === g[0].node) section.lastElementChild.insertAdjacentHTML('beforeend', items);
+    else section.insertAdjacentHTML('beforeend', `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${items}</ol>`);
+  }
+  riskShown = to;
+  countShown($('#riskParts [data-more]'), to, riskRows.length);
+}
+/* One section of the list, for drawRisks to fill. */
+function dangerPart(key, term) {
+  const d = dangers, { managed } = M.report.risks, short = shortWindow(), stuck = blocked();
   const intro = {
     remove: short ? '' : M.unusedLabel, narrow: 'wildcards whose dangerous part is unused',
     review: 'the audit log cannot tell, or everyone holds it', kept: 'still dangerous, kept by an exception',
   }[key];
-  const action = { remove: r => actionOf(r, false), narrow: r => actionOf(r, true), review: r => ({ text: why(r), note: '' }), kept: r => ({ text: keptText(r, M.exceptions), note: '' }) }[key];
-  const worst = g => g.some(r => r.level === 'Critical') ? 0 : 1;
-  const groups = byIdentity(rows).map((g, i) => ({ g, i })).sort((a, b) => worst(a.g) - worst(b.g) || a.i - b.i).map(x => x.g);
   const left = managed ? `${managed} managed by Kubernetes` : '';
   const empty = term ? `Nothing here matches “${esc(term)}”.` : key === 'kept' ? 'No exception keeps a dangerous permission.' : `None to ${key}.`;
   return (stuck ? `<p class="short">The audit log covers ${esc(M.observed)}, less than the ${esc(M.preset.label)} threshold, so nothing dangerous counts as unused yet.</p>`
     : short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
     + `<section>${intro ? `<h3><span>${esc(sentence(intro))}</span></h3>` : ''}`
-    + (groups.length ? groups.map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') : `<p>${empty}</p>`)
-    + '</section>'
+    + (riskRows.length ? '' : `<p>${empty}</p>`)
+    + '</section><div class="unhide"><button type="button" data-more></button></div>'
     + `<div class="foot-row"><span>${left ? `Not listed: ${left}. ` : ''}Deletes and custom resources are not checked.</span>`
     + (d.hidden ? `<button type="button" data-unhide>Show ${d.hidden} in system identities</button>` : '') + '</div>';
 }
-riskQ.addEventListener('input', () => { riskTerm = riskQ.value; fillDangers(false); });
+const FILTER_MS = 150; // a key typed within this of the last one waits for the next
+let riskTimer = 0;
+riskQ.addEventListener('input', () => {
+  riskTerm = riskQ.value;
+  riskShown = PAGE;
+  clearTimeout(riskTimer);
+  riskTimer = setTimeout(() => { if (!riskList.hidden) fillDangers(false); }, FILTER_MS);
+});
 $('#riskTabs').addEventListener('click', e => {
   const tab = e.target.closest('[data-tab]');
   if (!tab) return;
   riskTab = tab.dataset.tab;
+  riskShown = PAGE;
   fillDangers(false);
   riskList.scrollTop = 0;
   riskList.querySelector(`[data-tab="${riskTab}"]`).focus();
@@ -1176,7 +1277,11 @@ riskList.addEventListener('click', e => {
   if (e.target.closest('[data-tab]')) return;
   const item = e.target.closest('button[data-id]');
   if (item) { risks.show(false); pin(item.dataset.id, true); }
-  else if (e.target.closest('[data-unhide]')) {
+  else if (e.target.closest('[data-more]')) {
+    const from = riskShown;
+    drawRisks(from, from + PAGE);
+    riskList.querySelectorAll('#riskParts button[data-id]')[from].focus({ preventScroll: true });
+  } else if (e.target.closest('[data-unhide]')) {
     showSystem();
     riskList.scrollTop = 0;
     const first = riskList.querySelector('#riskParts button');
@@ -1187,7 +1292,7 @@ riskList.addEventListener('click', e => {
 /* The removal candidates, most to remove first, as the switch leaves them; a last row counts those it hides and shows
    them. A pick flies to it and pins it. */
 const candsBtn = $('#candsBtn'), candList = $('#candList'), cands = popover(candsBtn, candList, fillCandidates);
-let candidates = { ranked: [], hidden: 0 };
+let candidates = { ranked: [], hidden: 0 }, candsShown = PAGE;
 function drawCandidates() {
   const all = rankCandidates(M.nodes), ranked = all.filter(shownBySwitch), hidden = all.length - ranked.length;
   candidates = { ranked, hidden };
@@ -1204,15 +1309,27 @@ function drawCandidates() {
   if (!all.length) cands.show(false);
 }
 function fillCandidates() {
-  const { ranked, hidden } = candidates;
-  candList.querySelector('ol').innerHTML = ranked.map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
-    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('')
+  const { hidden } = candidates;
+  candList.querySelector('ol').innerHTML = '<li class="unhide"><button type="button" data-more></button></li>'
     + (hidden ? `<li class="unhide"><button type="button" data-unhide>${hidden} more in system identities</button></li>` : '');
+  drawRanked(0, candsShown);
+}
+/* Draws the candidates between two indexes, under those drawn before. */
+function drawRanked(from, to) {
+  const { ranked } = candidates, more = candList.querySelector('[data-more]');
+  more.parentElement.insertAdjacentHTML('beforebegin', ranked.slice(from, to).map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
+    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join(''));
+  candsShown = to;
+  countShown(more, to, ranked.length);
 }
 candList.addEventListener('click', e => {
   const item = e.target.closest('button[data-id]');
   if (item) { cands.show(false); pin(item.dataset.id, true); }
-  else if (e.target.closest('[data-unhide]')) {
+  else if (e.target.closest('[data-more]')) {
+    const from = candsShown;
+    drawRanked(from, from + PAGE);
+    candList.querySelectorAll('button[data-id]')[from].focus({ preventScroll: true });
+  } else if (e.target.closest('[data-unhide]')) {
     showSystem();
     const first = candList.querySelector('button');
     if (first) first.focus();
@@ -1225,7 +1342,7 @@ const excBtn = $('#excBtn'), excList = $('#excList'), excs = popover(excBtn, exc
 const nodeOfSubject = s => { const k = subjectKey(s); return M.nodes.find(n => n.skey === k) || null; };
 function drawExceptions() {
   $('#excN').textContent = M.exceptions.size;
-  excBtn.setAttribute('aria-label', plural(M.exceptions.size, 'exception'));
+  excBtn.setAttribute('aria-label', `Exceptions: ${M.exceptions.size}`);
   excs.update();
 }
 function fillExceptions() {
@@ -1275,11 +1392,15 @@ addEventListener('keydown', e => {
   if (e.key === '/' && !typing) { e.preventDefault(); search.focus(); }
   else if (e.key === 'Escape' && L && st.pin) pin(null, true);
   else if (e.key === 'Escape' && L && L.single) openNamespace(null);
-  else if (e.key === 'Escape' && st.cluster && !typing) openCluster('');
   else if (ARROWS[e.key] && active && active.matches('#map .node, #map .bubble')) {
     e.preventDefault();
     const next = nextItem(active, e.key);
     if (next) next.focus({ preventScroll: true });
+  }
+  // with no item focused they move the map, unless what has the focus answers them itself
+  else if (ARROWS[e.key] && !typing && !open && !e.metaKey && !e.ctrlKey && !e.altKey && (!active || active === document.body || active.closest('.bar, #crumb, #more, #foot'))) {
+    e.preventDefault();
+    slideBy(-ARROWS[e.key][0] * PAN, -ARROWS[e.key][1] * PAN);
   }
   else if ((e.key === 'Enter' || e.key === ' ') && active && (active.closest('#map') || active.matches('#chain [data-refs]'))) {
     e.preventDefault();
@@ -1294,6 +1415,9 @@ let resizing = 0;
 addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => { if (M) redraw(); }); });
 addEventListener('hashchange', () => {
   const { cluster } = st;
+  // the link names the camera now, not a move that was still on its way
+  clearTimeout(settleTimer);
+  settleTimer = 0;
   readHash();
   if (st.cluster !== cluster) showCluster(cluster);
   else if (raw && st.idle !== rawIdle) load().catch(() => {});
@@ -1334,6 +1458,7 @@ function showCluster(from) {
   raw = M = null;
   autoIdle = DEFAULT_IDLE;
   held = false;
+  unknown = 0;
   if (st.idleAuto) st.idle = autoIdle;
   showStatus('waiting', 'Loading the cluster view…', 'Reading the audit data and the cluster\'s RBAC.');
   nameCluster(st.cluster);
@@ -1351,7 +1476,6 @@ function openCluster(name) {
 }
 
 let loads = 0;
-let rawSig = ''; // the view without the time it was made, to tell a new view from the same one made again
 const icons = loadIcons().catch(() => { /* without the sprite the map still works, its rings just stay empty */ });
 /* force redraws even an unchanged view, after a change made here. settled: the threshold was already picked for this
    window, so it is not picked again. */
@@ -1396,16 +1520,8 @@ async function load(force = false, settled = false) {
   await icons;
   if (seq !== loads) return;
   rawTag = next.etag;
-  if (!force && raw && idle === rawIdle && next.sig === rawSig) {
-    // made again from the same data: only its time is new
-    raw.generatedAt = next.view.generatedAt;
-    if (stale && M && L) redraw(); else if (M && L) drawLegend(focused());
-    if (M && M.held) drawLoss();
-    return;
-  }
   raw = next.view;
   rawIdle = idle;
-  rawSig = next.sig;
   // a pinned panel keeps what was open in it, where it was scrolled to and the focus; an open list does the same itself
   const pinned = st.pin, inPanel = keepState(panel);
   const inMap = mapEl.contains(document.activeElement) ? roveKey : '';
@@ -1413,15 +1529,17 @@ async function load(force = false, settled = false) {
   if (pinned && st.pin === pinned) inPanel();
   if (inMap && document.activeElement === document.body) {
     const el = [...mapEl.querySelectorAll('.node, .bubble')].find(x => roveKeyOf(x) === inMap);
-    if (el) el.focus({ preventScroll: true });
+    if (el) focusQuietly(el);
   }
 }
-const focused = () => { const id = st.pin || st.hover, p = id && L && L.pos.get(id); return p ? p.n : null; };
+let unknown = 0; // answers in a row that the database has no such cluster
 async function refresh() {
   try {
     // an open dialog is not swept away by a newer view
     if (!(raw || overview()) || (!document.hidden && !dlg.open && !planDlg.open)) await load();
+    unknown = 0;
   } catch (err) {
+    unknown = err.status === 404 ? unknown + 1 : 0;
     // a threshold from an old link that the server does not offer: the default, then the whole window
     if (err.status === 400 && st.idle && !raw) {
       st.idle = st.idle === DEFAULT_IDLE ? '' : DEFAULT_IDLE;
@@ -1435,14 +1553,15 @@ async function refresh() {
       return;
     }
     if (overview()) fleetList.counting = false;
-    if (!raw && !overview()) showStatus('failed', 'Could not load the cluster view', `${sentence(whyFailed(err))} The page tries again every few seconds.`, { label: 'Try again', run: () => { clearTimeout(pollTimer); refresh(); } });
+    if (!raw && !overview()) showStatus('failed', 'Could not load the cluster view', `${sentence(whyFailed(err))} The page ${unknown ? 'keeps trying, at most once a minute' : 'tries again every few seconds'}.`, { label: 'Try again', run: () => { clearTimeout(pollTimer); refresh(); } });
     else markStale(err);
   }
   schedule();
 }
+// a cluster the database does not have is asked for ever less often: 10 s, 20 s, 40 s, then every 60 s
 function schedule() {
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(refresh, overview() ? (fleetList.counting ? POLL_COUNTING_MS : POLL_MS) : M ? POLL_MS : POLL_WAITING_MS);
+  pollTimer = setTimeout(refresh, overview() ? (fleetList.counting ? POLL_COUNTING_MS : POLL_MS) : M ? POLL_MS : Math.min(POLL_MS, POLL_WAITING_MS * 2 ** Math.max(0, unknown - 1)));
 }
 readHash();
 if (ALL) import('./clusters.js').then(m => m.mountSwitcher(popover, () => st.cluster, openCluster));
