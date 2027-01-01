@@ -135,6 +135,17 @@ function blockFor(region, mode, nameCols = 0, maxW = Infinity) {
   return { region, items, w: innerW + PAD * 2, h: unnamedTop + urows * ucw + 12 };
 }
 
+/* The size shelf gives the blocks at maxW, without placing them. */
+function shelfSize(blocks, maxW, gap) {
+  let w = 0, h = 0, rowW = 0, rowH = 0;
+  for (const b of blocks) {
+    if (rowW && rowW + gap + b.w > maxW) { w = Math.max(w, rowW); h += rowH + gap; rowW = rowH = 0; }
+    rowW = (rowW ? rowW + gap : 0) + b.w;
+    rowH = Math.max(rowH, b.h);
+  }
+  return { w: Math.max(w, rowW), h: h + rowH };
+}
+
 /* align: how a block shorter than its row sits in it, centred or on the row's bottom. */
 function shelf(blocks, maxW, gap, align) {
   const rows = [];
@@ -160,13 +171,13 @@ function shelf(blocks, maxW, gap, align) {
 function bestShelf(blocks, gap, area, maxScale, floor, align = '') {
   let best = null, flow = null, acc = 0;
   for (const maxW of blocks.map(b => (acc += b.w + gap) - gap)) {
-    const copy = blocks.map(b => ({ ...b }));
-    const size = shelf(copy, maxW, gap, align);
+    const size = shelfSize(blocks, maxW, gap);
     const s = Math.min(maxScale, area.w / size.w, area.h / size.h);
-    if (!best || s > best.s + 1e-6) best = { s, size, blocks: copy };
-    if (size.w * floor <= area.w && (!flow || size.h < flow.size.h)) flow = { size, blocks: copy };
+    if (!best || s > best.s + 1e-6) best = { s, size, maxW };
+    if (size.w * floor <= area.w && (!flow || size.h < flow.size.h)) flow = { size, maxW };
   }
-  return best.s >= floor ? { ...best, raw: best.s } : { ...(flow || best), s: floor, raw: best.s };
+  const pick = best.s >= floor ? best : flow || best, placed = blocks.map(b => ({ ...b }));
+  return { s: Math.max(best.s, floor), raw: best.s, size: shelf(placed, pick.maxW, gap, align), blocks: placed };
 }
 
 /* ns is the namespace opened from a bubble; it only applies while the map is crowded. top is the height of a notice under the header.
