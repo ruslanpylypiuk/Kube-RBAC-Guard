@@ -273,28 +273,33 @@ func (st *grantState) noteWatch(u rbac.Usage) {
 // object by one requester imply. Leader election and CreateOrUpdate get an
 // object, update it, and create it only when it is missing, so a window in
 // which it existed shows the get and the update alone. upkeep holds the verbs
-// seen per object, keyed by the request without its verb. The create may be
-// granted by another rule than the get and update.
-func (st *grantState) noteUpkeep(u rbac.Usage, upkeep map[rbac.AccessKey]uint8) {
+// seen per object, keyed by the request without its verb, and is returned with
+// those of u. The create may be granted by another rule than the get and update.
+func (st *grantState) noteUpkeep(u rbac.Usage, upkeep map[rbac.AccessKey]uint8) map[rbac.AccessKey]uint8 {
 	const got, updated = 1, 2
-	if u.NonResourceURL != "" || u.Subresource != "" {
-		return
-	}
-	k := u.AccessKey
-	k.Verb = ""
-	switch u.Verb {
-	case "get":
-		upkeep[k] |= got
-	case "update":
-		upkeep[k] |= updated
-	default:
-		return
+	seen := uint8(0)
+	switch {
+	case u.NonResourceURL != "" || u.Subresource != "":
+	case u.Verb == "get":
+		seen = got
+	case u.Verb == "update":
+		seen = updated
 	}
 	// The authorizer sees no name on a create, so a resourceNames rule never allows it.
 	create := rbac.Request{Verb: "create", APIGroup: u.APIGroup, Resource: u.Resource, ResourceRequest: true}
-	if upkeep[k] == got|updated && rbac.RuleAllows(create, &st.grant.Rule) {
+	if seen == 0 || !rbac.RuleAllows(create, &st.grant.Rule) {
+		return upkeep
+	}
+	if upkeep == nil {
+		upkeep = map[rbac.AccessKey]uint8{}
+	}
+	k := u.AccessKey
+	k.Verb = ""
+	upkeep[k] |= seen
+	if upkeep[k] == got|updated {
 		st.imply(concrete{verb: "create", apiGroup: u.APIGroup, resource: u.Resource}, recreate)
 	}
+	return upkeep
 }
 
 // noteApply records the create request that a patch may be. A server-side
@@ -315,6 +320,9 @@ func (st *grantState) noteApply(u rbac.Usage) {
 
 // implies returns the requests of st.implied that t allows.
 func (st *grantState) implies(t tuple) map[concrete]impliedKind {
+	if len(st.implied) == 0 {
+		return nil
+	}
 	out := map[concrete]impliedKind{}
 	rule := t.rule(nil)
 	for c, k := range st.implied {
@@ -540,7 +548,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		if g.Subject.Kind == rbac.KindGroup {
 			candidates = byGroup[g.Subject.Name]
 		}
-		upkeep := map[rbac.AccessKey]uint8{}
+		var upkeep map[rbac.AccessKey]uint8
 		var wrote []concrete
 		granting := false
 		for _, ui := range candidates {
@@ -550,7 +558,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			}
 			granting = granting || bounded[ui]
 			st.noteWatch(u)
-			st.noteUpkeep(u, upkeep)
+			upkeep = st.noteUpkeep(u, upkeep)
 			st.noteApply(u)
 			// a write may carry a check of carriedResources; events carry none
 			if u.NonResourceURL == "" && u.Resource != "events" && slices.Contains(writeVerbs, u.Verb) {
