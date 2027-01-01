@@ -131,14 +131,11 @@ func newPlanning(s rbac.Snapshot, ps *pass) *planning {
 }
 
 // covering returns, in order, what index holds for the subjects of bindings
-// that cover id when it is in groups: those for which Subject.Covers holds.
+// that cover id when it is in groups.
 func covering(index map[rbac.Subject][]int, id rbac.Subject, groups []string) []int {
-	out := slices.Clone(index[rbac.Subject{Kind: rbac.KindUser, Name: id.Username()}])
-	if id.Kind == rbac.KindServiceAccount {
-		out = append(out, index[id]...)
-	}
-	for _, g := range groups {
-		out = append(out, index[rbac.Subject{Kind: rbac.KindGroup, Name: g}]...)
+	var out []int
+	for _, s := range id.BoundAs(groups) {
+		out = append(out, index[s]...)
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
