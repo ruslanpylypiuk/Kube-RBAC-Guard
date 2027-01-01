@@ -167,19 +167,14 @@ export function candidateText(n, unusedLabel = 'never used') {
    system:authenticated, is never hidden: everyone holds what it holds. hidden counts the rows the switch hides, n the
    ones to remove, narrow or review: every row but those an exception keeps. */
 export function dangerLists(model, hideSystem) {
-  const nodes = new Map();
-  for (const n of model.nodes) if (n.lead && !nodes.has(n.skey)) nodes.set(n.skey, n);
   let hidden = 0;
-  const pick = rows => rows.map(row => {
-    const node = nodes.get(subjectKey(row.subject));
-    return { ...row, node, names: namesOf(ruleOfRow(row, node.subject)) };
-  }).filter(row => {
+  const pick = rows => rows.filter(row => {
     const shown = row.everyone || !hideSystem || !row.node.system;
     if (!shown) hidden++;
     return shown;
   });
-  const risks = model.report.risks, remove = pick(risks.remove), narrow = pick(risks.narrow), review = pick(risks.review);
-  return { remove, narrow, review, kept: pick(risks.kept || []), hidden, n: remove.length + narrow.length + review.length };
+  const d = model.dangers, remove = pick(d.remove), narrow = pick(d.narrow), review = pick(d.review);
+  return { remove, narrow, review, kept: pick(d.kept), hidden, n: remove.length + narrow.length + review.length };
 }
 /* Who keeps a row of the excepted dangers and until when, once per exception: "Excepted until 21 Dec by ruslan: monthly backup". */
 export function keptText(row, exceptions) {
@@ -196,8 +191,7 @@ export function actionOf(row, wildcard) {
   const ref = o => `${o.kind} ${o.namespace ? o.namespace + '/' : ''}${o.name}`;
   if (row.action === 'RemoveSubject') {
     // nothing the binding grants was used by any of its subjects: it goes whole
-    const whole = row.whole || (row.node && row.node.removals.some(r => r.whole && bindingKey(r.binding.binding) === bindingKey(row.binding)));
-    return whole ? { text: `Delete ${ref(row.binding)}`, note: '' } : { text: `Take it out of ${ref(row.binding)}`, note: 'Delete the binding if it has no other subject.' };
+    return row.whole ? { text: `Delete ${ref(row.binding)}`, note: '' } : { text: `Take it out of ${ref(row.binding)}`, note: 'Delete the binding if it has no other subject.' };
   }
   const check = row.why ? ', after checking for uses the log misses' : '', missed = row.why ? ` The log cannot show: ${reasonsText(row.why, 1)}.` : '';
   if (row.action === 'EditRole') {
@@ -211,15 +205,15 @@ export function actionOf(row, wildcard) {
 /* The rows of each identity together, identities in the order of their first row. */
 export function byIdentity(rows) {
   const groups = new Map();
-  for (const r of rows) groups.set(r.node.id, [...(groups.get(r.node.id) || []), r]);
+  for (const r of rows) {
+    const group = groups.get(r.node.id);
+    if (group) group.push(r); else groups.set(r.node.id, [r]);
+  }
   return [...groups.values()];
 }
 export const permName = p => p.nonResourceURL || p.resource + (p.apiGroup ? '.' + p.apiGroup : '');
-/* The rule a risk row is about, from the identity's report: its resourceNames limit the danger. */
-export function ruleOfRow(row, subject) {
-  const b = bindingsOf(subject).find(x => bindingKey(x.binding) === bindingKey(row.binding));
-  return b && (b.rules || []).find(r => r.ruleIndex === row.ruleIndex);
-}
+/* What a risk row names of its identity's report: binding key -> { b, rules: rule index -> rule }. */
+const grantsOf = subject => new Map(bindingsOf(subject).map(b => [bindingKey(b.binding), { b, rules: new Map((b.rules || []).map(r => [r.ruleIndex, r])) }]));
 export const namesOf = rule => (rule && rule.rule && rule.rule.resourceNames) || null;
 /* "get, list secrets, configmaps; create pods; +2 more": resources that share their verbs go together, max of them shown. */
 export function permissionsText(permissions, max = 3) {
@@ -279,11 +273,15 @@ function searchIndex(n) {
     roles: lower(roles), bindings: lower(bindings), resources: lower(resources) };
 }
 
+/* Gives each node its search index, once: most views are never searched, so it is not part of building the model. */
+export function indexNodes(nodes) { for (const n of nodes) n.find ||= searchIndex(n); }
+
 /* Nodes matching query, best first: by name (a prefix first), namespace or ServiceAccount, then by a role, binding or
    resource they hold, which via names. */
 export function search(nodes, query) {
   const term = query.trim().toLowerCase();
   if (!term) return [];
+  indexNodes(nodes);
   const hits = [];
   for (const node of nodes) {
     const f = node.find, held = (list, what) => { const m = list.find(([, v]) => v.includes(term)); return m && `${what} ${m[0]}`; };
@@ -377,14 +375,18 @@ export function buildModel(view, idle) {
       removable.get(k).set(bindingKey(r.binding), { whole: !!r.wholeBinding });
     }
   }
-  // subject -> its dangerous rows, in the lists of the Dangerous button; whole: the row's binding can be deleted, as
-  // the identity's removals say, the ones Kubernetes maintains aside
-  const risks = report.risks || {}, dangers = new Map();
-  for (const part of ['remove', 'narrow', 'review', 'kept']) for (const row of risks[part] || []) {
+  // the rows of the Dangerous button's lists, and subject -> its own; names: the objects the row's rule names, which limit
+  // the danger; whole: the row's binding can be deleted, as the identity's removals say, the ones Kubernetes maintains
+  // aside; node: the one that leads the identity, set once the nodes are there
+  const parts = () => ({ remove: [], narrow: [], review: [], kept: [] });
+  const risks = report.risks || {}, listed = parts(), dangers = new Map(), grants = new Map();
+  for (const part of Object.keys(listed)) for (const row of risks[part] || []) {
     const k = subjectKey(row.subject), bk = bindingKey(row.binding);
-    const b = bindingsOf(subjectBy.get(k)).find(x => bindingKey(x.binding) === bk), r = removable.get(k) && removable.get(k).get(bk);
-    if (!dangers.has(k)) dangers.set(k, { remove: [], narrow: [], review: [], kept: [] });
-    dangers.get(k)[part].push({ ...row, names: namesOf(ruleOfRow(row, subjectBy.get(k))), whole: !!(r && r.whole && b && !managedBinding(b)) });
+    if (!dangers.has(k)) { dangers.set(k, parts()); grants.set(k, grantsOf(subjectBy.get(k))); }
+    const grant = grants.get(k).get(bk), r = removable.get(k) && removable.get(k).get(bk);
+    const full = { ...row, node: null, names: namesOf(grant && grant.rules.get(row.ruleIndex)), whole: !!(r && r.whole && grant && !managedBinding(grant.b)) };
+    listed[part].push(full);
+    dangers.get(k)[part].push(full);
   }
   // running: ServiceAccount -> how many workloads run as it
   const nodes = [], byId = new Map(), running = new Map();
@@ -392,7 +394,7 @@ export function buildModel(view, idle) {
     node.id = ids.find(id => !byId.has(id)) || `${ids[0]}~${nodes.length}`;
     node.stats = countPerms(node.subject);
     node.actions = countActions(node.subject);
-    node.dangers = dangers.get(node.skey) || { remove: [], narrow: [], review: [], kept: [] };
+    node.dangers = dangers.get(node.skey) || parts();
     // dangerous access to remove, narrow or review: the map marks it
     node.atRisk = node.dangers.remove.length + node.dangers.narrow.length + node.dangers.review.length > 0;
     // the bindings to delete or leave, those Kubernetes maintains along with their role aside: it restores them
@@ -401,7 +403,6 @@ export function buildModel(view, idle) {
       const r = mine && mine.get(bindingKey(b.binding));
       return r && !managedBinding(b) ? [{ ...r, binding: b }] : [];
     });
-    node.find = searchIndex(node);
     byId.set(node.id, node);
     nodes.push(node);
   };
@@ -434,6 +435,7 @@ export function buildModel(view, idle) {
   // the node of the same identity under its other spelling
   const leads = new Map(nodes.filter(n => n.lead).map(n => [n.skey, n.id]));
   for (const n of nodes) n.twin = leads.get(otherKey(n.skey)) || null;
+  for (const n of nodes) if (n.lead) for (const rows of Object.values(n.dangers)) for (const row of rows) row.node = n;
 
   // role -> ids of the nodes that hold it
   const shares = new Map();
@@ -447,7 +449,7 @@ export function buildModel(view, idle) {
   const applied = !!(preset && report.window && report.window.observedFrom), coveredMs = coveredOf(view), observed = lengthOf(coveredMs);
   const within = applied ? ` in ${preset.last}` : preset ? ` in the ${observed} observed` : '';
   return {
-    report, nodes, byId, shares, systemCount: nodes.filter(n => n.system).length,
+    report, nodes, byId, shares, dangers: listed, systemCount: nodes.filter(n => n.system).length,
     // the requests each rule allowed: in the view's window, and before an idle threshold
     used: usesBy(view.used), earlier: usesBy(view.earlier),
     idlePresets, exceptionDurations: seconds(view.exceptionDurations), dataLoss: view.dataLoss || [],
