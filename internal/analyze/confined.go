@@ -19,23 +19,24 @@ type Confined struct {
 	Partly bool `json:"partly,omitempty"`
 }
 
-// confined finds them by what planner.used and planner.blind do with the
-// requests of a binding the identity leaves. A request kind that any of its
-// bindings needs in every namespace stays cluster-wide.
-func (ps *pass) confined() []Confined {
+// confined finds them among states, those of ps under the exceptions in force,
+// by what planner.used and planner.blind do with the requests of a binding the
+// identity leaves. A request kind that any of its bindings needs in every
+// namespace stays cluster-wide.
+func (ps *pass) confined(states []*grantState) []Confined {
 	if len(ps.hold)+len(ps.unread) > 0 {
 		return nil
 	}
 	held := func(g rbac.Grant) holding { return holding{g.Binding, g.Subject.Requester()} }
 	stays := map[holding]bool{}
-	for _, st := range ps.states {
+	for _, st := range states {
 		if ps.bootstrap[st.grant.Binding] || len(st.whole) > 0 {
 			stays[held(st.grant)] = true
 		}
 	}
 	stillAllowed := func(ui int) bool {
 		return slices.ContainsFunc(ps.applying[ui], func(gi int) bool {
-			g := ps.states[gi].grant
+			g := states[gi].grant
 			if g.Subject.Kind == rbac.KindGroup {
 				return slices.Contains(ps.usage[ui].CommonGroups, g.Subject.Name)
 			}
@@ -56,7 +57,7 @@ func (ps *pass) confined() []Confined {
 	everywhere := map[kind]bool{}
 	partly := map[holding]bool{}
 	var left []*grantState
-	for _, st := range ps.states {
+	for _, st := range states {
 		g := st.grant
 		if g.Binding.Kind != rbac.KindClusterRoleBinding || g.Subject.Requester().Kind == rbac.KindGroup || stays[held(g)] || excluded(g.Subject, ps.groupsOf[g.Subject.Username()]) {
 			continue

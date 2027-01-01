@@ -89,8 +89,9 @@ func someExceptions(rng *rand.Rand, res Result) []rbac.Exception {
 	return out
 }
 
-// generated is a plan for every requester, one for every identity that
-// bindings name, and the analysis with the same exceptions.
+// generated is a plan for every requester, each asked for alone, one for
+// every identity that bindings name, and the analysis with the same
+// exceptions.
 type generated struct {
 	plans, all []rbac.Plan
 	res        Result
@@ -103,7 +104,11 @@ func (p *pipeline) plans(c cluster) generated {
 	usage, w := p.collect(c)
 	opts := Options{IncludeSystem: true, Dates: c.dates()}
 	opts.Exceptions = someExceptions(rand.New(rand.NewSource(1)), Analyze(c.snap, usage, w, opts))
-	return generated{Generate(c.snap, usage, w, opts, requesters), Generate(c.snap, usage, w, opts, nil), Analyze(c.snap, usage, w, opts)}
+	var plans []rbac.Plan
+	for _, id := range requesters {
+		plans = append(plans, Generate(c.snap, usage, w, opts, []rbac.Subject{id})...)
+	}
+	return generated{plans, Generate(c.snap, usage, w, opts, nil), Analyze(c.snap, usage, w, opts)}
 }
 
 func wildcard(p rbac.Permission) bool {
@@ -565,6 +570,33 @@ func TestPlanKeepsABindingWithANewEntryOfTheIdentity(t *testing.T) {
 		p := Generate(now, nil, window(), Options{Dates: &dates}, []rbac.Subject{sa("demo", "app")})[0]
 		if len(p.Keep) != 1 || p.Keep[0].Subject != sa("demo", "app") || !strings.Contains(p.Keep[0].Why, "too new to judge") || len(p.Leave)+len(p.Roles) > 0 {
 			t.Errorf("%s: want a plan that keeps the binding, got\n%s", name, showPlans([]rbac.Plan{p}))
+		}
+	}
+}
+
+// A lookup finds the binding subjects that Subject.Covers says cover an
+// identity, in order, however the binding spells it.
+func TestCoveringFindsWhatCovers(t *testing.T) {
+	user := func(name string) rbac.Subject { return rbac.Subject{Kind: rbac.KindUser, Name: name} }
+	group := func(name string) rbac.Subject { return rbac.Subject{Kind: rbac.KindGroup, Name: name} }
+	named := []rbac.Subject{group("devs"), user("devs"), sa("a", "bot"), user("system:serviceaccount:a:bot"), sa("b", "bot"), group("system:serviceaccounts"),
+		group("system:serviceaccounts:a"), group("system:serviceaccounts:b"), sa("a", "b:c"), user("system:serviceaccount:a:b:c"), user("alice"), group("alice"),
+		user("a/bot"), group("system:authenticated"), sa("a", "bot"), user("bot")}
+	index := map[rbac.Subject][]int{}
+	for i, s := range named {
+		index[s] = append(index[s], i)
+	}
+	for _, id := range []rbac.Subject{sa("a", "bot"), sa("b", "bot"), sa("a", "b:c"), user("system:serviceaccount:a:b:c"), user("alice"), user("devs"), user("a/bot"), user("nobody")} {
+		for _, groups := range [][]string{nil, {"devs"}, everGroups(id), append(everGroups(id), "alice", "devs")} {
+			var want []int
+			for i, s := range named {
+				if s.Covers(id, groups) {
+					want = append(want, i)
+				}
+			}
+			if got := covering(index, id, groups); !slices.Equal(got, want) {
+				t.Errorf("%s in %v: %v, want %v", id, groups, got, want)
+			}
 		}
 	}
 }

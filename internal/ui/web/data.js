@@ -34,22 +34,20 @@ async function get(url, etag = '') {
 }
 
 /* Resolves to { clusters, all, counting, auth }: what the server serves, with how old each cluster's data is and, on a page
-   of every cluster, its summary. counting is set while the server still counts one. */
-export async function loadClusters() {
-  const res = await get(CLUSTERS_URL);
+   of every cluster, its summary. counting is set while the server still counts one. Without summaries it counts none. */
+export async function loadClusters(summaries = true) {
+  const res = await get(CLUSTERS_URL + query(['summaries', !summaries && 'false']));
   return { ...await res.json(), auth: res.headers.get('X-KRG-Auth') || 'none' };
 }
 
-/* Resolves to { view, sig, etag, auth, readOnly }. idle is one of the server's presets, or '' for the whole window; cluster
-   is '' on a page of one cluster, here and below. Given the entity tag of the view the page holds, view is null while the
-   server's view is still that one (304, nothing to parse). sig is the view without the times it was made at: the same for
-   the same data made again. */
+/* Resolves to { view, etag, auth, readOnly }. idle is one of the server's presets, 'auto' for the one that
+   view.defaultIdle names, or '' for the whole window; cluster is '' on a page of one cluster, here and below. Given the
+   entity tag of the view the page holds, view is null while the server's view is still that one (304, nothing to parse). */
 export async function loadView(idle, etag, cluster) {
   const res = await get(VIEW_URL + query(['idle', idle], ['cluster', cluster]), etag);
   const meta = { auth: res.headers.get('X-KRG-Auth') || 'none', readOnly: res.headers.get('X-KRG-Read-Only') === 'true' };
   if (res.status === 304) return { view: null, etag, ...meta };
-  const text = await res.text();
-  return { view: JSON.parse(text), sig: text.replace(/"generatedAt":"[^"]*"/g, ''), etag: res.headers.get('ETag') || '', ...meta };
+  return { view: await res.json(), etag: res.headers.get('ETag') || '', ...meta };
 }
 
 /* Adds an exception (POST with its body), or several (a list of bodies), or removes one (DELETE with its id) or several

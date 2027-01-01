@@ -14,6 +14,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/risk"
 )
 
 const (
@@ -275,28 +276,33 @@ func (st *grantState) noteWatch(u rbac.Usage) {
 // object by one requester imply. Leader election and CreateOrUpdate get an
 // object, update it, and create it only when it is missing, so a window in
 // which it existed shows the get and the update alone. upkeep holds the verbs
-// seen per object, keyed by the request without its verb. The create may be
-// granted by another rule than the get and update.
-func (st *grantState) noteUpkeep(u rbac.Usage, upkeep map[rbac.AccessKey]uint8) {
+// seen per object, keyed by the request without its verb, and is returned with
+// those of u. The create may be granted by another rule than the get and update.
+func (st *grantState) noteUpkeep(u rbac.Usage, upkeep map[rbac.AccessKey]uint8) map[rbac.AccessKey]uint8 {
 	const got, updated = 1, 2
-	if u.NonResourceURL != "" || u.Subresource != "" {
-		return
-	}
-	k := u.AccessKey
-	k.Verb = ""
-	switch u.Verb {
-	case "get":
-		upkeep[k] |= got
-	case "update":
-		upkeep[k] |= updated
-	default:
-		return
+	seen := uint8(0)
+	switch {
+	case u.NonResourceURL != "" || u.Subresource != "":
+	case u.Verb == "get":
+		seen = got
+	case u.Verb == "update":
+		seen = updated
 	}
 	// The authorizer sees no name on a create, so a resourceNames rule never allows it.
 	create := rbac.Request{Verb: "create", APIGroup: u.APIGroup, Resource: u.Resource, ResourceRequest: true}
-	if upkeep[k] == got|updated && rbac.RuleAllows(create, &st.grant.Rule) {
+	if seen == 0 || !rbac.RuleAllows(create, &st.grant.Rule) {
+		return upkeep
+	}
+	if upkeep == nil {
+		upkeep = map[rbac.AccessKey]uint8{}
+	}
+	k := u.AccessKey
+	k.Verb = ""
+	upkeep[k] |= seen
+	if upkeep[k] == got|updated {
 		st.imply(concrete{verb: "create", apiGroup: u.APIGroup, resource: u.Resource}, recreate)
 	}
+	return upkeep
 }
 
 // noteApply records the create request that a patch may be. A server-side
@@ -317,6 +323,9 @@ func (st *grantState) noteApply(u rbac.Usage) {
 
 // implies returns the requests of st.implied that t allows.
 func (st *grantState) implies(t tuple) map[concrete]impliedKind {
+	if len(st.implied) == 0 {
+		return nil
+	}
 	out := map[concrete]impliedKind{}
 	rule := t.rule(nil)
 	for c, k := range st.implied {
@@ -428,7 +437,9 @@ type pass struct {
 	usage  []rbac.Usage
 	states []*grantState
 	// applying holds, per usage, the grants that allowed it.
-	applying   [][]int
+	applying [][]int
+	// byUser are the indices of usage by username.
+	byUser     map[string][]int
 	groupsOf   map[string][]string
 	aggregated map[string]bool
 	bootstrap  map[rbac.ObjectRef]bool
@@ -446,7 +457,8 @@ type pass struct {
 	hold []string
 }
 
-func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *pass {
+// newPass analyses every grant, or with subjects those that reach one of them.
+func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options, subjects ...rbac.Subject) *pass {
 	grants := rbac.ExpandGrants(s)
 	aggregated := map[string]bool{}
 	bootstrap := map[rbac.ObjectRef]bool{}
@@ -498,15 +510,20 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 
 	srcPlatforms := platforms(w)
 	silent := silences(w)
-	policy := newPolicies(w, grants)
+	lifting := liftingOf(grants)
+	policy := newPolicies(w, grants, lifting)
 	unread := Unvouched(w, opts.Idle)
 	doubts := newDoubts(opts.Workloads, w)
-	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	bounded := make([]bool, len(usage))
 	for i, u := range usage {
-		bounded[i] = boundByItsGrants(u, grants)
+		bounded[i] = boundByItsGrants(u, lifting)
 	}
+	if len(subjects) > 0 {
+		grants = reaching(subjects, grants, groupsOf)
+	}
+	states := make([]*grantState, len(grants))
+	reached := risk.Memo{}
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
 		unmatched := textReason(g)
@@ -541,7 +558,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		if g.Subject.Kind == rbac.KindGroup {
 			candidates = byGroup[g.Subject.Name]
 		}
-		upkeep := map[rbac.AccessKey]uint8{}
+		var upkeep map[rbac.AccessKey]uint8
 		var wrote []concrete
 		granting := false
 		for _, ui := range candidates {
@@ -551,7 +568,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			}
 			granting = granting || bounded[ui]
 			st.noteWatch(u)
-			st.noteUpkeep(u, upkeep)
+			upkeep = st.noteUpkeep(u, upkeep)
 			st.noteApply(u)
 			// a write may carry a check of carriedResources; events carry none
 			if u.NonResourceURL == "" && u.Resource != "events" && slices.Contains(writeVerbs, u.Verb) {
@@ -603,7 +620,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			}
 		}
 		st.verdict, st.reason = classify(st)
-		st.dangers = dangers(st, func(ti int, t tuple) []string {
+		st.dangers = dangers(st, reached, func(ti int, t tuple) []string {
 			why := append(whys(blind(ti, t)), st.impliedReasons(t)...)
 			if len(why) == 0 && st.hold != "" {
 				why = []string{st.hold}
@@ -613,7 +630,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
-	return &pass{usage: usage, states: states, masks: policy.masks(), applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
+	return &pass{usage: usage, states: states, masks: policy.masks(), applying: applying, byUser: byUser, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
 		untracked: untracked, rests: dates.rests(), doubts: doubts, unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
@@ -657,6 +674,9 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 				}
 			}
 		}
+		if res.Findings == nil { // stays nil without a finding
+			res.Findings = make([]rbac.Finding, 0, len(states)-gi)
+		}
 		res.Findings = append(res.Findings, f)
 	}
 	for _, s := range ps.masks {
@@ -665,7 +685,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 	}
 	res.Unbound = unbound(states, usage, groupsOf)
-	res.Confined = ps.confined()
+	res.Confined = ps.confined(states)
 	res.Removals, res.Excluded, res.ManagedBindings = removals(states, groupsOf, bootstrap, opts)
 	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
 	res.Risks.Catalogue = describe(res)
@@ -674,11 +694,9 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 
 // unbound returns the subjects of usage that no grant's subject covers.
 func unbound(states []*grantState, usage []rbac.Usage, groupsOf map[string][]string) []rbac.Subject {
-	var holders []rbac.Subject
+	holders := map[rbac.Subject]bool{}
 	for _, st := range states {
-		if !slices.Contains(holders, st.grant.Subject) {
-			holders = append(holders, st.grant.Subject)
-		}
+		holders[st.grant.Subject] = true
 	}
 	seen := map[rbac.Subject]bool{}
 	var out []rbac.Subject
@@ -688,7 +706,7 @@ func unbound(states []*grantState, usage []rbac.Usage, groupsOf map[string][]str
 			continue
 		}
 		seen[s] = true
-		if !slices.ContainsFunc(holders, func(h rbac.Subject) bool { return h.Covers(s, groupsOf[s.Username()]) }) {
+		if !slices.ContainsFunc(s.BoundAs(groupsOf[s.Username()]), func(h rbac.Subject) bool { return holders[h] }) {
 			out = append(out, s)
 		}
 	}

@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,6 +116,112 @@ func TestPlanFollowsTheIdleThreshold(t *testing.T) {
 	}
 	if got := plannedVerbs(t, h, "7d"); strings.Join(got, ",") != "list" {
 		t.Errorf("idle 7d: verbs %v, want list", got)
+	}
+}
+
+// An exception counts in the next plan, with each threshold, as soon as it is
+// written, and its removal too: a plan kept from before it would take away
+// what it keeps.
+func TestPlanFollowsAnExceptionAtOnce(t *testing.T) {
+	s, _, reads := exceptionServer(t, auth.None{}, collected(t))
+	h := s.Handler()
+	wants := func(when, verbs string) {
+		t.Helper()
+		for _, idle := range []string{"", "3d", "", "3d"} {
+			if got := strings.Join(plannedVerbs(t, h, idle), ","); got != verbs {
+				t.Errorf("%s, idle %q: the plan keeps %s, want %s", when, idle, got, verbs)
+			}
+		}
+	}
+	wants("before the exception", "get")
+	if w := send(h, "POST", "/api/v1/exceptions", deletePods); w.Code != http.StatusCreated {
+		t.Fatalf("add: %d %s", w.Code, w.Body)
+	}
+	wants("with the exception", "delete,get")
+	if w := send(h, "DELETE", "/api/v1/exceptions/"+listed(t, h)[0].ID, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", w.Code, w.Body)
+	}
+	wants("without it again", "get")
+	if n := reads.Load(); n != 1 {
+		t.Errorf("%d reads of the inputs, want 1", n)
+	}
+}
+
+// Inputs that differ in the audit policy alone have the same digest, but not
+// the same plan: what the policy keeps out of the log stays.
+func TestPlanFollowsTheAuditPolicy(t *testing.T) {
+	s, _, _ := exceptionServer(t, auth.None{}, collected(t))
+	var policies []rbac.AuditPolicy
+	fetch := s.Fetch
+	s.Fetch = func(ctx context.Context) (Inputs, error) {
+		in, err := fetch(ctx)
+		in.Window.AuditPolicies = policies
+		return in, err
+	}
+	h := s.Handler()
+	if got := plannedVerbs(t, h, ""); strings.Join(got, ",") != "get" {
+		t.Fatalf("without a policy: verbs %v, want get", got)
+	}
+	send(h, "POST", "/api/v1/exceptions", deletePods)
+	policies = []rbac.AuditPolicy{{Policy: `{"apiVersion":"audit.k8s.io/v1","kind":"Policy","rules":[{"level":"None","verbs":["delete"]},{"level":"Metadata"}]}`}}
+	if _, err := s.read(); err != nil {
+		t.Fatal(err)
+	}
+	send(h, "DELETE", "/api/v1/exceptions/"+listed(t, h)[0].ID, "")
+	if got := plannedVerbs(t, h, ""); strings.Join(got, ",") != "delete,get" {
+		t.Errorf("with a policy that drops deletes: verbs %v, want delete,get", got)
+	}
+}
+
+// A plan is made once for all who ask for it, and is that of the identity
+// and threshold asked for.
+func TestPlansAreKeptApart(t *testing.T) {
+	in := planInputs(t, t0.Add(72*time.Hour), use(excessSA, "get", "pods", "demo"))
+	s, c := newServer(auth.None{}, func(context.Context) (Inputs, error) { return in, nil })
+	h := s.Handler()
+	urls := []string{planURL(excessSA.String(), ""), planURL(excessSA.String(), "3d"), planURL(excessSA.String(), "7d"),
+		planURL("User:"+excessSA.Username(), ""), planURL("User:demo/excess", ""), planURL("ServiceAccount:kube-system/coredns", "")}
+	want := make([]string, len(urls))
+	for i, u := range urls {
+		alone, _ := newServer(auth.None{}, static(in))
+		want[i] = get(alone.Handler(), u).Body.String()
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		for i, u := range urls {
+			wg.Go(func() {
+				if got := get(h, u).Body.String(); got != want[i] {
+					t.Errorf("%s:\n%s\nwant\n%s", u, got, want[i])
+				}
+			})
+		}
+	}
+	wg.Wait()
+	refreshed(s, h, c, s.Refresh)
+	for i, u := range urls {
+		if got := get(h, u).Body.String(); got != want[i] {
+			t.Errorf("after a refresh, %s:\n%s\nwant\n%s", u, got, want[i])
+		}
+	}
+	if n := len(s.plans.made); n != len(urls) {
+		t.Errorf("%d plans made for %d asked for, before and after a refresh that changed nothing", n, len(urls))
+	}
+}
+
+// The plans kept take a bounded room, whoever asks for how many names.
+func TestPlansAreBounded(t *testing.T) {
+	var c plans
+	big := plan{yaml: make([]byte, maxPlanBytes/3)}
+	key := func(i int) planKey { return planKey{id: rbac.Subject{Kind: rbac.KindUser, Name: strconv.Itoa(i)}} }
+	for i := range 20 {
+		c.put(key(i), big)
+		if _, ok := c.get(key(i)); !ok || len(c.made) > 3 || c.size > maxPlanBytes {
+			t.Fatalf("after %d plans: the last one kept %t, %d kept of %d bytes", i+1, ok, len(c.made), c.size)
+		}
+	}
+	c.put(key(20), plan{yaml: make([]byte, maxPlanBytes+1)})
+	if c.size > maxPlanBytes {
+		t.Errorf("a plan over the limit is kept: %d bytes", c.size)
 	}
 }
 
