@@ -67,7 +67,7 @@ const link = (name, theme) => `#cluster=${encodeURIComponent(name)}${theme ? '&t
 export const cards = rows => rows.map(r => `<li><a class="${r.state}" href="${esc(link(r.name))}" data-name="${esc(r.name)}" aria-label="${esc(spoken(r))}">${ringSvg(r)}<span class="body"><b>${esc(r.name)}</b>`
   + (r.removals ? number(r.removals.candidates, 'unused', candidates(r).replace(/^\d+ /, '')) + number(r.dangerous, 'danger', 'dangerous', r.critical ? `<em>${r.critical} critical</em>` : '')
     + `<small>${esc(r.note)}</small>`
-    : `<strong>${esc(r.short)}</strong>${r.why ? `<small>${esc(r.why).replace(/--[\w-]+/, '<code>$&</code>')}</small>` : ''}` + (r.dangerous ? number(r.dangerous, 'danger', 'dangerous to review') : ''))
+    : `<strong>${esc(r.short)}</strong>${r.why ? `<small title="${esc(r.why)}">${esc(r.why).replace(/--[\w-]+/, '<code>$&</code>')}</small>` : ''}` + (r.dangerous ? number(r.dangerous, 'danger', 'dangerous to review') : ''))
   + '</span></a></li>').join('');
 
 export function mountFleet() {

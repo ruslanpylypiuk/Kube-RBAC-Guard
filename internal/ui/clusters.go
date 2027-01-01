@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"path"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,9 +21,11 @@ type Cluster struct {
 	Name string `json:"name"`
 	UID  string `json:"uid,omitempty"`
 	// Start and End bound the audit log read so far.
-	Start   time.Time `json:"start,omitzero"`
-	End     time.Time `json:"end,omitzero"`
-	Sources []string  `json:"sources"`
+	Start time.Time `json:"start,omitzero"`
+	End   time.Time `json:"end,omitzero"`
+	// Sources are where the log came from, a file by its name alone: its path
+	// is of the collector's host.
+	Sources []string `json:"sources"`
 	// RBACCheckedAt is when RBAC was last read from the cluster's API. It and
 	// the ages, in whole seconds, are left out when they are not known.
 	RBACCheckedAt time.Time `json:"rbacCheckedAt,omitzero"`
@@ -74,9 +78,12 @@ func (c *Config) stoppedAt(i store.ClusterInfo) time.Time {
 }
 
 func (c *Config) listing(i store.ClusterInfo, held *Held) Cluster {
-	out := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: i.Sources, Held: held, StoppedAt: c.stoppedAt(i)}
-	if out.Sources == nil {
-		out.Sources = []string{}
+	out := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: make([]string, len(i.Sources)), Held: held, StoppedAt: c.stoppedAt(i)}
+	for n, source := range i.Sources {
+		if file, ok := strings.CutPrefix(source, "file:"); ok {
+			source = "file:" + path.Base(file)
+		}
+		out.Sources[n] = source
 	}
 	if i.RBACCheckedAt.IsZero() {
 		return out

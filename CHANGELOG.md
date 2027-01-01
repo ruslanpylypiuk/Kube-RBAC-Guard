@@ -8,6 +8,14 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 - The web UI does less work on a large cluster. The view after a saved or removed exception reuses what the exception does not change, an exception is checked against the bindings of its own subject alone, and the overview counts an open cluster from the view it already has. What a view says is as before. [One read, several views](docs/internals/report-generate-ui.md#one-read-several-views)
 - The page needs one request for its first view where the log is shorter than a week, and the cluster switcher reads the list only when you open it. `GET /api/v1/view?idle=auto` and `GET /api/v1/clusters?summaries=false` are new.
+- In the web UI, Escape closes what is open and unpins, and no longer leaves the cluster for the overview. The arrow keys move the map, an item that gets the keyboard focus slides into view, and a "More below" button shows when the map goes on under the footer.
+- `GET /api/v1/clusters` names an audit log file without its path.
+
+### Fixed
+
+- In the web UI, a namespace drawn as a bubble counts its ServiceAccounts without pods, in its dots and its text. Its ring and its danger mark already counted them.
+- In the web UI, a click on a node under a hovered access chain reaches the node, and closing the panel opens no chain. In a narrow window the footer no longer covers the names of the last bubbles.
+- In the web UI, the reasons in the Dangerous list and the panel write times and lengths as the rest of the page does, "13 days" in place of `312h57m`.
 
 ## 0.5.0 (2026-12-31)
 
