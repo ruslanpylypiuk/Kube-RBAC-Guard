@@ -74,6 +74,25 @@ type holding struct {
 	subject rbac.Subject
 }
 
+// sharedRule is a location with, per tuple, how many of its grants use it,
+// except it or cannot vouch for it.
+type sharedRule struct {
+	location
+	needed []int
+}
+
+func shareRule(states []*grantState, l location) *sharedRule {
+	r := &sharedRule{l, make([]int, len(states[l.grants[0]].permissions))}
+	for _, gi := range l.grants {
+		for ti, p := range states[gi].permissions {
+			if p.Verdict != rbac.Unused {
+				r.needed[ti]++
+			}
+		}
+	}
+	return r
+}
+
 // risks builds at most one row per grant and list.
 func risks(states []*grantState, locations []location, groupsOf map[string][]string, bootstrap map[rbac.ObjectRef]bool, opts Options) rbac.Risks {
 	// kept holds the subjects that need something of a binding.
@@ -83,10 +102,11 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 			kept[holding{st.grant.Binding, st.grant.Subject}] = true
 		}
 	}
-	shared := make([]location, len(states))
+	shared := make([]*sharedRule, len(states))
 	for _, l := range locations {
+		r := shareRule(states, l)
 		for _, gi := range l.grants {
-			shared[gi] = l
+			shared[gi] = r
 		}
 	}
 
@@ -161,21 +181,25 @@ func risks(states []*grantState, locations []location, groupsOf map[string][]str
 }
 
 // safeAction is what can be done about tuples of grant gi without breaking
-// any other grant of the rule l. A grant that uses a permission, excepts it or
+// any other grant of the rule r. A grant that uses a permission, excepts it or
 // cannot vouch for it keeps it in the shared role.
-func safeAction(states []*grantState, gi int, tuples []int, l location, kept map[holding]bool, bootstrap map[rbac.ObjectRef]bool) (rbac.Action, []rbac.RuleRef) {
+func safeAction(states []*grantState, gi int, tuples []int, r *sharedRule, kept map[holding]bool, bootstrap map[rbac.ObjectRef]bool) (rbac.Action, []rbac.RuleRef) {
 	g := states[gi].grant
 	if !kept[holding{g.Binding, g.Subject}] && !bootstrap[g.Binding] {
 		return rbac.RemoveSubject, nil
 	}
-	needed := slices.ContainsFunc(l.grants, func(o int) bool {
-		return o != gi && slices.ContainsFunc(tuples, func(ti int) bool { return states[o].permissions[ti].Verdict != rbac.Unused })
+	needed := slices.ContainsFunc(tuples, func(ti int) bool {
+		others := r.needed[ti]
+		if states[gi].permissions[ti].Verdict != rbac.Unused {
+			others--
+		}
+		return others > 0
 	})
-	managed := slices.ContainsFunc(l.targets, func(t rbac.RuleRef) bool { return bootstrap[t.Role] })
-	if needed || managed || len(l.targets) == 0 {
+	managed := slices.ContainsFunc(r.targets, func(t rbac.RuleRef) bool { return bootstrap[t.Role] })
+	if needed || managed || len(r.targets) == 0 {
 		return rbac.SeparateRole, nil
 	}
-	return rbac.EditRole, l.targets
+	return rbac.EditRole, r.targets
 }
 
 // row collects one grant's permissions for one list.

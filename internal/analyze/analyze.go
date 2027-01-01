@@ -665,6 +665,9 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 				}
 			}
 		}
+		if res.Findings == nil { // stays nil without a finding
+			res.Findings = make([]rbac.Finding, 0, len(states)-gi)
+		}
 		res.Findings = append(res.Findings, f)
 	}
 	for _, s := range ps.masks {
