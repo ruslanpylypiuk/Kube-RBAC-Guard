@@ -670,11 +670,9 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 
 // unbound returns the subjects of usage that no grant's subject covers.
 func unbound(states []*grantState, usage []rbac.Usage, groupsOf map[string][]string) []rbac.Subject {
-	var holders []rbac.Subject
+	holders := map[rbac.Subject]bool{}
 	for _, st := range states {
-		if !slices.Contains(holders, st.grant.Subject) {
-			holders = append(holders, st.grant.Subject)
-		}
+		holders[st.grant.Subject] = true
 	}
 	seen := map[rbac.Subject]bool{}
 	var out []rbac.Subject
@@ -684,7 +682,7 @@ func unbound(states []*grantState, usage []rbac.Usage, groupsOf map[string][]str
 			continue
 		}
 		seen[s] = true
-		if !slices.ContainsFunc(holders, func(h rbac.Subject) bool { return h.Covers(s, groupsOf[s.Username()]) }) {
+		if !slices.ContainsFunc(s.BoundAs(groupsOf[s.Username()]), func(h rbac.Subject) bool { return holders[h] }) {
 			out = append(out, s)
 		}
 	}
