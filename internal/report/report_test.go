@@ -3,8 +3,10 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -87,6 +89,69 @@ func TestGoldenJSON(t *testing.T) {
 	}
 	if !bytes.Equal(buf.Bytes(), again.Bytes()) {
 		t.Error("JSON report does not round-trip")
+	}
+}
+
+// Programs read the JSON, so writing it one subject at a time must not move a
+// byte of what json.Encoder writes for the whole report.
+func TestWriteJSONMatchesTheEncoder(t *testing.T) {
+	full := fixtureReportWith(t, analyze.Options{IncludeSystem: true, Workloads: fixtureWorkloads()})
+	if len(full.Subjects) < 3 {
+		t.Fatalf("%d subjects do not test what stands between them", len(full.Subjects))
+	}
+	full.Warnings = []string{"\n  \"subjects\": null", "<a> & \u2028"}
+	full.Dating = &Dating{Weak: 2}
+	full.Exceptions = []rbac.Exception{{ID: "x", Scope: rbac.SubjectScope()}}
+	one, none, empty := full, full, full
+	one.Subjects = full.Subjects[:1]
+	none.Subjects = nil
+	empty.Subjects = []SubjectReport{}
+	bare := full
+	bare.Subjects = []SubjectReport{{}, {Bindings: []BindingReport{}}}
+	for name, r := range map[string]Report{"full": full, "one": one, "none": none, "empty": empty, "bare": bare, "zero": {}} {
+		var got, want bytes.Buffer
+		if err := WriteJSON(&got, r); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		enc := json.NewEncoder(&want)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(r); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !bytes.Equal(got.Bytes(), want.Bytes()) {
+			t.Errorf("%s: WriteJSON differs from json.Encoder:\n%s\nwant:\n%s", name, got.Bytes(), want.Bytes())
+		}
+	}
+}
+
+type fullDisk struct{ left int }
+
+func (d *fullDisk) Write(p []byte) (int, error) {
+	if len(p) > d.left {
+		return 0, errors.New("disk full")
+	}
+	d.left -= len(p)
+	return len(p), nil
+}
+
+func TestWriteJSONSaysWhatFailed(t *testing.T) {
+	r := fixtureReport(t)
+	if err := WriteJSON(&fullDisk{}, r); err == nil {
+		t.Error("a report that ends at its last flush on a full disk was no error")
+	}
+	for len(r.Subjects) < 1000 {
+		r.Subjects = append(r.Subjects, r.Subjects...)
+	}
+	if err := WriteJSON(&fullDisk{left: 100 << 10}, r); err == nil {
+		t.Error("a disk that filled between two subjects was no error")
+	}
+	r.Subjects = []SubjectReport{{Bindings: []BindingReport{{Rules: []RuleReport{{}}}}}}
+	if err := WriteJSON(io.Discard, r); err == nil {
+		t.Error("a rule without a verdict was no error")
+	}
+	r.GeneratedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := WriteJSON(io.Discard, r); err == nil {
+		t.Error("a time JSON cannot hold was no error")
 	}
 }
 
