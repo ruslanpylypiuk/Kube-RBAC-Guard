@@ -29,8 +29,8 @@
   </div>
   <div class="search">
     <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
-    <input id="q" type="search" placeholder="Find a workload, identity, role or resource" autocomplete="off" spellcheck="false"
-           aria-label="Find a workload, identity, role or resource" aria-controls="results" aria-expanded="false" role="combobox">
+    <input id="q" type="search" placeholder="Find a workload, role or resource" autocomplete="off" spellcheck="false"
+           aria-label="Find a workload, identity, role or resource" aria-controls="results" aria-expanded="false" aria-autocomplete="list" role="combobox">
     <kbd>/</kbd>
     <ul id="results" role="listbox" hidden></ul>
   </div>
@@ -38,7 +38,7 @@
     <div class="risks">
       <button id="riskBtn" class="btn counted" type="button" title="Dangerous permissions to remove, narrow or review" aria-expanded="false" aria-controls="riskList">
         <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><path class="mark danger" d="M0,-3.8L4.2,3.2H-4.2Z"/></svg>
-        <span class="count-label">Dangerous</span><b id="riskN">0</b>
+        <span class="count-label">Dangerous</span> <b id="riskN">0</b>
       </button>
       <div id="riskList" class="popover wide" hidden>
         <div class="risk-head">
@@ -53,7 +53,7 @@
     <div class="cands">
       <button id="candsBtn" class="btn" type="button" aria-expanded="false" aria-controls="candList">
         <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><circle class="mark unused" r="3.6"/></svg>
-        <b id="candsN">0</b><span class="cands-label">removal candidates</span>
+        <b id="candsN">0</b> <span class="cands-label">removal candidates</span>
       </button>
       <div id="candList" class="popover" hidden>
         <p class="popover-head">Removal candidates, most to remove first</p>
@@ -65,7 +65,7 @@
     <div class="excs">
       <button id="excBtn" class="btn counted" type="button" title="Unused permissions kept on purpose" aria-expanded="false" aria-controls="excList">
         <svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true"><g class="mark excepted"><circle r="3.6"/><path d="M0,-2.2V0L1.6,1.1"/></g></svg>
-        <span class="count-label">Exceptions</span><b id="excN">0</b>
+        <span class="count-label">Exceptions</span> <b id="excN">0</b>
       </button>
       <div id="excList" class="popover wide" hidden>
         <p class="popover-head">Exceptions in force, newest first</p>
@@ -127,6 +127,7 @@
 </div>
 
 <main id="stage" aria-busy="true">
+  <h1 id="mapTitle" class="sr-only" hidden></h1>
   <nav id="crumb" hidden>
     <button id="up" class="btn" type="button">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
@@ -146,9 +147,13 @@
     <p id="statusText">Reading the audit data and the cluster's RBAC.</p>
     <button id="statusAction" class="btn" type="button" hidden></button>
   </section>
+  <button id="more" class="btn" type="button" hidden>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/></svg>
+    More below
+  </button>
   <footer id="foot" hidden>
     <div class="legend" id="legend"></div>
-    <div class="zoom" role="group" aria-label="Zoom: drag the map to move it, scroll or pinch to zoom">
+    <div class="zoom" role="group" aria-label="Zoom: drag the map or press the arrow keys to move it, scroll or pinch to zoom">
       <button id="zoomOut" class="btn icon" type="button" aria-label="Zoom out" title="Zoom out (−)">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>
       </button>
