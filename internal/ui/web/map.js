@@ -1,7 +1,7 @@
 /* The calm map: regions, one ring per workload with its Kubernetes icon inside, smaller rings for identities. */
 import { CLUSTER } from './model.js';
-import { PAD } from './layout.js';
-import { esc, clamp, plural, f1, iconSvg, markSvg } from './util.js';
+import { PAD, membersText } from './layout.js';
+import { esc, clamp, f1, iconSvg, markSvg } from './util.js';
 
 const MIN_ICON = 10;
 
@@ -35,8 +35,8 @@ function nodeMarkup(it, bx, by, unjudged) {
     + `</g>`;
 }
 
-/* A crowded namespace collapses to a disc with one dot per workload, or per identity where no workload runs; its ring is
-   the share of the namespace's permissions never used. A namespace with nothing granted is a quieter, dashed disc. */
+/* A crowded namespace collapses to a disc with one dot per workload and per identity without one; its ring is the
+   share of the namespace's permissions never used. A namespace with nothing granted is a quieter, dashed disc. */
 function bubbleMarkup(b, unjudged) {
   const region = b.region, R = b.rad, cx = b.x + b.w / 2, cy = b.y + b.h - 58 - R;
   const k = (R - 9) / Math.sqrt(b.n), dot = clamp(k * .4, 1.1, 2.8);
@@ -46,13 +46,12 @@ function bubbleMarkup(b, unjudged) {
     dots += `<circle class="dot" cx="${f1(Math.cos(angle) * d)}" cy="${f1(Math.sin(angle) * d)}" r="${f1(dot)}"/>`;
   }
   const pct = region.stats.total ? region.stats.unused / region.stats.total * 100 : 0;
-  const what = region.workloads.length ? plural(region.workloads.length, 'workload') : plural(region.identities.length, 'identity', 'identities');
   const kept = [...region.workloads, ...region.identities].filter(n => n.lead && n.riskKept).length, risk = region.atRisk ? 'danger' : kept ? 'danger-kept' : '';
   const risky = (region.atRisk ? `, ${region.atRisk} with dangerous access` : '') + (kept ? `, ${kept} with dangerous access kept by an exception` : '');
-  return `<g class="bubble${region.stats.total ? '' : ' secondary'}" data-ns="${esc(region.ns)}" tabindex="-1" role="button" aria-label="Open ${esc(region.title)}, ${what}${shareText(region.stats, unjudged)}${risky}" transform="translate(${f1(cx)},${f1(cy)})">`
+  return `<g class="bubble${region.stats.total ? '' : ' secondary'}" data-ns="${esc(region.ns)}" tabindex="-1" role="button" aria-label="Open ${esc(region.title)}, ${membersText(region, ', ')}${shareText(region.stats, unjudged)}${risky}" transform="translate(${f1(cx)},${f1(cy)})">`
     + (b.title === region.title ? '' : `<title>${esc(region.title)}</title>`)
     + `<circle class="disc" r="${f1(R)}"/>${dots}` + (region.stats.total ? ring(R + 6, pct, 3) : '') + (risk ? riskMark(risk, R + 6, 5) : '')
-    + `<text y="${f1(R + 28)}">${esc(b.title)}</text><text class="sub" y="${f1(R + 44)}">${esc(b.sub)}</text></g>`;
+    + `<text y="${f1(R + 28)}">${esc(b.title)}</text> <text class="sub" y="${f1(R + 44)}">${esc(b.sub)}</text></g>`;
 }
 
 function regionMarkup(b, unjudged) {

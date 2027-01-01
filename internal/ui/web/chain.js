@@ -261,7 +261,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   chainEl.classList.toggle('quiet', quiet);
   chainEl.classList.toggle('pinned', pinned);
   const p = L.pos.get(node.id);
-  const viewW = L.W - (pinned ? panelWidth() : 0), top = 70 + L.top, bottom = L.H - 50;
+  const viewW = L.W - (pinned ? panelWidth() : 0), top = 70 + L.top, bottom = L.H - L.foot - 10;
   let sp = screenOf(L, p);
   const reach = sp.r + 32;
   const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;

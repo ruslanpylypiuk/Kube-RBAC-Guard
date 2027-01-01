@@ -3,7 +3,7 @@
 import {
   CLUSTER, MANAGED_TIP, bindingsOf, roleKey, subjectKey, staysInRole, redundant, verbOrder, verdictClass, roleManaged,
   managedBinding, exceptedTip, untilText, scopeText, dateText, permName, dangerOf, dangerTip, dangerText, namesOf,
-  actionOf, reasonsText, keptText, permissionsText, useKey, covers, lastSeen, newOf, newText, byLatest, agoText, timeText,
+  actionOf, reasonsText, keptText, permissionsText, useKey, covers, lastSeen, newOf, newText, byLatest, agoText, timeText, plainTimes,
 } from './model.js';
 import { esc, plural, sentence, fmt, iconHtml, markHtml } from './util.js';
 
@@ -173,7 +173,7 @@ function meter(t) {
 /* bi and ri locate the rule in the node's bindings, so a never-used cell can name the permission to except. */
 function ruleGrid(rule, model, managed, bi, ri, earlier) {
   const unusedLabel = model.unusedLabel, offer = !model.readOnly && !managed, names = namesOf(rule);
-  const unseen = model.unjudged ? 'not judged' : 'unobservable', whyNot = p => p.reason ? ': ' + p.reason.slice(0, 300) : '';
+  const unseen = model.unjudged ? 'not judged' : 'unobservable';
   // with an idle threshold: when a permission it calls unused was last used before it
   const last = p => { const at = lastSeen(earlier.filter(o => covers(p, o))); return at ? ` Last used ${dateText(at)}.` : ''; };
   const rows = [], verbs = [], cells = new Map();
@@ -203,10 +203,11 @@ function ruleGrid(rule, model, managed, bi, ri, earlier) {
         + ` title="${esc(sentence(unusedLabel) + '.' + tip)} Except it…" aria-label="${esc(`${p.verb} ${row.name}: ${unusedLabel}.${tip} Except it`)}">`
         + `<span class="z">${mark}0</span><span class="ex">Except</span></button></td>`;
     }
+    const why = p.reason ? ': ' + plainTimes(p.reason).slice(0, 300) : '';
     const title = cls === 'used' ? plural(p.count, 'request') : cls === 'unused' ? sentence(unusedLabel) + '.' + tip
-      : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : model.unjudged ? 'Not judged' + whyNot(p) : 'Unobservable: the audit log cannot tell' + whyNot(p);
+      : cls === 'managed' ? `${sentence(unusedLabel)}, managed by Kubernetes: edits are reverted on restart` : model.unjudged ? 'Not judged' + why : 'Unobservable: the audit log cannot tell' + why;
     const said = cls === 'used' ? `used, ${plural(p.count, 'request')}` : cls === 'unused' ? unusedLabel + '.' + tip
-      : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : unseen + whyNot(p);
+      : cls === 'managed' ? `${unusedLabel}, managed by Kubernetes` : unseen + why;
     // a cell's words are inside it: screen readers skip a plain cell's aria-label
     return `<td class="${cls}" title="${esc(title)}"><span aria-hidden="true">${cls === 'used' ? fmt(p.count) : cls === 'unused' || cls === 'managed' ? mark + '0' : '?'}</span><span class="sr-only">${esc(what + said)}</span></td>`;
   }).join('') + '</tr>';
@@ -221,7 +222,7 @@ export const showAll = n => `Show all ${n} resources`;
 /* A rule a wildcard grants gets a reason per verb or resource the audit log cannot see: a line, and the list on request. */
 const manyReasons = r => !!r.reason && r.reason.split('; ').length > 2;
 function reasonsHtml(reason, model) {
-  const parts = reason.split('; ');
+  const parts = plainTimes(reason).split('; ');
   return `<details class="reasons"><summary>Why parts of it are ${model.unjudged ? 'not judged' : 'unobservable'}: ${parts.length} reasons</summary>`
     + `<ul>${parts.map(p => `<li>${esc(sentence(p))}.</li>`).join('')}</ul></details>`;
 }
@@ -269,7 +270,7 @@ function ruleSection(node, b, r, model, bi, ri) {
     h += `<p class="advice"><b>Redundant.</b> Every request it allowed, ${andList(by)} also allowed. It can go while ${by.length > 1 ? 'those stay' : 'that stays'}.</p>`;
   }
   const end = (fold ? '</details>' : '') + '</section>';
-  if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason, model) : r.reason ? `<p class="note">${esc(sentence(r.reason))}.</p>` : '') + end;
+  if (roleManaged(b)) return h + (manyReasons(r) ? reasonsHtml(r.reason, model) : r.reason ? `<p class="note">${esc(sentence(plainTimes(r.reason)))}.</p>` : '') + end;
   if (shared) h += `<p class="advice"><b>Keep the rule.</b> Other identities use it through this role.</p>`;
   else if (covered) { /* the advice above is the whole of it */ }
   else if (sg && sg.action === 'NarrowRule') {
@@ -284,7 +285,7 @@ function ruleSection(node, b, r, model, bi, ri) {
     const ids = [...new Set((r.permissions || []).map(p => p.exception).filter(Boolean))];
     h += `<p class="advice"><b>Keep.</b> ${esc(ids.map(id => exceptedTip(model.exceptions.get(id))).join('; '))}.</p>`;
   }
-  const why = [...new Set([manyReasons(r) ? '' : r.reason, covered ? '' : r.note, !covered && sg && sg.note].filter(Boolean))].map(s => sentence(s) + (s.endsWith('.') ? '' : '.')).join(' ');
+  const why = [...new Set([manyReasons(r) ? '' : r.reason, covered ? '' : r.note, !covered && sg && sg.note].filter(Boolean))].map(s => sentence(plainTimes(s)) + (s.endsWith('.') ? '' : '.')).join(' ');
   if (why) h += why.length > 230 ? `<details class="note"><summary>${esc(why.slice(0, 200))}…</summary>${esc(why.slice(200))}</details>` : `<p class="note">${esc(why)}</p>`;
   if (manyReasons(r)) h += reasonsHtml(r.reason, model);
   return h + end;

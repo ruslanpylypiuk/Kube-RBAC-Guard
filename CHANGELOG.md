@@ -4,8 +4,16 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ## Unreleased
 
+### Changed
+
+- In the web UI, Escape closes what is open and unpins, and no longer leaves the cluster for the overview. The arrow keys move the map, an item that gets the keyboard focus slides into view, and a "More below" button shows when the map goes on under the footer.
+- `GET /api/v1/clusters` names an audit log file without its path.
+
 ### Fixed
 
+- In the web UI, a namespace drawn as a bubble counts its ServiceAccounts without pods, in its dots and its text. Its ring and its danger mark already counted them.
+- In the web UI, a click on a node under a hovered access chain reaches the node, and closing the panel opens no chain. In a narrow window the footer no longer covers the names of the last bubbles.
+- In the web UI, the reasons in the Dangerous list and the panel write times and lengths as the rest of the page does, "13 days" in place of `312h57m`.
 - The page no longer shows "0 unused" for what it could not judge. When RBAC is stale, the audit log lags, or the threshold asks for more log than there is, it says "not judged" and why, and the plan button is off. [Stale data is held, not hidden](docs/internals/report-generate-ui.md#stale-data-is-held-not-hidden)
 - In the chain, a rule limited by `resourceNames` is no longer drawn together with one that is not, and an unused verb is no longer hidden behind a used one, or behind "+N". [What the page may not hide](docs/internals/report-generate-ui.md#what-the-page-may-not-hide)
 - The page says when a plan narrows a cluster-wide grant to the namespaces it was used in, where it said "Nothing to trim". The plan dialog warns about it above the YAML.

@@ -193,8 +193,8 @@ export function keptText(row, exceptions) {
 }
 /* "a; b; +3 more": the first of the reasons the audit log cannot show something. */
 export function reasonsText(why, max = 2) {
-  const all = why.split('; ');
-  return all.length > max ? `${all.slice(0, max).join('; ')}; +${all.length - max} more` : why;
+  const all = plainTimes(why).split('; ');
+  return all.slice(0, max).join('; ') + (all.length > max ? `; +${all.length - max} more` : '');
 }
 /* The safe action of a row: what to do, and the note that explains it. A wildcard is partly in use: only its dangers go,
    once the uses the log cannot show are ruled out. */
@@ -331,6 +331,14 @@ export function dateText(iso) {
 }
 /* "21 Dec, 09:14" */
 export const timeText = iso => `${dateText(iso)}, ${new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+/* A reason as the server writes it, with its times and lengths in the page's words: 2026-12-30T16:23:26Z as timeText, and
+   312h57m as "13 days". A length counts only after a word the server puts before one, as a name may look like it. */
+const STAMP = /\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g;
+const LENGTH = /(?<=\b(?:a|covers|for|is|only|than|the|to) )(?=\d)(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?![\w/-]|[.:]\w)( (?:idle threshold|span|window)\b)?/g;
+export const plainTimes = text => text.replace(STAMP, timeText).replace(LENGTH, (_, d = 0, h = 0, m = 0, of = '') => {
+  const ms = ((+d * 24 + +h) * 60 + +m) * 60000, words = +m ? lengthOf(ms) : lengthText(ms).label;
+  return (of ? words.replace(/^(\d+) (\w+)s$/, '$1-$2') : words) + of;
+});
 /* "until 21 Dec"; "with no end date" for an exception that never lapses. */
 export const untilText = e => e.until ? 'until ' + dateText(e.until) : 'with no end date';
 /* "Excepted until 21 Dec by ruslan: monthly backup" */
