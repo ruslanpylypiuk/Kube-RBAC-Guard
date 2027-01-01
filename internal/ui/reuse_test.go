@@ -17,9 +17,10 @@ import (
 var made = regexp.MustCompile(`"generatedAt":"[^"]*"`)
 
 // A server that keeps what it can between exceptions, reads and thresholds
-// answers as one that starts now, byte for byte but for when the view was made.
+// answers as one that starts now, byte for byte but for when the view was made:
+// with the same views, and the same plans.
 func TestReusedWorkChangesNoView(t *testing.T) {
-	reused, excepted := 0, 0
+	reused, excepted, planned := 0, 0, 0
 	for seed := range int64(4) {
 		rnd := rand.New(rand.NewSource(20270101 + seed))
 		data, db := madeUp(rnd), collected(t)
@@ -79,11 +80,28 @@ func TestReusedWorkChangesNoView(t *testing.T) {
 				t.Fatalf("seed %d, step %d, %q:\n%d %s\na server that starts now: %d %s", seed, step, preset, got.Code, a, want.Code, b)
 			}
 			excepted += strings.Count(a, `"verdict":"Excepted"`)
+			if preset == "?idle=auto" {
+				continue // a plan names its threshold
+			}
+			for _, g := range rbac.ExpandGrants(data.Snapshot) {
+				if g.Subject.Kind == rbac.KindGroup {
+					continue
+				}
+				u := planURL(g.Subject.String(), strings.TrimPrefix(preset, "?idle="))
+				got, want := get(h, u), get(fresh.Handler(), u)
+				if got.Code != want.Code || got.Body.String() != want.Body.String() {
+					t.Fatalf("seed %d, step %d, %s:\n%d %s\na server that starts now: %d %s", seed, step, u, got.Code, got.Body, want.Code, want.Body)
+				}
+				if got.Code == http.StatusOK {
+					planned++
+				}
+				break
+			}
 		}
 	}
-	t.Logf("%d views reused an analysis, %d permissions read Excepted", reused, excepted)
-	if reused < 15 || excepted < 50 {
-		t.Errorf("%d views reused an analysis and %d permissions read Excepted: the test shows little", reused, excepted)
+	t.Logf("%d views reused an analysis, %d permissions read Excepted, %d plans", reused, excepted, planned)
+	if reused < 15 || excepted < 50 || planned < 15 {
+		t.Errorf("%d views reused an analysis, %d permissions read Excepted and %d plans were made: the test shows little", reused, excepted, planned)
 	}
 }
 

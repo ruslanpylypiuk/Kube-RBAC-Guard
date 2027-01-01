@@ -528,6 +528,9 @@ type inputs struct {
 	// data is the same for inputs that sameData holds for, so that the analysis
 	// of one is that of the other.
 	data uint64
+	// sum identifies the data and the exceptions in force among the inputs of one
+	// server. A plan derives from nothing else.
+	sum [sha256.Size]byte
 	// readAt is when RBAC was last read from the API: when a read last
 	// succeeded, or for stored RBAC when its collector last checked it, by the
 	// database's clock. A read that finds nothing changed keeps in, its date
@@ -1119,7 +1122,8 @@ func (s *Server) read() (any, error) {
 		s.reads++
 		next.data = s.reads
 	}
-	if same && cur.in.Warning == "" && reflect.DeepEqual(cur.in.inForce(), in.inForce()) {
+	next.sum = digest(next.data, in)
+	if same && next.sum == cur.sum && cur.in.Warning == "" {
 		next.in, next.gen = cur.in, max(cur.gen, gen)
 		for key, b := range cur.views {
 			if !strings.HasSuffix(key, heldKey) {
@@ -1155,9 +1159,19 @@ func (s *Server) rereadExceptions(gen uint64) (any, error) {
 	}
 	next := *cur
 	next.in.Exceptions, next.in.At, next.gen = exceptions, now.UTC(), gen
-	next.views = map[string]derived{}
+	next.sum, next.views = digest(next.data, next.in), map[string]derived{}
 	s.cur = &next
 	return s.cur, nil
+}
+
+// digest is the sum of inputs whose data has the number data.
+func digest(data uint64, in Inputs) [sha256.Size]byte {
+	h := sha256.New()
+	_ = json.NewEncoder(h).Encode(struct {
+		Data       uint64
+		Exceptions []rbac.Exception
+	}{data, in.inForce()})
+	return [sha256.Size]byte(h.Sum(nil))
 }
 
 // inForce are the exceptions in force when in was read.
