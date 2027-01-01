@@ -321,7 +321,11 @@ func (s *Server) granted(ctx context.Context, list []rbac.Exception) (int, strin
 	if cur.in.Window.EventsCounted == 0 {
 		return http.StatusServiceUnavailable, "the collector has counted no request yet, so there is nothing to except"
 	}
-	grants := rbac.ExpandGrants(cur.in.Snapshot)
+	named := map[rbac.Subject]bool{}
+	for _, e := range list {
+		named[e.Subject] = true
+	}
+	grants := rbac.GrantsTo(cur.in.Snapshot, func(s rbac.Subject) bool { return named[s] })
 	for i, e := range list {
 		t := e.Target
 		if slices.ContainsFunc(grants, t.Granted) {

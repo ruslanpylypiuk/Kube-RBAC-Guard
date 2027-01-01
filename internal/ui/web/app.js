@@ -1477,9 +1477,8 @@ function openCluster(name) {
 
 let loads = 0;
 const icons = loadIcons().catch(() => { /* without the sprite the map still works, its rings just stay empty */ });
-/* force redraws even an unchanged view, after a change made here. settled: the threshold was already picked for this
-   window, so it is not picked again. */
-async function load(force = false, settled = false) {
+/* force redraws even an unchanged view, after a change made here. */
+async function load(force = false) {
   const seq = ++loads;
   if (ALL && !st.cluster) {
     const [{ mountFleet }, list] = await Promise.all([import('./fleet.js'), loadClusters()]).catch(err => { if (seq === loads) throw err; return [{}]; });
@@ -1493,10 +1492,12 @@ async function load(force = false, settled = false) {
     return;
   }
   if (ALL && !raw) nameCluster(st.cluster);
-  const { idle, cluster } = st;
-  let next;
+  const { cluster } = st;
+  let { idle } = st, next;
+  // no threshold in the link and nothing drawn yet: the server picks it, the whole window for a log shorter than a week
+  const auto = !M && (st.idleAuto || idle === 'auto');
   try {
-    next = await loadView(idle, !force && raw && idle === rawIdle ? rawTag : '', cluster);
+    next = await loadView(auto ? 'auto' : idle, !force && raw && idle === rawIdle ? rawTag : '', cluster);
   } catch (err) {
     // a later load replaced this one, so its failure is not the page's
     if (seq === loads && cluster === st.cluster) throw err;
@@ -1512,10 +1513,10 @@ async function load(force = false, settled = false) {
   // a held view ages while its bytes stay the same
   if (!next.view) { if (stale && M && L) redraw(); else if (M && M.held) drawLoss(); return; }
   if (!isEmpty(next.view) && !next.view.unusable) autoIdle = next.view.defaultIdle;
-  // no threshold in the link and nothing drawn yet: a log shorter than a week opens on the whole window
-  if (!M && !settled && st.idleAuto && idle !== autoIdle) {
-    st.idle = autoIdle;
-    return load(force, true);
+  if (auto) {
+    idle = autoIdle;
+    // unless the link named one meanwhile
+    if (st.idleAuto || st.idle === 'auto') Object.assign(st, { idle, idleAuto: true });
   }
   await icons;
   if (seq !== loads) return;

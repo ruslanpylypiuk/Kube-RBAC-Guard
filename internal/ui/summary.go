@@ -76,11 +76,27 @@ func (v View) summary() *Summary {
 	return out
 }
 
-// counted is a cluster's summary, or why it has none, and what tells whether
-// that still holds. It keeps none of the inputs it was counted from.
-type counted struct {
+// count is what a list of clusters says of a cluster's view: its summary, or
+// why there is nothing to count.
+type count struct {
 	summary *Summary
 	noView  string
+}
+
+func (v View) count() count {
+	switch {
+	case v.Unusable != "":
+		return count{noView: "No request was credited: " + v.Unusable}
+	case v.Report.Window.EventsCounted == 0 || len(v.Report.Subjects) == 0:
+		return count{noView: "No request is stored yet."}
+	}
+	return count{summary: v.summary()}
+}
+
+// counted is a cluster's count, and what tells whether that still holds. It
+// keeps none of the inputs it was counted from.
+type counted struct {
+	count
 	// held is set when the view counted proposes nothing.
 	held bool
 	// at is the date of the inputs, since when their RBAC was read by this
@@ -157,12 +173,13 @@ func (f *Fleet) count(names []string, held map[string]bool) {
 }
 
 // countOne counts a cluster that the list calls held or not. One in memory is
-// counted from what its views show, and keeps its place in the order; any
-// other is read for this alone, and takes no place.
+// counted with its default view, which the page opens next, and keeps its place
+// in the order; any other is read for this alone, and takes no place.
 func (f *Fleet) countOne(name string, held bool) counted {
 	f.mu.Lock()
 	var s *Server
-	if i := slices.IndexFunc(f.open, func(c openCluster) bool { return c.Cluster == name }); i >= 0 {
+	i := slices.IndexFunc(f.open, func(c openCluster) bool { return c.Cluster == name })
+	if i >= 0 {
 		s = f.open[i].Server
 	} else {
 		s = f.server(name)
@@ -176,19 +193,26 @@ func (f *Fleet) countOne(name string, held bool) counted {
 		cur, err = s.wait(ctx, "read", s.read)
 	}
 	now := s.Now()
-	if err != nil {
-		return counted{noView: failure(err), expires: now.Add(retry)}
+	var h *Held
+	var n count
+	if err == nil {
+		h = s.held(cur, now)
+		if preset := defaultIdle(cur.in.Window); i >= 0 {
+			var d derived
+			// loadTimeout is for the read, not for this
+			if d, err = s.derive(context.Background(), cur, preset, h); err == nil {
+				n = *d.count
+			}
+		} else {
+			n = cur.in.view(idlePresets[preset], h).count()
+		}
 	}
-	h := s.held(cur, now)
-	v := cur.in.view(idlePresets[defaultIdle(cur.in.Window)], h)
-	k := counted{at: cur.in.At, since: cur.since, gen: cur.gen, held: h != nil, expires: now.Add(f.Refresh)}
-	switch {
-	case v.Unusable != "":
-		k.noView, k.expires = "No request was credited: "+v.Unusable, now.Add(retry)
-	case cur.in.Window.EventsCounted == 0 || len(v.Report.Subjects) == 0:
-		k.noView, k.expires = "No request is stored yet.", now.Add(retry)
-	default:
-		k.summary = v.summary()
+	if err != nil {
+		return counted{count: count{noView: failure(err)}, expires: now.Add(retry)}
+	}
+	k := counted{count: n, at: cur.in.At, since: cur.since, gen: cur.gen, held: h != nil, expires: now.Add(f.Refresh)}
+	if n.summary == nil {
+		k.expires = now.Add(retry)
 	}
 	return k
 }

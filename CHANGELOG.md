@@ -6,6 +6,8 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 
 ### Changed
 
+- The web UI does less work on a large cluster. The view after a saved or removed exception reuses what the exception does not change, an exception is checked against the bindings of its own subject alone, and the overview counts an open cluster from the view it already has. What a view says is as before. [One read, several views](docs/internals/report-generate-ui.md#one-read-several-views)
+- The page needs one request for its first view where the log is shorter than a week, and the cluster switcher reads the list only when you open it. `GET /api/v1/view?idle=auto` and `GET /api/v1/clusters?summaries=false` are new.
 - In the web UI, Escape closes what is open and unpins, and no longer leaves the cluster for the overview. The arrow keys move the map, an item that gets the keyboard focus slides into view, and a "More below" button shows when the map goes on under the footer.
 - `GET /api/v1/clusters` names an audit log file without its path.
 - `report`, `check`, `mcp` and the web UI analyze a large cluster in less processor time, and say the same. With 100,000 granted permissions a Markdown report takes less than half of what it did. The difference is larger where thousands of bindings share one ClusterRole, or where a controller writes roles and bindings in every namespace.
