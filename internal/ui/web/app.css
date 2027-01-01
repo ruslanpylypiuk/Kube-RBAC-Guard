@@ -251,6 +251,7 @@ body.blank .search, body.blank .switch, body.blank .idle, body.blank .risks, bod
 #riskList code { color: var(--ink); font: 500 12.5px/1.5 var(--mono); overflow-wrap: anywhere; }
 #riskList small { grid-column: 1 / -1; }
 #riskList small.do { color: var(--ink); }
+#riskList .unhide button { padding-inline: 16px; }
 #riskList .foot-row { display: flex; justify-content: space-between; gap: 16px; margin-top: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--line); color: var(--faint); font-size: 12px; }
 #riskList .foot-row button { flex: none; width: auto; padding: 0; border-radius: 3px; color: var(--accent); }
 #riskList .foot-row button:hover, #riskList .foot-row button:focus-visible { background: none; text-decoration: underline; text-underline-offset: 3px; }
