@@ -49,6 +49,8 @@ type policies struct {
 	subjects []rbac.Subject
 	// impersonate are the grants with a verb for impersonation.
 	impersonate []int
+	// lifting are the grants that lift the check of boundByItsGrants.
+	lifting []rbac.Grant
 
 	views   map[auditpolicy.Who][]auditpolicy.View
 	answers map[question][]unlogged
@@ -87,12 +89,12 @@ func readPolicies(w rbac.Window) (list []*auditpolicy.Policy, names, unreadable 
 	return list, names, nil
 }
 
-func newPolicies(w rbac.Window, grants []rbac.Grant) *policies {
+func newPolicies(w rbac.Window, grants, lifting []rbac.Grant) *policies {
 	list, names, _ := readPolicies(w)
 	if len(list) == 0 {
 		return nil
 	}
-	ps := &policies{list: list, names: names, grants: grants, by: map[rbac.Subject][]int{}, views: map[auditpolicy.Who][]auditpolicy.View{},
+	ps := &policies{list: list, names: names, grants: grants, lifting: lifting, by: map[rbac.Subject][]int{}, views: map[auditpolicy.Who][]auditpolicy.View{},
 		answers: map[question][]unlogged{}, hidden: map[holder][]possible{}}
 	for gi, g := range grants {
 		if _, ok := ps.by[g.Subject]; !ok {
@@ -457,7 +459,7 @@ func (ps *policies) bounded(s rbac.Subject, ns string, u unlogged) bool {
 		}
 		for _, part := range u.parts {
 			if _, ok := meet(part, concrete{verb: part.verb, apiGroup: rbacGroup, resource: resource}); ok &&
-				boundByItsGrants(rbac.Usage{AccessKey: rbac.AccessKey{Subject: s.Requester(), Verb: part.verb, APIGroup: rbacGroup, Resource: resource, Namespace: ns}, CommonGroups: groups}, ps.grants) {
+				boundByItsGrants(rbac.Usage{AccessKey: rbac.AccessKey{Subject: s.Requester(), Verb: part.verb, APIGroup: rbacGroup, Resource: resource, Namespace: ns}, CommonGroups: groups}, ps.lifting) {
 				return true
 			}
 		}

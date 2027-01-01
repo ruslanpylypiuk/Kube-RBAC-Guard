@@ -504,14 +504,15 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 
 	srcPlatforms := platforms(w)
 	silent := silences(w)
-	policy := newPolicies(w, grants)
+	lifting := liftingOf(grants)
+	policy := newPolicies(w, grants, lifting)
 	unread := Unvouched(w, opts.Idle)
 	doubts := newDoubts(opts.Workloads, w)
 	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	bounded := make([]bool, len(usage))
 	for i, u := range usage {
-		bounded[i] = boundByItsGrants(u, grants)
+		bounded[i] = boundByItsGrants(u, lifting)
 	}
 	reached := risk.Memo{}
 	for gi, g := range grants {

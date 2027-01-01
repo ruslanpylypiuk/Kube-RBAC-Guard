@@ -186,7 +186,8 @@ const rbacGroup = "rbac.authorization.k8s.io"
 // (pkg/registry/rbac/escalation_check.go). escalate lifts that for a role,
 // bind for a binding, on the kinds of role it can refer to. The log does not
 // tell which role was meant, so a rule with resourceNames counts as neither.
-func boundByItsGrants(u rbac.Usage, grants []rbac.Grant) bool {
+// lifting are the grants that liftingOf keeps.
+func boundByItsGrants(u rbac.Usage, lifting []rbac.Grant) bool {
 	if u.APIGroup != rbacGroup || u.Subresource != "" || !slices.Contains(writeVerbs, u.Verb) || slices.Contains(u.CommonGroups, "system:masters") {
 		return false
 	}
@@ -201,14 +202,32 @@ func boundByItsGrants(u rbac.Usage, grants []rbac.Grant) bool {
 		return false
 	}
 	for _, resource := range resources {
-		req := rbac.Request{Verb: verb, APIGroup: rbacGroup, Resource: resource, ResourceRequest: true}
-		if !slices.ContainsFunc(grants, func(g rbac.Grant) bool {
-			return g.Subject.Covers(u.Subject, u.CommonGroups) && g.InScope(u.AccessKey) && rbac.RuleAllows(req, &g.Rule)
+		if !slices.ContainsFunc(lifting, func(g rbac.Grant) bool {
+			return g.Subject.Covers(u.Subject, u.CommonGroups) && g.InScope(u.AccessKey) && lifts(&g, verb, resource)
 		}) {
 			return true
 		}
 	}
 	return false
+}
+
+// liftingOf keeps the grants of escalate or bind on a kind of role, the only
+// ones boundByItsGrants looks for, so that each write does not search them all.
+func liftingOf(grants []rbac.Grant) []rbac.Grant {
+	var out []rbac.Grant
+	for i := range grants {
+		g := &grants[i]
+		if slices.ContainsFunc([]string{"roles", "clusterroles"}, func(resource string) bool {
+			return lifts(g, "escalate", resource) || lifts(g, "bind", resource)
+		}) {
+			out = append(out, *g)
+		}
+	}
+	return out
+}
+
+func lifts(g *rbac.Grant, verb, resource string) bool {
+	return rbac.RuleAllows(rbac.Request{Verb: verb, APIGroup: rbacGroup, Resource: resource, ResourceRequest: true}, &g.Rule)
 }
 
 // platformRows are requests a managed provider's audit policy never logs
