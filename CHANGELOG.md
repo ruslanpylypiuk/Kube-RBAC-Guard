@@ -2,6 +2,12 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
+## Unreleased
+
+### Fixed
+
+- `generate --all` on a large cluster took minutes of CPU, because every plan searched all of the cluster's bindings again. With 100,000 grants and 10,000 ServiceAccounts it now takes seconds. `generate --subject` and the plan in the web UI analyze only the bindings that reach the identity, and the UI keeps a plan until an exception or the cluster's data changes. The plans are the same, byte for byte.
+
 ## 0.5.0 (2026-12-31)
 
 ### Upgrade notes, from 0.4.0
