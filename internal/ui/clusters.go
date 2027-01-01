@@ -23,8 +23,7 @@ type Cluster struct {
 	// Start and End bound the audit log read so far.
 	Start time.Time `json:"start,omitzero"`
 	End   time.Time `json:"end,omitzero"`
-	// Sources are where the log came from, a file by its name alone: its path
-	// is of the collector's host.
+	// Sources are where the log came from, WithoutPaths.
 	Sources []string `json:"sources"`
 	// RBACCheckedAt is when RBAC was last read from the cluster's API. It and
 	// the ages, in whole seconds, are left out when they are not known.
@@ -77,14 +76,21 @@ func (c *Config) stoppedAt(i store.ClusterInfo) time.Time {
 	return last.UTC()
 }
 
-func (c *Config) listing(i store.ClusterInfo, held *Held) Cluster {
-	out := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: make([]string, len(i.Sources)), Held: held, StoppedAt: c.stoppedAt(i)}
-	for n, source := range i.Sources {
+// WithoutPaths is the sources of a log as a client may read them: a file by
+// its name alone, since its path is of the collector's host.
+func WithoutPaths(sources []string) []string {
+	out := make([]string, len(sources))
+	for i, source := range sources {
 		if file, ok := strings.CutPrefix(source, "file:"); ok {
 			source = "file:" + path.Base(file)
 		}
-		out.Sources[n] = source
+		out[i] = source
 	}
+	return out
+}
+
+func (c *Config) listing(i store.ClusterInfo, held *Held) Cluster {
+	out := Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: WithoutPaths(i.Sources), Held: held, StoppedAt: c.stoppedAt(i)}
 	if i.RBACCheckedAt.IsZero() {
 		return out
 	}

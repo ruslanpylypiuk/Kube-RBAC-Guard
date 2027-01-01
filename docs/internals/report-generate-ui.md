@@ -171,7 +171,7 @@ A view is the report plus the workloads behind each ServiceAccount, for one idle
 - Concurrent requests for the same thing share one computation (`singleflight`).
 - A refresh runs in the background while the previous views are still served. Once a read has succeeded, no request waits for another.
 - A read that finds nothing changed keeps the views and their entity tags, so a browser gets `304` (`sameData`). The time of the collector's last read moves with every read, and is not part of that comparison.
-- An exception moves a permission from `Unused` to `Excepted` and changes no other verdict. So the analysis without exceptions (`analyze.Prepare`) is made once, and each list of exceptions is applied to it (`Prepared.With`). The server keeps the last analysis until no view has asked for it for 10 minutes (`keepFor`), so the view after a saved exception skips most of the work. `TestPreparedIsAnalyze` compares the two steps with `Analyze`.
+- An exception moves a permission from `Unused` to `Excepted` and changes no other verdict. So the analysis without exceptions (`analyze.Prepare`) is made once, and each list of exceptions is applied to it (`Prepared.With`). The server keeps the last analysis until no view has asked for it for 10 minutes (`keepFor`), so the view after a saved exception skips most of the work. `Analyze`, which `report` and `mcp` use, is the same two steps. `TestPreparedIsAnalyze` checks that no list of exceptions changes what the next one gives.
 - It is large, so one is kept and not one per preset. None is kept for a held view or with `--read-only`, where nobody can save an exception.
 
 ### Stale data is held, not hidden
@@ -193,7 +193,7 @@ The UI never shows removal candidates computed from grants it could not confirm 
 - **Both holds apply.** The RBAC's age is counted from the time its collector last read the API, so a collector that stopped holds its cluster's views once `--max-rbac-age` has passed. The RBAC is read again when it reaches that age, and every 10 seconds while it is past it, so a view recovers soon after the collector does.
 - **A cluster with no stored RBAC has no view.** Its requests answer `503` with the reason.
 
-`GET /api/v1/clusters` lists the clusters with the age of their RBAC and how far their log ends before it, from one query (`Reader.ClusterInfos`). `held` is set by the same rule as in the view, so the list and the view agree. `sources` names the file of a log without its path, which is of the collector's host.
+`GET /api/v1/clusters` lists the clusters with the age of their RBAC and how far their log ends before it, from one query (`Reader.ClusterInfos`). `held` is set by the same rule as in the view, so the list and the view agree. `sources` names the file of a log without its path, which is of the collector's host. So do the view and the MCP tool `list_clusters` (`ui.WithoutPaths`).
 
 The server marks `index.html` with `data-all-clusters`. Only then does the page load `clusters.js`, which turns the cluster's name in the header into the switcher, and `fleet.js`, the overview. The cluster shown is in the page's hash as `cluster=`. A hash that names none is the overview.
 
