@@ -40,16 +40,14 @@ export async function loadClusters() {
   return { ...await res.json(), auth: res.headers.get('X-KRG-Auth') || 'none' };
 }
 
-/* Resolves to { view, sig, etag, auth, readOnly }. idle is one of the server's presets, or '' for the whole window; cluster
+/* Resolves to { view, etag, auth, readOnly }. idle is one of the server's presets, or '' for the whole window; cluster
    is '' on a page of one cluster, here and below. Given the entity tag of the view the page holds, view is null while the
-   server's view is still that one (304, nothing to parse). sig is the view without the times it was made at: the same for
-   the same data made again. */
+   server's view is still that one (304, nothing to parse). */
 export async function loadView(idle, etag, cluster) {
   const res = await get(VIEW_URL + query(['idle', idle], ['cluster', cluster]), etag);
   const meta = { auth: res.headers.get('X-KRG-Auth') || 'none', readOnly: res.headers.get('X-KRG-Read-Only') === 'true' };
   if (res.status === 304) return { view: null, etag, ...meta };
-  const text = await res.text();
-  return { view: JSON.parse(text), sig: text.replace(/"generatedAt":"[^"]*"/g, ''), etag: res.headers.get('ETag') || '', ...meta };
+  return { view: await res.json(), etag: res.headers.get('ETag') || '', ...meta };
 }
 
 /* Adds an exception (POST with its body), or several (a list of bodies), or removes one (DELETE with its id) or several

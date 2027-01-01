@@ -2,7 +2,7 @@
 import { $, esc, clamp, plural, sentence, f1, iconHtml, markHtml, loadIcons } from './util.js';
 import { loadView, loadClusters, changeException, removeExceptions, loadPlan } from './data.js';
 import {
-  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes,
+  CLUSTER, MANAGED_TIP, buildModel, isEmpty, observedWindow, span, rankCandidates, candidateText, search as searchNodes, indexNodes,
   subjectKey, scopeText, dateText, untilText, dangerLists, actionOf, byIdentity, permissionsText, reasonsText, keptText, dangerText,
   lengthText, heldHead, newText, timeText, datingText,
 } from './model.js';
@@ -1103,7 +1103,7 @@ function flyTo(id) {
   pin(id, true);
 }
 search.addEventListener('input', () => { st.query = search.value; selected = 0; applySearch(); });
-search.addEventListener('focus', applySearch);
+search.addEventListener('focus', () => { applySearch(); if (M) indexNodes(M.nodes); });
 search.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== search) { results.hidden = true; search.setAttribute('aria-expanded', 'false'); } }, 120));
 search.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); selected += e.key === 'ArrowDown' ? 1 : -1; applySearch(); }
@@ -1154,6 +1154,14 @@ function popover(btn, box, fill, left = false) {
 }
 addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidden && !p.btn.parentElement.contains(e.target)) p.show(false); });
 
+/* A long list draws this many rows, and as many more each time the button under them is pressed; opened again, it has as
+   many as it had. The counts and the filter go over every row, drawn or not. */
+const PAGE = 200;
+function countShown(button, shown, all) {
+  if (shown >= all) button.parentElement.remove();
+  else button.textContent = `${shown} of ${all} shown. Show ${Math.min(PAGE, all - shown)} more`;
+}
+
 /* The dangerous permissions: what to remove, what to narrow, and what nobody can tell from the audit log, by identity, each
    with the safe thing to do or why there is none; then those an exception keeps, with who excepted them and until when, so
    an exception never hides a danger. A pick flies to the identity and pins it. What is left out is always counted, so an
@@ -1161,31 +1169,42 @@ addEventListener('pointerdown', e => { for (const p of popovers) if (!p.box.hidd
 const riskBtn = $('#riskBtn'), riskList = $('#riskList'), riskQ = $('#riskQ'), risks = popover(riskBtn, riskList, fillDangers);
 let dangers = null;            // the lists as the switch leaves them
 let riskTab = '', riskTerm = ''; // the section shown, and the filter
+let riskRows = [], riskShown = PAGE; // the section's rows in the order they are drawn, and how many of them are
 const RISK_PARTS = [['remove', 'Remove'], ['narrow', 'Narrow'], ['review', 'Review'], ['kept', 'Excepted']];
 function drawDangers() {
   const d = dangers = dangerLists(M, st.hideSystem);
+  riskRows = []; // a closed list would keep the last view alive
   const who = new Set([...d.remove, ...d.narrow, ...d.review].map(r => r.node.id)).size;
   $('#riskN').textContent = d.n;
   riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')} to remove, narrow or review`);
   $('#riskSum').textContent = d.n ? `${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')}` : '';
   risks.update();
 }
-/* What a row is found by: the identity, its namespace, the permissions, the danger and its level, the binding and role. */
-const riskWords = r => [r.node.name, r.node.ns, r.subject.name, r.level, permissionsText(r.permissions, Infinity), dangerText(r.ids[0], M.report.risks.catalogue, r.names),
+/* What a row is found by: the identity, its namespace, the permissions, the danger and its level, the binding and role.
+   Kept on the row from the first filter on. */
+const riskWords = r => r.words ||= [r.node.name, r.node.ns, r.subject.name, r.level, permissionsText(r.permissions, Infinity), dangerText(r.ids[0], M.report.risks.catalogue, r.names),
   r.binding.name, r.role.name].join('\n').toLowerCase();
 /* opening: the list just opened, so it shows the first section with rows. */
 function fillDangers(opening) {
   const d = dangers, term = riskTerm.trim().toLowerCase();
   const rows = Object.fromEntries(RISK_PARTS.map(([key]) => [key, term ? d[key].filter(r => riskWords(r).includes(term)) : d[key]]));
-  if (opening || !RISK_PARTS.some(([key]) => key === riskTab)) riskTab = (RISK_PARTS.find(([key]) => rows[key].length) || RISK_PARTS[0])[0];
+  if (opening || !RISK_PARTS.some(([key]) => key === riskTab)) {
+    const [tab] = RISK_PARTS.find(([key]) => rows[key].length) || RISK_PARTS[0];
+    if (tab !== riskTab) riskShown = PAGE;
+    riskTab = tab;
+  }
   $('#riskTabs').innerHTML = RISK_PARTS.map(([key, title]) => `<button type="button" role="tab" id="risk-${key}" data-tab="${key}" aria-controls="riskParts"`
     + ` aria-selected="${key === riskTab}" tabindex="${key === riskTab ? 0 : -1}">${title} <b class="n">${rows[key].length}</b></button>`).join('');
   $('#riskParts').setAttribute('aria-labelledby', 'risk-' + riskTab);
-  $('#riskParts').innerHTML = dangerPart(riskTab, rows[riskTab], term);
+  // by identity, those with a Critical grant first
+  const worst = g => g.some(r => r.level === 'Critical') ? 0 : 1;
+  riskRows = byIdentity(rows[riskTab]).sort((a, b) => worst(a) - worst(b)).flat();
+  $('#riskParts').innerHTML = dangerPart(riskTab, term);
+  drawRisks(0, riskShown);
 }
-/* One section of the list: by identity, those with a Critical grant first. */
-function dangerPart(key, rows, term) {
-  const d = dangers, { catalogue, managed } = M.report.risks, short = shortWindow(), stuck = blocked();
+/* Draws the section's rows between two indexes, under those drawn before. */
+function drawRisks(from, to) {
+  const key = riskTab, { catalogue } = M.report.risks, stuck = blocked(), section = $('#riskParts section');
   const row = (r, { text, note }) => {
     const from = `${r.role.kind} ${r.role.name}, rule ${r.ruleIndex}, via ${r.binding.kind} ${r.binding.name}.`;
     return `<li><button type="button" data-id="${esc(r.node.id)}" title="${esc([...r.ids.slice(1).map(id => catalogue[id]), note, from].filter(Boolean).join(' '))}">`
@@ -1202,28 +1221,46 @@ function dangerPart(key, rows, term) {
     const rest = stuck ? r.why.split('; ').filter(x => !/idle threshold/.test(x)).join('; ') : r.why;
     return sentence(rest ? reasonsText(rest) : `unused in the ${M.observed} the log covers`);
   };
+  const action = { remove: r => actionOf(r, false), narrow: r => actionOf(r, true), review: r => ({ text: why(r), note: '' }), kept: r => ({ text: keptText(r, M.exceptions), note: '' }) }[key];
+  const before = riskRows[from - 1];
+  for (const g of byIdentity(riskRows.slice(from, to))) {
+    const items = g.map(r => row(r, action(r))).join('');
+    if (before && before.node === g[0].node) section.lastElementChild.insertAdjacentHTML('beforeend', items);
+    else section.insertAdjacentHTML('beforeend', `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${items}</ol>`);
+  }
+  riskShown = to;
+  countShown($('#riskParts [data-more]'), to, riskRows.length);
+}
+/* One section of the list, for drawRisks to fill. */
+function dangerPart(key, term) {
+  const d = dangers, { managed } = M.report.risks, short = shortWindow(), stuck = blocked();
   const intro = {
     remove: short ? '' : M.unusedLabel, narrow: 'wildcards whose dangerous part is unused',
     review: 'the audit log cannot tell, or everyone holds it', kept: 'still dangerous, kept by an exception',
   }[key];
-  const action = { remove: r => actionOf(r, false), narrow: r => actionOf(r, true), review: r => ({ text: why(r), note: '' }), kept: r => ({ text: keptText(r, M.exceptions), note: '' }) }[key];
-  const worst = g => g.some(r => r.level === 'Critical') ? 0 : 1;
-  const groups = byIdentity(rows).map((g, i) => ({ g, i })).sort((a, b) => worst(a.g) - worst(b.g) || a.i - b.i).map(x => x.g);
   const left = managed ? `${managed} managed by Kubernetes` : '';
   const empty = term ? `Nothing here matches “${esc(term)}”.` : key === 'kept' ? 'No exception keeps a dangerous permission.' : `None to ${key}.`;
   return (stuck ? `<p class="short">The audit log covers ${esc(M.observed)}, less than the ${esc(M.preset.label)} threshold, so nothing dangerous counts as unused yet.</p>`
     : short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
     + `<section>${intro ? `<h3><span>${esc(sentence(intro))}</span></h3>` : ''}`
-    + (groups.length ? groups.map(g => `${identity(g)}<ol aria-label="${esc(g[0].node.name)}">${g.map(r => row(r, action(r))).join('')}</ol>`).join('') : `<p>${empty}</p>`)
-    + '</section>'
+    + (riskRows.length ? '' : `<p>${empty}</p>`)
+    + '</section><div class="unhide"><button type="button" data-more></button></div>'
     + `<div class="foot-row"><span>${left ? `Not listed: ${left}. ` : ''}Deletes and custom resources are not checked.</span>`
     + (d.hidden ? `<button type="button" data-unhide>Show ${d.hidden} in system identities</button>` : '') + '</div>';
 }
-riskQ.addEventListener('input', () => { riskTerm = riskQ.value; fillDangers(false); });
+const FILTER_MS = 150; // a key typed within this of the last one waits for the next
+let riskTimer = 0;
+riskQ.addEventListener('input', () => {
+  riskTerm = riskQ.value;
+  riskShown = PAGE;
+  clearTimeout(riskTimer);
+  riskTimer = setTimeout(() => { if (!riskList.hidden) fillDangers(false); }, FILTER_MS);
+});
 $('#riskTabs').addEventListener('click', e => {
   const tab = e.target.closest('[data-tab]');
   if (!tab) return;
   riskTab = tab.dataset.tab;
+  riskShown = PAGE;
   fillDangers(false);
   riskList.scrollTop = 0;
   riskList.querySelector(`[data-tab="${riskTab}"]`).focus();
@@ -1240,7 +1277,11 @@ riskList.addEventListener('click', e => {
   if (e.target.closest('[data-tab]')) return;
   const item = e.target.closest('button[data-id]');
   if (item) { risks.show(false); pin(item.dataset.id, true); }
-  else if (e.target.closest('[data-unhide]')) {
+  else if (e.target.closest('[data-more]')) {
+    const from = riskShown;
+    drawRisks(from, from + PAGE);
+    riskList.querySelectorAll('#riskParts button[data-id]')[from].focus({ preventScroll: true });
+  } else if (e.target.closest('[data-unhide]')) {
     showSystem();
     riskList.scrollTop = 0;
     const first = riskList.querySelector('#riskParts button');
@@ -1251,7 +1292,7 @@ riskList.addEventListener('click', e => {
 /* The removal candidates, most to remove first, as the switch leaves them; a last row counts those it hides and shows
    them. A pick flies to it and pins it. */
 const candsBtn = $('#candsBtn'), candList = $('#candList'), cands = popover(candsBtn, candList, fillCandidates);
-let candidates = { ranked: [], hidden: 0 };
+let candidates = { ranked: [], hidden: 0 }, candsShown = PAGE;
 function drawCandidates() {
   const all = rankCandidates(M.nodes), ranked = all.filter(shownBySwitch), hidden = all.length - ranked.length;
   candidates = { ranked, hidden };
@@ -1268,15 +1309,27 @@ function drawCandidates() {
   if (!all.length) cands.show(false);
 }
 function fillCandidates() {
-  const { ranked, hidden } = candidates;
-  candList.querySelector('ol').innerHTML = ranked.map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
-    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join('')
+  const { hidden } = candidates;
+  candList.querySelector('ol').innerHTML = '<li class="unhide"><button type="button" data-more></button></li>'
     + (hidden ? `<li class="unhide"><button type="button" data-unhide>${hidden} more in system identities</button></li>` : '');
+  drawRanked(0, candsShown);
+}
+/* Draws the candidates between two indexes, under those drawn before. */
+function drawRanked(from, to) {
+  const { ranked } = candidates, more = candList.querySelector('[data-more]');
+  more.parentElement.insertAdjacentHTML('beforebegin', ranked.slice(from, to).map(n => `<li><button type="button" data-id="${esc(n.id)}">${iconHtml(n.kind)}<span><b>${esc(n.name)}</b>`
+    + `<small>${esc((n.ns === CLUSTER ? n.kind : n.ns) + ' · ' + candidateText(n, M.unusedLabel))}</small></span></button></li>`).join(''));
+  candsShown = to;
+  countShown(more, to, ranked.length);
 }
 candList.addEventListener('click', e => {
   const item = e.target.closest('button[data-id]');
   if (item) { cands.show(false); pin(item.dataset.id, true); }
-  else if (e.target.closest('[data-unhide]')) {
+  else if (e.target.closest('[data-more]')) {
+    const from = candsShown;
+    drawRanked(from, from + PAGE);
+    candList.querySelectorAll('button[data-id]')[from].focus({ preventScroll: true });
+  } else if (e.target.closest('[data-unhide]')) {
     showSystem();
     const first = candList.querySelector('button');
     if (first) first.focus();
@@ -1423,7 +1476,6 @@ function openCluster(name) {
 }
 
 let loads = 0;
-let rawSig = ''; // the view without the time it was made, to tell a new view from the same one made again
 const icons = loadIcons().catch(() => { /* without the sprite the map still works, its rings just stay empty */ });
 /* force redraws even an unchanged view, after a change made here. settled: the threshold was already picked for this
    window, so it is not picked again. */
@@ -1468,16 +1520,8 @@ async function load(force = false, settled = false) {
   await icons;
   if (seq !== loads) return;
   rawTag = next.etag;
-  if (!force && raw && idle === rawIdle && next.sig === rawSig) {
-    // made again from the same data: only its time is new
-    raw.generatedAt = next.view.generatedAt;
-    if (stale && M && L) redraw(); else if (M && L) drawLegend(focused());
-    if (M && M.held) drawLoss();
-    return;
-  }
   raw = next.view;
   rawIdle = idle;
-  rawSig = next.sig;
   // a pinned panel keeps what was open in it, where it was scrolled to and the focus; an open list does the same itself
   const pinned = st.pin, inPanel = keepState(panel);
   const inMap = mapEl.contains(document.activeElement) ? roveKey : '';
@@ -1488,7 +1532,6 @@ async function load(force = false, settled = false) {
     if (el) focusQuietly(el);
   }
 }
-const focused = () => { const id = st.pin || st.hover, p = id && L && L.pos.get(id); return p ? p.n : null; };
 let unknown = 0; // answers in a row that the database has no such cluster
 async function refresh() {
   try {

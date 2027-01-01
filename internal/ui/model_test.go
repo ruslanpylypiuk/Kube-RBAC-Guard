@@ -498,7 +498,7 @@ const lists = hide => {
   const d = M.dangerLists(m, hide), name = wild => r => r.node.id + ': ' + M.permissionsText(r.permissions) + '. ' + Object.values(M.actionOf(r, wild)).filter(Boolean).join('. ');
   return { n: d.n, hidden: d.hidden, remove: d.remove.map(name(false)), narrow: d.narrow.map(name(true)), review: d.review.map(r => r.node.id + ': ' + r.why) };
 };
-// the pinned panel's card reads the node's own rows, which name no node
+// the pinned panel's card reads the node's own rows
 out({ on: lists(true), off: lists(false), panel: { panel: [M.actionOf(m.byId.get('group/system:authenticated').dangers.remove[0], false).text] } });`, &got)
 	const (
 		// no subject of the binding used it, so it goes whole
@@ -533,6 +533,48 @@ out({ on: lists(true), off: lists(false), panel: { panel: [M.actionOf(m.byId.get
 		if !slices.Equal(g.Narrow, []string{ciAdmin}) || !slices.Equal(g.Review, []string{review}) {
 			t.Errorf("%s: narrow %q, review %q", name, g.Narrow, g.Review)
 		}
+	}
+}
+
+// A danger says which objects its rule names, as resourceNames limit it to
+// those: the rule with the row's index in the row's own binding, not the one
+// with that index in another binding of the identity.
+func TestModelDangersNameTheirObjects(t *testing.T) {
+	snap, err := rbactest.ParseSnapshot([]byte(`
+apiVersion: v1
+kind: List
+items:
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: some, namespace: demo}
+  rules: [{apiGroups: [""], resources: [secrets], verbs: [get], resourceNames: [tls, ca]}, {apiGroups: [""], resources: [secrets], verbs: [list]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: some, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: some}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: demo}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: every, namespace: demo}
+  rules: [{apiGroups: [""], resources: [secrets], verbs: [get]}, {apiGroups: [""], resources: [secrets], verbs: [delete, list], resourceNames: [old]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: every, namespace: demo}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: every}
+  subjects: [{kind: ServiceAccount, name: ci, namespace: demo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := rbactest.Heard(rbac.Window{Cluster: "kind", Start: t0, End: t0.Add(time.Hour), EventsSeen: 1, EventsCounted: 1})
+	view := View{Report: marked(analyze.Analyze(snap, nil, w, analyze.Options{IncludeSystem: true})), GeneratedAt: t0}
+	var got struct{ List, Panel []string }
+	runModel(t, view, `const m = M.buildModel(view, ''), d = M.dangerLists(m, true);
+const rows = d => [...d.remove, ...d.narrow, ...d.review].map(r => r.binding.name + ' ' + r.ruleIndex + ': ' + (r.names || ['all']).join(' ')).sort();
+out({ list: rows(d), panel: rows(m.byId.get('demo/ci').dangers) });`, &got)
+	want := []string{"every 0: all", "every 1: old", "some 0: tls ca", "some 1: all"}
+	if !slices.Equal(got.List, want) || !slices.Equal(got.Panel, want) {
+		t.Errorf("the list names %q, the panel %q, want %q", got.List, got.Panel, want)
 	}
 }
 
