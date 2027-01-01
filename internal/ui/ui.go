@@ -482,6 +482,7 @@ type Server struct {
 	Exceptions *Exceptions
 
 	flight singleflight.Group
+	plans  plans
 	mu     sync.Mutex
 	cur    *inputs
 	// kept is the last analysis, which drop forgets when it has lain unused.

@@ -167,6 +167,7 @@ A gate must not pass because it saw nothing. `check` exits with 2 for every erro
 A view is the report plus the workloads behind each ServiceAccount, for one idle preset. The map shows the workloads that have pods. One without, such as a suspended CronJob, is in the view only as [the reason](verdicts.md#workloads-that-did-not-run) it gives. `Server` reads the inputs once per `--refresh` (5 minutes by default) and derives every view from that one read.
 
 - Views are cached as gzipped JSON, one per preset (`Server.view`).
+- Generated plans are cached too, by identity, preset and a digest of the inputs (`Server.plan`). A new exception or a read that finds a change has another digest, so no plan outlives what it was made from. They take at most 8 MiB per cluster.
 - Concurrent requests for the same thing share one computation (`singleflight`).
 - A refresh runs in the background while the previous views are still served. Once a read has succeeded, no request waits for another.
 - A read that finds nothing changed keeps the views and their entity tags, so a browser gets `304` (`sameData`). The time of the collector's last read moves with every read, and is not part of that comparison.
