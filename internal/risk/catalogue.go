@@ -23,11 +23,30 @@ type row struct {
 	cluster, kubeSystem, namespace rbac.RiskLevel
 }
 
-func (r row) at(binding rbac.ObjectRef) rbac.RiskLevel {
+// scope is where a binding grants, as far as the levels of a row tell it.
+type scope int
+
+const (
+	inCluster scope = iota
+	inKubeSystem
+	inNamespace
+)
+
+func scopeOf(binding rbac.ObjectRef) scope {
 	switch {
 	case binding.Kind == rbac.KindClusterRoleBinding:
-		return r.cluster
+		return inCluster
 	case binding.Namespace == "kube-system":
+		return inKubeSystem
+	}
+	return inNamespace
+}
+
+func (r row) at(s scope) rbac.RiskLevel {
+	switch s {
+	case inCluster:
+		return r.cluster
+	case inKubeSystem:
 		return r.kubeSystem
 	}
 	return r.namespace

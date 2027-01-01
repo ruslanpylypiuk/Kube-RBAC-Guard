@@ -14,6 +14,7 @@ import (
 
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/audit"
 	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/rbac"
+	"github.com/ruslanpylypiuk/Kube-RBAC-Guard/internal/risk"
 )
 
 const (
@@ -504,6 +505,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	for i, u := range usage {
 		bounded[i] = boundByItsGrants(u, grants)
 	}
+	reached := risk.Memo{}
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
 		unmatched := textReason(g)
@@ -600,7 +602,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 			}
 		}
 		st.verdict, st.reason = classify(st)
-		st.dangers = dangers(st, func(ti int, t tuple) []string {
+		st.dangers = dangers(st, reached, func(ti int, t tuple) []string {
 			why := append(whys(blind(ti, t)), st.impliedReasons(t)...)
 			if len(why) == 0 && st.hold != "" {
 				why = []string{st.hold}

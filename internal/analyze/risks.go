@@ -21,12 +21,12 @@ type danger struct {
 // entry is asked of the entry's own requests, each with the index of the tuple
 // that reaches it: a wildcard is unobservable as a whole although it reaches
 // requests that are always logged.
-func dangers(st *grantState, blind func(ti int, t tuple) []string) []danger {
+func dangers(st *grantState, memo risk.Memo, blind func(ti int, t tuple) []string) []danger {
 	out := make([]danger, len(st.tuples))
 	for ti, t := range st.tuples {
 		d := &out[ti]
 		p := rbac.Permission{Verb: t.verb, APIGroup: t.apiGroup, Resource: t.resource, NonResourceURL: t.url}
-		for _, m := range risk.Reached(p, st.grant.Binding, len(st.grant.Rule.ResourceNames) > 0) {
+		for _, m := range memo.Reached(p, st.grant.Binding, len(st.grant.Rule.ResourceNames) > 0) {
 			d.reached = append(d.reached, m.Risk)
 			never, unknown := false, false
 			var why []string
