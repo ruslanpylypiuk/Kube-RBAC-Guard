@@ -44,18 +44,47 @@ func Exercised(part []Request, verb, apiGroup, resource string) bool {
 // most dangerous first. named tells whether its rule lists resourceNames. A
 // permission that reaches full-control reaches that alone.
 func Reached(p rbac.Permission, binding rbac.ObjectRef, named bool) []Match {
-	if p.NonResourceURL != "" {
+	return questionOf(p, binding, named).reached()
+}
+
+// Memo answers as Reached does and keeps the answers, which callers share and
+// must not change.
+type Memo map[question][]Match
+
+func (m Memo) Reached(p rbac.Permission, binding rbac.ObjectRef, named bool) []Match {
+	q := questionOf(p, binding, named)
+	out, ok := m[q]
+	if !ok {
+		out = q.reached()
+		m[q] = out
+	}
+	return out
+}
+
+// question is all that an answer of Reached depends on.
+type question struct {
+	verb, apiGroup, resource, url string
+	scope                         scope
+	named                         bool
+}
+
+func questionOf(p rbac.Permission, binding rbac.ObjectRef, named bool) question {
+	return question{p.Verb, p.APIGroup, p.Resource, p.NonResourceURL, scopeOf(binding), named}
+}
+
+func (q question) reached() []Match {
+	if q.url != "" {
 		return nil
 	}
 	// Without the rule's names: a request built here has none to match them.
-	rule := rbacv1.PolicyRule{Verbs: []string{p.Verb}, APIGroups: []string{p.APIGroup}, Resources: []string{p.Resource}}
+	rule := rbacv1.PolicyRule{Verbs: []string{q.verb}, APIGroups: []string{q.apiGroup}, Resources: []string{q.resource}}
 	var out []Match
 	for _, e := range catalogue {
 		reached := Match{Risk: rbac.Risk{ID: e.id}}
 		var requests []Request
 		for _, r := range e.rows {
-			level := r.at(binding)
-			if named && !e.keepNamed && level > 0 {
+			level := r.at(q.scope)
+			if q.named && !e.keepNamed && level > 0 {
 				level--
 			}
 			if level == 0 {
