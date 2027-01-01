@@ -81,6 +81,9 @@ func (p *Prepared) With(exceptions []rbac.Exception) Result {
 				}
 			}
 		}
+		if res.Findings == nil { // stays nil without a finding
+			res.Findings = make([]rbac.Finding, 0, len(states)-gi)
+		}
 		res.Findings = append(res.Findings, f)
 	}
 	res.Removals, res.Excluded, res.ManagedBindings = removals(states, ps.groupsOf, ps.bootstrap, p.opts)
