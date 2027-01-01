@@ -20,12 +20,14 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"weak"
 
 	"golang.org/x/sync/singleflight"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -145,12 +147,16 @@ type useKey struct {
 	ruleIndex int
 }
 
+func ruleUse(g rbac.Grant, observed []rbac.Observed) RuleUse {
+	return RuleUse{Subject: g.Subject, Binding: g.Binding, RuleIndex: g.RuleIndex, Observed: observed}
+}
+
 // ruleUses lists what each rule allowed, for the rules keep accepts.
 func ruleUses(res analyze.Result, keep func(rbac.Grant) bool) []RuleUse {
 	var out []RuleUse
 	for _, f := range res.Findings {
 		if len(f.Observed) > 0 && keep(f.Grant) {
-			out = append(out, RuleUse{Subject: f.Grant.Subject, Binding: f.Grant.Binding, RuleIndex: f.Grant.RuleIndex, Observed: f.Observed})
+			out = append(out, ruleUse(f.Grant, f.Observed))
 		}
 	}
 	return out
@@ -174,8 +180,6 @@ func shown(res analyze.Result, earlier []RuleUse) func(rbac.Grant) bool {
 			slices.Contains(r.APIGroups, "*") || slices.Contains(r.NonResourceURLs, "*")
 	}
 }
-
-func all(rbac.Grant) bool { return true }
 
 // Length is a named length the API accepts.
 type Length struct {
@@ -336,7 +340,39 @@ func (l *Loader) tell(others []string) {
 func (in Inputs) View(idle time.Duration) View { return in.view(idle, nil) }
 
 // view derives the view, which proposes nothing when held is set.
-func (in Inputs) view(idle time.Duration, held *Held) (v View) {
+func (in Inputs) view(idle time.Duration, held *Held) View {
+	return in.viewOf(in.analyze(idle, held), held)
+}
+
+// analysis is what a view rests on beside its exceptions, its date and its
+// warning: most of the work of deriving it.
+type analysis struct {
+	*analyze.Prepared
+	earlier []RuleUse
+}
+
+// analyze does the analysis of a view, nil while no request is counted.
+func (in Inputs) analyze(idle time.Duration, held *Held) *analysis {
+	if in.Window.EventsCounted == 0 {
+		return nil
+	}
+	var hold []string
+	if held != nil {
+		hold = held.Reasons
+	}
+	usage, older, window := analyze.Recent(in.Usage, in.Window, idle)
+	a := &analysis{Prepared: analyze.Prepare(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Idle: idle, Hold: hold, Dates: in.Dates, Workloads: in.Workloads})}
+	if len(older) > 0 {
+		for _, u := range analyze.Uses(in.Snapshot, older) {
+			a.earlier = append(a.earlier, ruleUse(u.Grant, u.Observed))
+		}
+	}
+	return a
+}
+
+// viewOf derives the view from a, the analysis of in for the same threshold and
+// held.
+func (in Inputs) viewOf(a *analysis, held *Held) (v View) {
 	v = View{Workloads: nodes(in.Workloads.Items), WorkloadsRead: in.Workloads.PodsRead(), Coverage: coverage(in.Window), GeneratedAt: in.At,
 		IdlePresets: idleList, DefaultIdle: defaultIdle(in.Window), ExceptionDurations: durationList}
 	defer func() {
@@ -350,24 +386,17 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 		}
 		v.Report.Warnings = slices.Insert(v.Report.Warnings, at, in.Warning)
 	}()
-	if in.Window.EventsCounted == 0 {
+	if a == nil {
 		v.Report = report.Build(analyze.Result{Window: in.Window}, in.At)
 		v.Unusable = report.NothingCounted(in.Window)
 		v.OtherClusters = in.OtherClusters
 		return v
 	}
-	var hold []string
-	if held != nil {
-		hold, v.Held = held.Reasons, held
-	}
-	usage, older, window := analyze.Recent(in.Usage, in.Window, idle)
-	res := analyze.Analyze(in.Snapshot, usage, window, analyze.Options{IncludeSystem: true, Exceptions: rbac.ActiveExceptions(in.Exceptions, in.At), Idle: idle, Hold: hold, Dates: in.Dates, Workloads: in.Workloads})
+	v.Held, v.Earlier = held, a.earlier
+	res := a.With(in.inForce())
 	v.Report = report.Build(res, in.At)
 	markSystem(v.Report.Subjects)
-	v.DataLoss = report.DataLoss(window)
-	if len(older) > 0 {
-		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true, Dates: in.Dates}), all)
-	}
+	v.DataLoss = report.DataLoss(res.Window)
 	v.Used = ruleUses(res, shown(res, v.Earlier))
 	return v
 }
@@ -393,8 +422,8 @@ const (
 	csp         = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 )
 
-// idleList holds the thresholds GET /api/v1/view?idle= accepts. The list is
-// fixed, so the cache holds at most one view per preset.
+// idleList holds the thresholds GET /api/v1/view?idle= accepts, beside
+// autoPreset. The list is fixed, so the cache holds at most one view per preset.
 var (
 	idleList    = []Length{{"3d", 3 * 24 * 3600}, {"7d", 7 * 24 * 3600}, {"30d", 30 * 24 * 3600}}
 	idlePresets = lengths(idleList)
@@ -404,6 +433,10 @@ var (
 // regular cadence, so 3 days flags them and a month delays every finding by
 // a month.
 const week = "7d"
+
+// autoPreset asks GET /api/v1/view for the view of its own DefaultIdle, which a
+// page that has read none yet does not know.
+const autoPreset = "auto"
 
 // defaultIdle is a week once the log covers one. Until then it is the whole
 // window: a week would call nothing unused.
@@ -437,7 +470,7 @@ type Config struct {
 // that concurrent requests share. Once a read has succeeded no request waits
 // for another: a refresh runs in the background while the views it replaces
 // are served. An exception write rereads only the exceptions and drops the
-// views derived before it.
+// views derived before it, but not the analysis the last one rests on.
 type Server struct {
 	Config
 	// Cluster is the served cluster, the only one ?cluster= may name.
@@ -451,6 +484,11 @@ type Server struct {
 	flight singleflight.Group
 	mu     sync.Mutex
 	cur    *inputs
+	// kept is the last analysis, which drop forgets when it has lain unused.
+	kept *kept
+	drop *time.Timer
+	// reads numbers the data read, for inputs.data.
+	reads uint64
 	// refreshing is set while a read runs in the background; bg tracks it.
 	refreshing bool
 	bg         sync.WaitGroup
@@ -465,9 +503,30 @@ type body struct {
 	gzTag, rawTag string
 }
 
+// derived is a view as it is served and, for the default preset, as the
+// overview counts it.
+type derived struct {
+	body
+	count *count
+}
+
+// keepFor is how long an analysis that no view asks for is kept. It is for
+// someone who sets one exception after another, and is large on a large cluster.
+const keepFor = 10 * time.Minute
+
+// kept is the analysis for preset of inputs whose data is data.
+type kept struct {
+	*analysis
+	preset string
+	data   uint64
+}
+
 // inputs are the current Inputs and the views derived from them so far.
 type inputs struct {
 	in Inputs
+	// data is the same for inputs that sameData holds for, so that the analysis
+	// of one is that of the other.
+	data uint64
 	// readAt is when RBAC was last read from the API: when a read last
 	// succeeded, or for stored RBAC when its collector last checked it, by the
 	// database's clock. A read that finds nothing changed keeps in, its date
@@ -483,13 +542,11 @@ type inputs struct {
 	expires time.Time
 	// gen is how many exception writes there were before the read.
 	gen uint64
-	// sum identifies what the views derive from, so a read of unchanged
-	// data keeps them, their date and their entity tags.
-	sum [sha256.Size]byte
 	// failing is when reads began to fail while in is kept.
 	failing time.Time
-	// views are keyed by preset, and a held view by preset and heldKey.
-	views map[string]body
+	// views are keyed by preset, and a held view by preset and heldKey. A read
+	// of unchanged data keeps them, their date and their entity tags.
+	views map[string]derived
 }
 
 // date sets when RBAC was read from the API: now, unless in holds RBAC that
@@ -674,8 +731,8 @@ func headers(mode string, readOnly bool, next http.Handler) http.Handler {
 
 func (s *Server) serveView(w http.ResponseWriter, r *http.Request) {
 	preset := r.URL.Query().Get("idle")
-	if _, ok := idlePresets[preset]; preset != "" && !ok {
-		jsonError(w, http.StatusBadRequest, "idle must be one of "+names(idleList))
+	if _, ok := idlePresets[preset]; preset != "" && preset != autoPreset && !ok {
+		jsonError(w, http.StatusBadRequest, "idle must be one of "+names(idleList)+", "+autoPreset)
 		return
 	}
 	b, err := s.view(r.Context(), preset)
@@ -789,45 +846,95 @@ func acceptsGzip(header string) bool {
 }
 
 // view returns the cached body for an idle preset, deriving it when it is
-// missing. A request that gives up stops waiting but does not cancel the
-// shared computation.
+// missing. autoPreset is the default one of the inputs.
 func (s *Server) view(ctx context.Context, preset string) (body, error) {
 	cur, err := s.inputs(ctx)
 	if err != nil {
 		return body{}, err
 	}
-	held := s.held(cur, s.Now())
+	if preset == autoPreset {
+		preset = defaultIdle(cur.in.Window)
+	}
+	d, err := s.derive(ctx, cur, preset, s.held(cur, s.Now()))
+	return d.body, err
+}
+
+// derive returns the view of cur for a preset, from the cache if it is there. A
+// request that gives up stops waiting but does not cancel the shared
+// computation.
+func (s *Server) derive(ctx context.Context, cur *inputs, preset string, held *Held) (derived, error) {
 	key := preset
 	if held != nil {
 		key += heldKey
 	}
 	s.mu.Lock()
-	b := cur.views[key]
+	d, ok := cur.views[key]
 	s.mu.Unlock()
-	if b.gz != nil {
-		return b, nil
+	if ok {
+		return d, nil
 	}
 	// One derivation per view of these inputs: the key holds their address,
 	// which no other inputs can take while the computation holds them.
 	ch := s.flight.DoChan(fmt.Sprintf("view %s %p", key, cur), func() (any, error) {
-		b, err := encode(cur.in.view(idlePresets[preset], held))
+		v := cur.in.viewOf(s.analysis(cur, preset, held), held)
+		b, err := encode(v)
 		if err != nil {
-			return body{}, err
+			return derived{}, err
+		}
+		d := derived{body: b}
+		if preset == v.DefaultIdle {
+			n := v.count()
+			d.count = &n
 		}
 		s.mu.Lock()
-		cur.views[key] = b
+		cur.views[key] = d
 		s.mu.Unlock()
-		return b, nil
+		return d, nil
 	})
 	select {
 	case res := <-ch:
 		if res.Err != nil {
-			return body{}, res.Err
+			return derived{}, res.Err
 		}
-		return res.Val.(body), nil
+		return res.Val.(derived), nil
 	case <-ctx.Done():
-		return body{}, ctx.Err()
+		return derived{}, ctx.Err()
 	}
+}
+
+// analysis is the analysis of cur for a preset, the kept one if it is that. One
+// at a time is kept, and only where an exception may be written. A held view
+// proposes nothing, so nobody excepts from it, and its analysis is not kept.
+func (s *Server) analysis(cur *inputs, preset string, held *Held) *analysis {
+	if held != nil || s.ReadOnly {
+		return cur.in.analyze(idlePresets[preset], held)
+	}
+	s.mu.Lock()
+	k := s.kept
+	if k == nil || k.data != cur.data || k.preset != preset {
+		k, s.kept = nil, nil // before the next one is made, so that memory never holds two
+	}
+	s.mu.Unlock()
+	if k == nil {
+		k = &kept{analysis: cur.in.analyze(idlePresets[preset], nil), preset: preset, data: cur.data}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kept = k
+	if s.drop != nil {
+		s.drop.Reset(keepFor)
+		return k.analysis
+	}
+	// The timer holds no cluster that a fleet has dropped from memory.
+	server := weak.Make(s)
+	s.drop = time.AfterFunc(keepFor, func() {
+		if s := server.Value(); s != nil {
+			s.mu.Lock()
+			s.kept = nil
+			s.mu.Unlock()
+		}
+	})
+	return k.analysis
 }
 
 // inputs returns the inputs to derive a view from. Once a read has
@@ -958,16 +1065,19 @@ func (s *Server) read() (any, error) {
 	defer cancel()
 	in, err := s.Fetch(ctx)
 	now := s.Now()
-	var sum [sha256.Size]byte
-	if err == nil {
-		sum = digest(in)
-	} else {
+	s.mu.Lock()
+	cur := s.cur
+	s.mu.Unlock()
+	good := cur != nil && cur.err == nil
+	// Outside the lock, for it takes a while. Only another read changes the
+	// data, and there is none at the same time.
+	same := err == nil && good && sameData(cur.in, in)
+	if err != nil {
 		s.Logf("view: %v", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.cur
-	good := cur != nil && cur.err == nil
+	cur = s.cur
 	switch {
 	case err != nil && !good:
 		s.cur = &inputs{err: err, expires: now.Add(retry), gen: gen}
@@ -983,7 +1093,7 @@ func (s *Server) read() (any, error) {
 			what, report.Stamp(kept.failing), why, report.Stamp(cur.in.At), analyze.Short(retry))
 		if warning != cur.in.Warning {
 			kept.in.Warning = warning
-			kept.sum, kept.views = digest(kept.in), map[string]body{}
+			kept.views = map[string]derived{}
 		}
 		s.cur = &kept
 		return s.cur, nil
@@ -992,7 +1102,7 @@ func (s *Server) read() (any, error) {
 	if in.Window.EventsCounted == 0 && soon.Before(expires) {
 		expires = soon
 	}
-	next := &inputs{in: in, gen: gen, sum: sum, views: map[string]body{}}
+	next := &inputs{in: in, gen: gen, views: map[string]derived{}}
 	next.date(now)
 	// Stored RBAC may pass its limit before the refresh is due, or have passed
 	// it already. It is read again then: its collector may have stored it anew.
@@ -1002,7 +1112,13 @@ func (s *Server) read() (any, error) {
 		}
 	}
 	next.expires = expires
-	if good && cur.sum == sum && sum != ([sha256.Size]byte{}) {
+	if same {
+		next.data = cur.data
+	} else {
+		s.reads++
+		next.data = s.reads
+	}
+	if same && cur.in.Warning == "" && reflect.DeepEqual(cur.in.inForce(), in.inForce()) {
 		next.in, next.gen = cur.in, max(cur.gen, gen)
 		for key, b := range cur.views {
 			if !strings.HasSuffix(key, heldKey) {
@@ -1038,27 +1154,27 @@ func (s *Server) rereadExceptions(gen uint64) (any, error) {
 	}
 	next := *cur
 	next.in.Exceptions, next.in.At, next.gen = exceptions, now.UTC(), gen
-	next.sum, next.views = digest(next.in), map[string]body{}
+	next.views = map[string]derived{}
 	s.cur = &next
 	return s.cur, nil
 }
 
-// digest identifies what the views of in derive from: all of it but the
-// times it was read and its RBAC checked, with only the exceptions in force
-// then. Zero means it could not be taken.
-func digest(in Inputs) [sha256.Size]byte {
-	in.Exceptions = rbac.ActiveExceptions(in.Exceptions, in.At)
-	in.At, in.CheckedAt, in.Age = time.Time{}, time.Time{}, 0
-	if in.Dates != nil {
-		dates := *in.Dates
-		dates.CheckedAt = time.Time{}
-		in.Dates = &dates
+// inForce are the exceptions in force when in was read.
+func (in Inputs) inForce() []rbac.Exception { return rbac.ActiveExceptions(in.Exceptions, in.At) }
+
+// sameData reports whether a and b hold the same but for their exceptions,
+// their warning, and the times they were read and their RBAC checked.
+func sameData(a, b Inputs) bool {
+	for _, in := range []*Inputs{&a, &b} {
+		in.Exceptions, in.Warning, in.At, in.CheckedAt, in.Age = nil, "", time.Time{}, time.Time{}, 0
+		if in.Dates != nil {
+			dates := *in.Dates
+			dates.CheckedAt = time.Time{}
+			in.Dates = &dates
+		}
 	}
-	h := sha256.New()
-	if err := json.NewEncoder(h).Encode(in); err != nil {
-		return [sha256.Size]byte{}
-	}
-	return [sha256.Size]byte(h.Sum(nil))
+	// any request since changes the window, the least of it
+	return reflect.DeepEqual(a.Window, b.Window) && reflect.DeepEqual(a, b)
 }
 
 func encode(v View) (body, error) {
