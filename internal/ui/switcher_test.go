@@ -97,8 +97,8 @@ globalThis.fetch = async url => { asked = url; return new Response('{}', { heade
 const D = await import(`+moduleURL(t, "data.js")+`);
 const res = [];
 for (const [all, hash, idle, cluster] of [
-  [false, '', '7d', ''], [false, '#idle=all&cluster=a', '', ''], [false, '#idle=3d', '3d', ''],
-  [true, '', '7d', null], [true, '#cluster=prod%2Feu%26x', '7d', 'prod/eu&x'], [true, '#cluster=a&idle=all', '', 'a']]) {
+  [false, '', 'auto', ''], [false, '#idle=all&cluster=a', '', ''], [false, '#idle=3d', '3d', ''],
+  [true, '', 'auto', null], [true, '#cluster=prod%2Feu%26x', 'auto', 'prod/eu&x'], [true, '#cluster=a&idle=all', '', 'a']]) {
   const links = [];
   globalThis.document = { documentElement: { dataset: all ? { allClusters: '' } : {} }, createElement: () => ({}), head: { append: l => links.push(l) } };
   globalThis.location = { hash };
@@ -108,8 +108,8 @@ for (const [all, hash, idle, cluster] of [
 }
 out(res);`, &got)
 	// the overview's files are for a page of every cluster only
-	for i, want := range [][2]string{{"api/v1/view?idle=7d"}, {"api/v1/view"}, {"api/v1/view?idle=3d"}, {"api/v1/clusters", "fleet.css fleet.js"},
-		{"api/v1/view?idle=7d&cluster=prod%2Feu%26x", "fleet.css"}, {"api/v1/view?cluster=a", "fleet.css"}} {
+	for i, want := range [][2]string{{"api/v1/view?idle=auto"}, {"api/v1/view"}, {"api/v1/view?idle=3d"}, {"api/v1/clusters", "fleet.css fleet.js"},
+		{"api/v1/view?idle=auto&cluster=prod%2Feu%26x", "fleet.css"}, {"api/v1/view?cluster=a", "fleet.css"}} {
 		if i >= len(got) || got[i] != [3]string{want[0], want[0], want[1]} {
 			t.Errorf("case %d: preloaded, asked and loaded beside it %q, want %q", i, got, want)
 		}

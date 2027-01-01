@@ -169,7 +169,9 @@ A view is the report plus the workloads behind each ServiceAccount, for one idle
 - Views are cached as gzipped JSON, one per preset (`Server.view`).
 - Concurrent requests for the same thing share one computation (`singleflight`).
 - A refresh runs in the background while the previous views are still served. Once a read has succeeded, no request waits for another.
-- A read that finds nothing changed keeps the views and their entity tags, so a browser gets `304` (`inputs.sum`). The time of the collector's last read moves with every read, and is not part of that comparison.
+- A read that finds nothing changed keeps the views and their entity tags, so a browser gets `304` (`sameData`). The time of the collector's last read moves with every read, and is not part of that comparison.
+- An exception moves a permission from `Unused` to `Excepted` and changes no other verdict. So the analysis without exceptions (`analyze.Prepare`) is made once, and each list of exceptions is applied to it (`Prepared.With`). The server keeps the last analysis until no view has asked for it for 10 minutes (`keepFor`), so the view after a saved exception skips most of the work. `TestPreparedIsAnalyze` compares the two steps with `Analyze`.
+- It is large, so one is kept and not one per preset. None is kept for a held view or with `--read-only`, where nobody can save an exception.
 
 ### Stale data is held, not hidden
 
@@ -201,7 +203,8 @@ With `--all-clusters` the page opens on one card per cluster: the clusters that 
 - **A summary counts the cluster's default view,** so a card agrees with the header of the map it opens. The server decides what that view is: `defaultIdle` in the view is the threshold it opens on, and `system` on a subject is what the page hides until asked. The page counts the lists it draws, for either position of its switch. `TestSummaryEqualsThePagesCounts` runs the page's own model on 62 views and compares.
 - **A held cluster has no removal counts.** `summary.removals` is absent, and the card shows the cluster's age and why nothing is proposed. The dangerous grants are still counted. From the first list that calls a cluster held, a summary counted before that is no longer sent. Neither is one counted before the latest exception was written, or from RBAC that has passed `--max-rbac-age`.
 - **Summaries are counted in the background,** one cluster at a time, when a list is asked for and one is missing or older than `--refresh`. `counting` is set until all are up to date, and the page asks again soon. No list waits for a count, and nothing is counted while no page asks.
-- **A count takes no place in memory** from the clusters someone has open. A cluster with a place is counted from what its views show. Any other is read for the count alone.
+- **A count takes no place in memory** from the clusters someone has open. A cluster with a place is counted from its default view, which is cached for the map. Any other is read for the count alone.
+- **The switcher asks for the list without summaries** (`?summaries=false`), and only when it is opened. Such a list counts nothing.
 
 A card has one of these states, in the order the cards come.
 
@@ -220,6 +223,8 @@ A card has one of these states, in the order the cards come.
 
 The page offers 3, 7, and 30 days. A preset narrows the window to that much covered time before its end ([How readers narrow the window](window.md#how-readers-narrow-the-window)). The list is fixed (`idleList`), so the cache holds at most one view per preset and a client cannot make the server compute views without bound.
 
+`idle=auto` is the preset named in the view's `defaultIdle`: a week, or the whole window while the log is shorter. A page whose link names no threshold asks for that, so it needs one request however short the log is.
+
 ### Permissions too new to judge
 
 A permission added inside the window reads `Unobservable`, with the date in `heldSince` ([When a grant last changed](verdicts.md#when-a-grant-last-changed)). The page shows that this doubt ends, and when. All of it is made in the browser from the report in the view.
@@ -236,8 +241,8 @@ While the report has `dating` and something reads `Unused`, a strip under the he
 
 | Route | Does |
 |---|---|
-| `GET /api/v1/clusters` | The clusters served, with both ages, why one is held, and with `--all-clusters` each one's `summary` |
-| `GET /api/v1/view?idle=` | The view for a preset |
+| `GET /api/v1/clusters` | The clusters served, with both ages, why one is held, and with `--all-clusters` each one's `summary`, unless `summaries=false` |
+| `GET /api/v1/view?idle=` | The view for a preset, or for the default one with `auto` |
 | `GET /api/v1/plan?subject=&idle=` | A generated plan as a YAML download ([`plan.go`](../../internal/ui/plan.go)). `409` when held or when nothing was counted, `422` when the plan is skipped |
 | `GET /api/v1/exceptions` | Active exceptions |
 | `POST /api/v1/exceptions` | Adds one exception, or a batch |

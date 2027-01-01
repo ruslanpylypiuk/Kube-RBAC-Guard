@@ -216,6 +216,9 @@ func (f *Fleet) server(name string) *Server {
 	return s
 }
 
+// serveClusters answers GET /api/v1/clusters with every cluster. With
+// ?summaries=false it leaves the summaries out and counts none, which takes a
+// view of each cluster: the switcher needs only the names and the ages.
 func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
 	infos, err := f.infos(r.Context())
 	if err != nil {
@@ -233,7 +236,9 @@ func (f *Fleet) serveClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Clusters[n] = f.listing(i, held)
 	}
-	out.Counting = f.addSummaries(out.Clusters, now)
+	if r.URL.Query().Get("summaries") != "false" {
+		out.Counting = f.addSummaries(out.Clusters, now)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

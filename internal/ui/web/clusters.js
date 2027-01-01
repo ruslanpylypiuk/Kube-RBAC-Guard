@@ -35,14 +35,13 @@ export function mountSwitcher(popover, current, open) {
   // read again on every opening: the ages are as old as the answer
   async function refresh() {
     try {
-      const { clusters } = await loadClusters();
+      const { clusters } = await loadClusters(false);
       rows = () => clusterRows(clusters, current());
     } catch (err) {
       rows = () => `<li class="none">${esc(err.message || err)}</li>`;
     }
     list.update();
   }
-  refresh();
   box.addEventListener('click', e => {
     const item = e.target.closest('[data-cluster]');
     if (!item) return;
