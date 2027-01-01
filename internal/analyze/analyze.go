@@ -94,6 +94,9 @@ type Result struct {
 	// Risks lists the dangerous permissions. They follow from the verdicts
 	// and change none.
 	Risks rbac.Risks
+	// Confined are the cluster-wide bindings that a plan narrows to some
+	// namespaces.
+	Confined []Confined
 	// Unbound are the subjects with recorded usage that no binding names,
 	// directly or by a group they were seen in: a sign that the snapshot
 	// and the usage come from different clusters.
@@ -662,6 +665,7 @@ func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) R
 		}
 	}
 	res.Unbound = unbound(states, usage, groupsOf)
+	res.Confined = ps.confined()
 	res.Removals, res.Excluded, res.ManagedBindings = removals(states, groupsOf, bootstrap, opts)
 	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
 	res.Risks.Catalogue = describe(res)
