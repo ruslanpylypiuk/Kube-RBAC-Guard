@@ -409,6 +409,18 @@ func TestClusterList(t *testing.T) {
 	}
 }
 
+// The list tells where a log came from without the path of its file, which is
+// of the collector's host.
+func TestClusterListLeavesOutPaths(t *testing.T) {
+	ft := newFleet(t, "a")
+	stored := `["eks:us-west-2//aws/eks/demo/cluster","file:/var/log/kubernetes/audit/audit.log","file:audit.log","webhook"]`
+	ft.exec(t, `UPDATE windows SET sources = ?`, stored)
+	want := []string{"eks:us-west-2//aws/eks/demo/cluster", "file:audit.log", "file:audit.log", "webhook"}
+	if got := ft.list(t)["a"].Sources; !slices.Equal(got, want) {
+		t.Errorf("sources %q, want %q", got, want)
+	}
+}
+
 // Before the collector has created the database there is no cluster to list,
 // and none to ask for. A database that cannot be read is a failure.
 func TestFleetWithoutADatabase(t *testing.T) {
