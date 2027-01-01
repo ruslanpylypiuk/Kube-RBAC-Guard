@@ -2,6 +2,8 @@
 package report
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -573,10 +575,41 @@ func stamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
+// WriteJSON writes r as indented JSON. It encodes one subject at a time: they
+// are nearly all of a large report, and json.Encoder would hold the whole
+// document twice, compact and indented.
 func WriteJSON(w io.Writer, r Report) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(r)
+	subjects := r.Subjects
+	if len(subjects) > 0 {
+		r.Subjects = nil
+	}
+	head, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	var tail []byte
+	if len(subjects) > 0 {
+		// JSON escapes a newline inside a string, so only the report's own
+		// field matches.
+		head, tail, _ = bytes.Cut(head, []byte("\n  \"subjects\": null"))
+	}
+	if _, err := w.Write(head); err != nil {
+		return err
+	}
+	bw := bufio.NewWriterSize(w, 64<<10)
+	before, after := "\n  \"subjects\": [", ""
+	for _, s := range subjects {
+		b, err := json.MarshalIndent(s, "    ", "  ")
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(bw, "%s\n    %s", before, b); err != nil {
+			return err
+		}
+		before, after = ",", "\n  ]"
+	}
+	fmt.Fprintf(bw, "%s%s\n", after, tail)
+	return bw.Flush()
 }
 
 // FormatRule renders a rule as "verbs on resources", for example
