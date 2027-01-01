@@ -16,6 +16,7 @@ What changed for the people who run KubeRBACGuard, newest release first. Each re
 - In the web UI, a namespace drawn as a bubble counts its ServiceAccounts without pods, in its dots and its text. Its ring and its danger mark already counted them.
 - In the web UI, a click on a node under a hovered access chain reaches the node, and closing the panel opens no chain. In a narrow window the footer no longer covers the names of the last bubbles.
 - In the web UI, the reasons in the Dangerous list and the panel write times and lengths as the rest of the page does, "13 days" in place of `312h57m`.
+- `generate --all` on a large cluster took minutes of CPU, because every plan searched all of the cluster's bindings again. With 100,000 grants and 10,000 ServiceAccounts it now takes seconds. `generate --subject` and the plan in the web UI analyze only the bindings that reach the identity, and the UI keeps a plan until an exception or the cluster's data changes. The plans are the same, byte for byte.
 
 ## 0.5.0 (2026-12-31)
 
