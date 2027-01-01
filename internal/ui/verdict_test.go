@@ -328,17 +328,17 @@ const binding = { binding: { kind: 'RoleBinding', name: 'b' }, role: { kind: 'Ro
   { rule: { resourceNames: ['b', 'a'] }, permissions: [p('get', 'Unused', high), p('update', 'Used', { count: 1 })] },
   { rule: { resourceNames: ['a', 'b'] }, permissions: [p('update', 'Used', { count: 2 })] },
   { rule: {}, permissions: [p('get', 'Unused', high), p('list', 'Used', { count: 1 })] },
-  { rule: {}, permissions: [p('get', 'Unobservable'), p('list', 'Excepted', { exception: 'e' })] },
+  { rule: {}, permissions: [p('get', 'Unobservable', high), p('list', 'Excepted', { exception: 'e', ...high })] },
   { rule: {}, permissions: [p('get', 'SomethingNew')] } ] };
-out(M.groupRows(binding).map(r => [r.only ? '[' + r.only + ']' : '-', ...r.verbs.map(v => v.verb + ':' + v.verdict + (v.count ? v.count : '') + (v.danger ? '!' : '') + v.refs.map(x => '@' + x.join('.')).join(''))].join(' ')));`, &got)
-	want := []string{"[tls] get:Used5", "[a,b] get:Unused!@1.0 update:Used3", "- get:Unused!@3.0 list:Used1", "- get:Unobservable list:Excepted", "- get:SomethingNew"}
+out(M.groupRows(binding).map(r => [r.only ? '[' + r.only + ']' : '-', ...r.verbs.map(v => v.verb + ':' + v.verdict + (v.count ? v.count : '') + (v.danger ? '!' : '') + (v.risky ? '?' : '') + v.refs.map(x => '@' + x.join('.')).join(''))].join(' ')));`, &got)
+	want := []string{"[tls] get:Used5", "[a,b] get:Unused!@1.0 update:Used3", "- get:Unused!@3.0 list:Used1", "- get:Unobservable? list:Excepted?", "- get:SomethingNew"}
 	if !slices.Equal(got, want) {
 		t.Errorf("rows\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// The chain names the objects a rule is limited to, shows every unused verb
-// where there is room, and puts the look of the worst verb it hides on the
+// The chain names the objects a rule is limited to, shows every unused or
+// dangerous verb where there is room, and puts the look of the worst verb it hides on the
 // count of them, past the last column.
 func TestChainShowsWhatIsUnused(t *testing.T) {
 	type chip struct {
@@ -357,7 +357,7 @@ func TestChainShowsWhatIsUnused(t *testing.T) {
 		Names  chain
 		Widths map[string]chain
 		Held   chain
-		Hidden chain
+		Hidden []chain
 	}
 	view := verdictInputs(14 * day).View(7 * day)
 	stale := verdictInputs(14*day).view(7*day, &Held{RBACReadAt: t0, WindowEnd: t0, Reasons: []string{"why"}, StaleRBAC: true})
@@ -365,8 +365,9 @@ func TestChainShowsWhatIsUnused(t *testing.T) {
 for (let W = 400; W <= 2000; W += 100) for (const pinned of [false, true]) widths[W + (pinned ? ' pinned' : '')] = chainOf(m, 'verbs', W, pinned);
 // a role with more rows than the chain shows, the last of them unused and dangerous
 const many = m.nodes.find(n => n.name === 'names'), rule = (resource, verdict, risk) => ({ ruleIndex: 0, rule: {}, permissions: [{ verb: 'get', apiGroup: resource, resource, verdict, count: 1, risk }] });
-const hidden = { ...m, nodes: m.nodes.map(n => n !== many ? n : { ...n, subject: { ...n.subject, bindings: [{ ...n.subject.bindings[0], rules: [...Array(30).keys()].map(i => rule('r' + i, 'Used')).concat(rule('last', 'Unused', { level: 'High', id: 'exec' })) }] } }) };
-out({ names: chainOf(m, 'names', 1600), widths, held: chainOf(M.buildModel(view[1], '7d'), 'verbs', 1600), hidden: chainOf(hidden, 'names', 1600) });`, &got)
+const hidden = (verdict, level) => ({ ...m, nodes: m.nodes.map(n => n !== many ? n : { ...n, subject: { ...n.subject, bindings: [{ ...n.subject.bindings[0], rules: [...Array(30).keys()].map(i => rule('r' + i, 'Used')).concat(rule('last', verdict, { level, id: 'exec' })) }] } }) });
+out({ names: chainOf(m, 'names', 1600), widths, held: chainOf(M.buildModel(view[1], '7d'), 'verbs', 1600), 
+  hidden: [['Unused', 'High'], ['Unobservable', 'High'], ['Excepted', 'Critical'], ['Unobservable', 'Medium'], ['Used', 'High']].map(how => chainOf(hidden(...how), 'names', 1600)) });`, &got)
 
 	var labels []string
 	for _, r := range got.Names.Rows {
@@ -400,13 +401,15 @@ out({ names: chainOf(m, 'names', 1600), widths, held: chainOf(M.buildModel(view[
 				last = max(last, ch.X)
 			}
 		}
-		// watch, update, delete and deletecollection
+		// watch, update, delete and deletecollection, and create, which the log cannot judge but is dangerous
 		switch {
-		case unused == 4:
+		case unused == 4 && !strings.Contains(rest.Title, "create"):
 			whole++
-			if rest.Text != "" && strings.Contains(rest.Cls, "unused") {
+			if rest.Text != "" && (rest.Cls != "rest" || rest.Title != "get, list, patch: used") {
 				t.Errorf("%s: %+v hides used verbs only", width, rest)
 			}
+		case unused == 4 && strings.Contains(rest.Cls, "review") && strings.Contains(rest.Title, "create: unobservable, dangerous"):
+			capped++
 		case !strings.Contains(rest.Cls, "unused") || !strings.Contains(rest.Title, ": unused"):
 			t.Errorf("%s: %d unused verbs shown, and the rest is %+v", width, unused, rest)
 		default:
@@ -422,8 +425,10 @@ out({ names: chainOf(m, 'names', 1600), widths, held: chainOf(M.buildModel(view[
 	if want := []string{"3 used", "5 not judged"}; !slices.Equal(got.Held.Sums, want) {
 		t.Errorf("a held chain's totals %q, want %q", got.Held.Sums, want)
 	}
-	if len(got.Hidden.More) != 1 || !strings.HasPrefix(got.Hidden.More[0], "more unused danger: +") {
-		t.Errorf("rows left to the panel, one of them dangerous: %q", got.Hidden.More)
+	for i, cls := range []string{"more unused danger", "more review", "more kept", "more", "more"} {
+		if more := got.Hidden[i].More; len(more) != 1 || !strings.HasPrefix(more[0], cls+": +") {
+			t.Errorf("rows left to the panel, the last of them dangerous: %q, want %q", more, cls)
+		}
 	}
 }
 

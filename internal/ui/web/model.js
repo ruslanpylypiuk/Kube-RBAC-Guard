@@ -116,6 +116,8 @@ export function newText({ by, at }, model, when, now = Date.now()) {
 /* What marks a permission as dangerous: its High or Critical risk, when nobody uses it and the operator can remove it. */
 export const dangerOf = (p, managed = false, names = null) => p.risk && p.risk.level !== 'Medium' && verdictClass(p.verdict, managed) === 'unused'
   ? (names ? { ...p.risk, names } : p.risk) : null;
+/* Whether it is as dangerous, but not to remove: the log cannot tell, or an exception keeps it. */
+const stillDangerous = p => !!p.risk && p.risk.level !== 'Medium' && (p.verdict === 'Unobservable' || p.verdict === 'Excepted');
 /* What a danger gives, from the catalogue; a rule that names its objects (resourceNames) reaches only those. */
 export function dangerText(id, catalogue, names) {
   if (!(names && names.length)) return catalogue[id];
@@ -238,7 +240,7 @@ export function permissionsText(permissions, max = 3) {
 /* One row per set of resources that share an API group, the object names that limit them (only, null for every object) and
    the same verdict and danger for every verb. A verb that several rules grant with different verdicts puts its resource in
    more than one row, so that no verdict hides another. Each verb keeps refs, [rule, permission] indexes into the binding of
-   its never-used permissions, which are what excepting it covers, and its newOf. */
+   its never-used permissions, which are what excepting it covers, its newOf, and risky: whether it is stillDangerous. */
 export function groupRows(binding) {
   const managed = managedBinding(binding);
   const resources = new Map();
@@ -250,11 +252,12 @@ export function groupRows(binding) {
     let part = parts.find(fits);
     if (!part) parts.push(part = { group, name, only, verbs: new Map() });
     const seen = part.verbs.get(p.verb), refs = p.verdict === 'Unused' ? [[ri, pi]] : [];
-    const danger = dangerOf(p, managed, objects), fresh = newOf(p);
-    if (!seen) part.verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger, fresh });
+    const danger = dangerOf(p, managed, objects), fresh = newOf(p), risky = stillDangerous(p);
+    if (!seen) part.verbs.set(p.verb, { verb: p.verb, verdict: p.verdict, count: p.count || 0, exception: p.exception, refs, danger, fresh, risky });
     else {
       seen.count += p.count || 0;
       seen.refs = seen.refs.concat(refs);
+      seen.risky = seen.risky || risky;
       seen.fresh = seen.fresh && fresh && [seen.fresh, fresh].sort(byLatest)[0];
       if (danger && (!seen.danger || danger.level === 'Critical')) seen.danger = danger;
     }
@@ -265,7 +268,7 @@ export function groupRows(binding) {
     const signature = JSON.stringify([res.group, res.only, ...verbs.map(v => [v.verb, v.verdict, v.danger && v.danger.level, v.danger && v.danger.id, v.fresh])]);
     const row = rows.get(signature);
     if (!row) rows.set(signature, { group: res.group, names: [res.name], only: res.only, managed, verbs: verbs.map(v => ({ ...v })) });
-    else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); }); }
+    else { row.names.push(res.name); row.verbs.forEach((v, i) => { v.count += verbs[i].count; v.refs = v.refs.concat(verbs[i].refs); v.risky = v.risky || verbs[i].risky; }); }
   }
   return [...rows.values()];
 }

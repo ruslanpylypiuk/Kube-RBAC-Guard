@@ -21,7 +21,7 @@ const HL_PAD = 4.5;
 const MAX_ALIGNED = 340;
 // widths the chain may take, roomiest first; the first set that fits the window is used
 // via: whether a role's caption names its binding's kind, which its icon shows as well
-// chips: how many verbs a row may show; every unused one shows in any case, unless capped, as the sets after WHOLE are
+// chips: how many verbs a row may show; every unused or dangerous one shows in any case, unless capped, as the sets after WHOLE are
 const NARROW = { sa: 120, role: 120, resources: 140, via: false };
 const LIMITS = [{ sa: 190, role: 240, resources: 236, chips: 5, via: true }, { sa: 190, role: 200, resources: 208, chips: 5, via: true },
   { sa: 170, role: 170, resources: 180, chips: 4, via: true }, { ...NARROW, chips: 3 }, ...[7, 6, 5, 4, 3].map(chips => ({ ...NARROW, chips, capped: true }))];
@@ -69,20 +69,24 @@ function resourceLabel(row, max) {
 }
 
 /* What a row may not hide, the worst first: a count of hidden verbs or rows takes the look of the worst of them. */
-const WORST = ['danger', 'unused', 'excepted', 'unobs', 'managed', 'used'];
-const rankOf = (v, managed) => { const cls = verdictClass(v.verdict, managed); return WORST.indexOf(cls === 'unused' && v.danger ? 'danger' : cls); };
+const WORST = ['danger', 'unused', 'review', 'kept', 'excepted', 'unobs', 'managed', 'used'];
+const STATE = { danger: 'unused, dangerous', unused: 'unused', review: 'unobservable, dangerous', kept: 'excepted, dangerous', excepted: 'excepted', unobs: 'unobservable', managed: 'managed by Kubernetes', used: 'used' };
+const rankOf = (v, managed) => { const cls = verdictClass(v.verdict, managed);
+  return WORST.indexOf(cls === 'unused' && v.danger ? 'danger' : v.risky ? (cls === 'excepted' ? 'kept' : 'review') : cls); };
+// the first states, which a count may hide only for want of room
+const TOLD = WORST.indexOf('kept') + 1;
 const worstOf = rows => WORST[Math.min(...rows.flatMap(row => row.verbs.map(v => rankOf(v, row.managed))))];
-// the class and the mark of such a count; one that hides only used verbs has none
+// the class and the mark of such a count; one that hides only used verbs has none. The triangles are the map's
 const flag = worst => worst === 'danger' ? ' unused danger' : worst && worst !== 'used' ? ' ' + worst : '';
+const flagSvg = (worst, x, y) => ['danger', 'review', 'kept'].includes(worst) ? markSvg(worst === 'kept' ? 'danger-kept' : 'danger', x, y, 3.6) : markSvg(worst, x, y, 3);
 const verbText = verb => verb === '*' ? 'any verb' : verb;
-const STATE = { danger: 'unused, dangerous', unused: 'unused', excepted: 'excepted', unobs: 'unobservable', managed: 'managed by Kubernetes', used: 'used' };
 
-/* A chip per verb. Past limits.chips the used ones go first into a count after the last; an unused one goes there only
-   when capped. */
+/* A chip per verb. Past limits.chips the used ones go first into a count after the last; an unused or a dangerous one
+   goes there only when capped. */
 function chipsFor(row, { chips: max, capped }, unjudged) {
   const ranked = row.verbs.map((v, i) => ({ v, i, rank: rankOf(v, row.managed) })).sort((a, b) => a.rank - b.rank || a.i - b.i);
-  const unused = ranked.filter(r => r.rank <= WORST.indexOf('unused')).length;
-  const room = row.verbs.length <= max ? max : capped ? max - 1 : Math.max(max - 1, unused);
+  const told = ranked.filter(r => r.rank < TOLD).length;
+  const room = row.verbs.length <= max ? max : capped ? max - 1 : Math.max(max - 1, told);
   const shown = ranked.slice(0, room).sort((a, b) => a.i - b.i).map(r => r.v), hidden = ranked.slice(room);
   let x = 0;
   const chips = shown.map(v => {
@@ -97,7 +101,7 @@ function chipsFor(row, { chips: max, capped }, unjudged) {
   if (hidden.length) {
     const rest = `+${hidden.length}`, worst = WORST[hidden[0].rank], w = (flag(worst) ? DOT : 0) + tw(rest, F_CHIP);
     const title = WORST.map((state, rank) => [state, hidden.filter(r => r.rank === rank).map(r => verbText(r.v.verb))]).filter(([, verbs]) => verbs.length)
-      .map(([state, verbs]) => `${verbs.join(', ')}: ${state === 'unobs' && unjudged ? 'not judged' : STATE[state]}`).join('; ');
+      .map(([state, verbs]) => `${verbs.join(', ')}: ${unjudged ? STATE[state].replace('unobservable', 'not judged') : STATE[state]}`).join('; ');
     chips.push({ x: x + 2, w, verb: rest, count: '', cls: 'rest', worst, title });
     x += 2 + w + CHIP_GAP;
   }
@@ -137,10 +141,10 @@ function legendFor(t, unjudged) {
 }
 
 const moreRows = n => `+${plural(n, 'more row')} in the panel`;
-/* A count of what only the panel shows, marked when unused permissions are among it. */
-const alarming = worst => worst === 'danger' || worst === 'unused';
+/* A count of what only the panel shows, marked when unused or dangerous permissions are among it. */
+const alarming = worst => !!worst && WORST.indexOf(worst) < TOLD;
 const moreW = (text, worst) => tw(text, F_MORE) + (alarming(worst) ? DOT : 0);
-const moreSvg = (text, worst, x, y) => (alarming(worst) ? markSvg(worst, x + 3, y - 4, worst === 'danger' ? 3.6 : 3) : '')
+const moreSvg = (text, worst, x, y) => (alarming(worst) ? flagSvg(worst, x + 3, y - 4) : '')
   + `<text class="more${alarming(worst) ? flag(worst) : ''}" x="${f1(x + (alarming(worst) ? DOT : 0))}" y="${f1(y)}">${text}</text>`;
 
 /* Sizes of everything in the chain, before it is placed beside the node. room is the height it may take;
@@ -262,7 +266,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
   const reach = sp.r + 32;
   const fitsRight = c => sp.x + reach + c.w + EDGE <= viewW, fitsLeft = c => sp.x - reach - c.w >= EDGE;
   // planned only as far as needed: roomiest first, stopping at the first that fits beside the node, or else anywhere. One
-  // that hides unused verbs comes only after those
+  // that hides unused or dangerous verbs comes only after those
   const plans = [], words = { unusedLabel, unjudged }, planAt = i => plans[i] || (plans[i] = plan(node, bottom - top, LIMITS[i], words));
   const first = (fits, from, to) => { for (let i = from; i < to; i++) if (fits(planAt(i))) return planAt(i); };
   const roomiest = (beside, anywhere) => first(beside, 0, WHOLE) || first(anywhere, 0, WHOLE) || first(beside, WHOLE, LIMITS.length)
@@ -416,7 +420,7 @@ export function drawChain({ mapEl, chainEl }, node, L, pinned,
         const x = cx + chip.x;
         if (chip.cls === 'rest') {
           const marked = flag(chip.worst);
-          s += `<g class="c rest${marked}"><title>${esc(chip.title)}</title>${marked ? markSvg(chip.worst, x + 3, ry, chip.worst === 'danger' ? 3.6 : 3) : ''}`
+          s += `<g class="c rest${marked}"><title>${esc(chip.title)}</title>${marked ? flagSvg(chip.worst, x + 3, ry) : ''}`
             + `<text x="${f1(x + (marked ? DOT : 0))}" y="${f1(ry + 4.5)}">${esc(chip.verb)}</text></g>`;
           continue;
         }

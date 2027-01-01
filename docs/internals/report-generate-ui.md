@@ -225,7 +225,7 @@ The page offers 3, 7, and 30 days. A preset narrows the window to that much cove
 A shorter picture must never read as a better one. These rules are in `groupRows` and `model.confined` ([`model.js`](../../internal/ui/web/model.js)), `chipsFor` ([`chain.js`](../../internal/ui/web/chain.js)) and `summary` ([`panel.js`](../../internal/ui/web/panel.js)).
 
 - **Rules share a row in the chain** only if they have the same group, resource and `resourceNames`. Two rules that give one verb different verdicts stay apart, so neither verdict covers the other.
-- **Where the verbs of a row do not all fit,** the used ones are folded first. "+N" has the colour of the worst verdict behind it, and a ring if a dangerous verb is there.
+- **Where the verbs of a row do not all fit,** the used ones are folded first, and unused or dangerous ones only for want of room. "+N" has the mark of the worst that is behind it: a triangle for a dangerous verb.
 - **A rule that another one makes redundant** is not counted as narrowable, because no plan edits it. It is counted apart.
 - **A grant used in only some namespaces** is narrowed by the plan although nothing of it is unused. `confined` in the view names those ([`confined.go`](../../internal/analyze/confined.go)), and the panel says so. `TestConfinedGrantsAreWhatPlansNarrow` compares them with the plans.
 - **What a plan takes away beyond unused permissions** is in the plan dialog, above the YAML.
