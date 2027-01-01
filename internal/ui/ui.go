@@ -449,6 +449,7 @@ type Server struct {
 	Exceptions *Exceptions
 
 	flight singleflight.Group
+	plans  plans
 	mu     sync.Mutex
 	cur    *inputs
 	// refreshing is set while a read runs in the background; bg tracks it.

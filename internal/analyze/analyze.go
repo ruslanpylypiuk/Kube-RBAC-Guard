@@ -425,7 +425,9 @@ type pass struct {
 	usage  []rbac.Usage
 	states []*grantState
 	// applying holds, per usage, the grants that allowed it.
-	applying   [][]int
+	applying [][]int
+	// byUser are the indices of usage by username.
+	byUser     map[string][]int
 	groupsOf   map[string][]string
 	aggregated map[string]bool
 	bootstrap  map[rbac.ObjectRef]bool
@@ -443,7 +445,8 @@ type pass struct {
 	hold []string
 }
 
-func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *pass {
+// newPass analyses every grant, or with subjects those that reach one of them.
+func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options, subjects ...rbac.Subject) *pass {
 	grants := rbac.ExpandGrants(s)
 	aggregated := map[string]bool{}
 	bootstrap := map[rbac.ObjectRef]bool{}
@@ -498,12 +501,15 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 	policy := newPolicies(w, grants)
 	unread := Unvouched(w, opts.Idle)
 	doubts := newDoubts(opts.Workloads, w)
-	states := make([]*grantState, len(grants))
 	applying := make([][]int, len(usage))
 	bounded := make([]bool, len(usage))
 	for i, u := range usage {
 		bounded[i] = boundByItsGrants(u, grants)
 	}
+	if len(subjects) > 0 {
+		grants = reaching(subjects, grants, groupsOf)
+	}
+	states := make([]*grantState, len(grants))
 	for gi, g := range grants {
 		st := &grantState{grant: g, tuples: expand(g.Rule), hold: strings.Join(opts.Hold, "; ")}
 		unmatched := textReason(g)
@@ -610,7 +616,7 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) *
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
-	return &pass{usage: usage, states: states, masks: policy.masks(), applying: applying, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
+	return &pass{usage: usage, states: states, masks: policy.masks(), applying: applying, byUser: byUser, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
 		untracked: untracked, rests: dates.rests(), doubts: doubts, unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
