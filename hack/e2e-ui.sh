@@ -111,8 +111,9 @@ check_summary() { # list, cluster
 	counts=$(api "view${idle:+?idle=$idle}" "$2" | jq -cS '
 		def unused: [.bindings[] | select((.managed.binding and .managed.role) | not) | .rules[].permissions[] | select(.verdict == "Unused")] | length;
 		.held as $held | .report as $r | [$r.subjects[] | select(.system | not)] as $own | [$own[].subject] as $shown
-		| [($r.risks.remove, $r.risks.narrow, $r.risks.review)[] | select(.everyone or (.subject as $s | any($shown[]; . == $s)))] as $risks
-		| {idle: .defaultIdle, dangerous: ($risks | length), critical: ([$risks[] | select(.level == "Critical")] | length)}
+		| def own: select(.everyone or (.subject as $s | any($shown[]; . == $s)));
+		[($r.risks.remove, $r.risks.narrow, $r.risks.review)[] | own] as $risks
+		| {idle: .defaultIdle, dangerous: ($risks | length), critical: ([$risks[] | select(.level == "Critical")] | length), excepted: ([$r.risks.kept[] | own] | length)}
 		+ if $held then {} else {removals: {unused: ([$own[] | unused] | add // 0), candidates: ([$own[] | select(unused > 0)] | length),
 			total: ([$own[].bindings[].rules[].permissions[]] | length)}} end')
 	check "$2: its summary is its view's" "$summary" "$counts"

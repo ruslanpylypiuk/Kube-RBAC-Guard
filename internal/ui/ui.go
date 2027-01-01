@@ -76,6 +76,9 @@ type View struct {
 	// Earlier are, with an idle threshold, the requests each rule allowed
 	// before it: when a permission idle that long was last used.
 	Earlier []RuleUse `json:"earlier,omitempty"`
+	// Confined are the cluster-wide bindings that a plan narrows to some
+	// namespaces, though nothing of them may be unused.
+	Confined []analyze.Confined `json:"confined,omitempty"`
 	// OtherClusters are the clusters with events in the database while the
 	// served one has none: a likely wrong --cluster.
 	OtherClusters []string `json:"otherClusters,omitempty"`
@@ -369,6 +372,7 @@ func (in Inputs) view(idle time.Duration, held *Held) (v View) {
 		v.Earlier = ruleUses(analyze.Analyze(in.Snapshot, older, in.Window, analyze.Options{IncludeSystem: true, Dates: in.Dates}), all)
 	}
 	v.Used = ruleUses(res, shown(res, v.Earlier))
+	v.Confined = res.Confined
 	return v
 }
 

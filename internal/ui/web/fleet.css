@@ -49,12 +49,13 @@ body:not(.fleet) #fleet { display: none; }
 #fleet .stopped strong { color: var(--danger-ink); }
 
 /* a number after its mark; none of them is quiet */
-#fleet .n { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+#fleet .n { display: flex; flex-wrap: wrap; align-items: center; gap: 0 7px; white-space: nowrap; }
 #fleet .n b { font-weight: 650; font-variant-numeric: tabular-nums; }
 #fleet .n em { color: var(--danger-ink); font-style: normal; font-size: 12px; }
+#fleet .n i { color: var(--excepted-ink); font-style: normal; font-size: 12px; }
 #fleet .n .mark-box { width: 12px; height: 12px; }
 #fleet .zero, #fleet .zero b { color: var(--muted); font-weight: 400; }
-#fleet .zero .mark-box { opacity: .4; filter: grayscale(1); }
+#fleet .zero .mark-box:not(:has(.danger-kept)) { opacity: .4; filter: grayscale(1); }
 
 /* the ring: dim for a cluster that proposes nothing, dashed once it has stopped reporting */
 .ring { flex: none; width: 92px; height: 92px; }

@@ -180,7 +180,7 @@ function redraw() {
   $('#foot').hidden = false;
   document.body.classList.remove('blank');
   if (st.cam) restoreCamera(st.cam);
-  drawMap(mapEl, L);
+  drawMap(mapEl, L, M.unjudged);
   roveAfterDraw();
   zoomReadout();
   drawCrumb();
@@ -214,9 +214,7 @@ function drawIdle() {
   $('#idleBox').classList.toggle('on', !!st.idle);
   idleSel.title = blocked() ? `The log covers ${M.observed}, less than ${M.preset.label}: nothing counts as unused yet` : '';
 }
-/* A threshold longer than the time the log covered: the server calls nothing unused. One exactly as long leaves the
-   window as it was too, but counts it whole. */
-const blocked = () => !!(M && M.preset && !M.idle && !(M.coveredMs >= M.preset.ms));
+const blocked = () => !!(M && M.blocked);
 // long: the options as the list shows them while it opens; the picker keeps its closed width meanwhile
 function idleHints(long) {
   idleSel.style.width = long ? idleSel.offsetWidth + 'px' : '';
@@ -317,15 +315,17 @@ function drawLegend(focused) {
   const updated = raw.generatedAt ? ` · updated ${new Date(raw.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   $('#legend').innerHTML = focused
     ? `<span><i class="chip used">list <b>26</b></i>used, with request count</span>`
-      + `<span><i class="chip unused">get</i>${M.unusedLabel}, removal candidate</span>`
+      + (M.unjudged ? '' : `<span><i class="chip unused">get</i>${M.unusedLabel}, removal candidate</span>`)
       + (focused.stats.danger ? `<span><i class="chip unused danger">${markHtml('danger')}get</i>dangerous, look here first</span>` : '')
       + (focused.stats.excepted ? `<span><i class="chip excepted">${markHtml('excepted')}get</i>excepted: unused, kept on purpose</span>` : '')
       + (focused.stats.managed ? `<span title="${esc(MANAGED_TIP)}"><i class="chip managed">get</i>${M.unusedLabel}, managed by Kubernetes: edits are reverted on restart</span>` : '')
       + (focused.stats.fresh ? `<span><i class="chip unobs">get <b>new</b></i>too new to judge, keep</span>` : '')
-      + `<span><i class="chip unobs">get</i>unobservable, keep</span>`
-    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, 42, 2.6)}</svg><span>share of granted permissions ${M.unusedLabel}<span class="aside">, roles Kubernetes manages aside</span></span></span>`
-      + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, 30, 1.6)}</svg>${M.workloadsRead ? 'identity without a running pod' : 'identity (workloads were not read)'}</span>`
+      + `<span><i class="chip unobs">get</i>${M.unjudged || 'unobservable'}, keep</span>`
+    : `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(7, M.unjudged ? 0 : 42, 2.6)}</svg><span>${M.unjudged ? `unused permissions are ${M.unjudged}`
+      : `share of granted permissions ${M.unusedLabel}<span class="aside">, roles Kubernetes manages aside</span>`}</span></span>`
+      + `<span><svg viewBox="-9 -9 18 18" aria-hidden="true">${ring(4.5, M.unjudged ? 0 : 30, 1.6)}</svg>${M.workloadsRead ? 'identity without a running pod' : 'identity (workloads were not read)'}</span>`
       + (L && L.visible.some(n => n.atRisk) ? `<span>${markHtml('danger')}dangerous access</span>` : '')
+      + (L && L.visible.some(n => n.riskKept) ? `<span>${markHtml('danger-kept')}dangerous, kept by an exception</span>` : '')
       + (L && L.visible.some(n => !n.stats.total) ? `<span><svg viewBox="-9 -9 18 18" aria-hidden="true"><circle r="5.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 3.2" opacity=".6"/></svg>no RBAC grants</span>` : '')
       + `<span class="sep">${esc(w.cluster || M.report.cluster || '')} · ${esc(logText())}${idle} · ${(w.eventsCounted || 0).toLocaleString('en-US')} requests${updated}</span>`;
 }
@@ -374,7 +374,7 @@ function drawFocusChain(quiet) {
   chainAt = null;
   if (!p) { chainEl.innerHTML = ''; return; }
   chainSide = drawChain({ mapEl, chainEl }, p.n, L, st.pin === id,
-    { unusedLabel: M.unusedLabel, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly, hold: holdHover,
+    { unusedLabel: M.unusedLabel, unjudged: M.unjudged, quiet, prefer: quiet ? chainSide : '', slide: !held, exceptions: M.exceptions, catalogue: M.report.risks.catalogue, offerExcept: !M.readOnly, hold: holdHover,
       tellNew: since => `Too new to judge. ${newText(since, M, timeText)}` });
   const sp = screenOf(L, p);
   chainAt = { id, x: sp.x, y: sp.y };
@@ -800,7 +800,8 @@ async function openPlan(opener) {
   opener.setAttribute('aria-expanded', 'true');
   planDlg.showModal();
   place(planDlg, opener);
-  (planDlg.querySelector('a[download]') || planDlg.querySelector('footer [data-cancel]')).focus();
+  // a tall plan opens at its top, where the warnings are
+  (planDlg.querySelector('a[download]') || planDlg.querySelector('footer [data-cancel]')).focus({ preventScroll: true });
 }
 function closePlan() {
   if (planDlg.open) planDlg.close();
@@ -1100,10 +1101,12 @@ let riskTab = '', riskTerm = ''; // the section shown, and the filter
 const RISK_PARTS = [['remove', 'Remove'], ['narrow', 'Narrow'], ['review', 'Review'], ['kept', 'Excepted']];
 function drawDangers() {
   const d = dangers = dangerLists(M, st.hideSystem);
-  const who = new Set([...d.remove, ...d.narrow, ...d.review].map(r => r.node.id)).size;
-  $('#riskN').textContent = d.n;
-  riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')} to remove, narrow or review`);
-  $('#riskSum').textContent = d.n ? `${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')}` : '';
+  const who = new Set([...d.remove, ...d.narrow, ...d.review].map(r => r.node.id)).size, kept = d.kept.length;
+  // an excepted grant is still dangerous: counted, apart from those to act on
+  $('#riskN').innerHTML = d.n + (kept ? `<span class="kept"> + ${kept}<span class="count-label"> excepted</span></span>` : '');
+  riskBtn.setAttribute('aria-label', `Dangerous: ${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')} to remove, narrow or review${kept ? `, and ${kept} kept by exceptions` : ''}`);
+  riskBtn.title = `Dangerous permissions to remove, narrow or review${kept ? `, and ${kept} kept by exceptions` : ''}`;
+  $('#riskSum').textContent = [d.n && `${plural(d.n, 'grant')} on ${plural(who, 'identity', 'identities')}`, kept && `${kept} excepted`].filter(Boolean).join(', ');
   risks.update();
 }
 /* What a row is found by: the identity, its namespace, the permissions, the danger and its level, the binding and role. */
@@ -1140,13 +1143,14 @@ function dangerPart(key, rows, term) {
   };
   const intro = {
     remove: short ? '' : M.unusedLabel, narrow: 'wildcards whose dangerous part is unused',
-    review: 'the audit log cannot tell, or everyone holds it', kept: 'still dangerous, kept by an exception',
+    review: M.held ? `${M.unjudged}, or the audit log cannot tell` : 'the audit log cannot tell, or everyone holds it', kept: 'still dangerous, kept by an exception',
   }[key];
   const action = { remove: r => actionOf(r, false), narrow: r => actionOf(r, true), review: r => ({ text: why(r), note: '' }), kept: r => ({ text: keptText(r, M.exceptions), note: '' }) }[key];
   const worst = g => g.some(r => r.level === 'Critical') ? 0 : 1;
   const groups = byIdentity(rows).map((g, i) => ({ g, i })).sort((a, b) => worst(a.g) - worst(b.g) || a.i - b.i).map(x => x.g);
   const left = managed ? `${managed} managed by Kubernetes` : '';
-  const empty = term ? `Nothing here matches “${esc(term)}”.` : key === 'kept' ? 'No exception keeps a dangerous permission.' : `None to ${key}.`;
+  const empty = term ? `Nothing here matches “${esc(term)}”.` : key === 'kept' ? 'No exception keeps a dangerous permission.'
+    : M.held && key !== 'review' ? `What is unused is ${esc(M.unjudged)}.` : `None to ${key}.`;
   return (stuck ? `<p class="short">The audit log covers ${esc(M.observed)}, less than the ${esc(M.preset.label)} threshold, so nothing dangerous counts as unused yet.</p>`
     : short ? `<p class="short">Only ${esc(short)} of audit log so far. Collect 7 days before you remove anything.</p>` : '')
     + `<section>${intro ? `<h3><span>${esc(sentence(intro))}</span></h3>` : ''}`
@@ -1192,12 +1196,13 @@ function drawCandidates() {
   const all = rankCandidates(M.nodes), ranked = all.filter(shownBySwitch), hidden = all.length - ranked.length;
   candidates = { ranked, hidden };
   const label = plural(ranked.length, 'removal candidate'), more = hidden ? `${hidden} in system identities, which the switch hides` : '';
-  // a threshold longer than the log calls nothing unused: no count, rather than a 0 that reads as nothing to remove
-  $('#candsN').textContent = blocked() ? '–' : ranked.length;
-  $('.cands-label').textContent = !ranked.length && hidden ? `removal candidates, ${hidden} hidden` : 'removal candidates';
+  // a held view and a threshold longer than the log call nothing unused: no count, rather than a 0 that reads as nothing
+  // to remove
+  $('#candsN').textContent = M.held ? 'Held' : blocked() ? '–' : ranked.length;
+  $('.cands-label').textContent = M.held ? 'nothing proposed' : !ranked.length && hidden ? `removal candidates, ${hidden} hidden` : 'removal candidates';
   candsBtn.disabled = !all.length;
-  candsBtn.setAttribute('aria-label', blocked() ? 'Removal candidates: none yet' : label + (more ? `, and ${more}` : ''));
-  candsBtn.title = blocked() ? `Nothing counts as unused yet: the log covers ${M.observed}, less than the ${M.preset.label} threshold`
+  candsBtn.setAttribute('aria-label', M.held ? `Removal candidates: held, ${M.unjudged}` : blocked() ? 'Removal candidates: none yet' : label + (more ? `, and ${more}` : ''));
+  candsBtn.title = M.held ? `No removal candidates are proposed: what is unused is ${M.unjudged}` : blocked() ? `Nothing counts as unused yet: the log covers ${M.observed}, less than the ${M.preset.label} threshold`
     : ranked.length ? `${label}: identities with permissions ${M.unusedLabel}` + (more ? `; ${more}` : '')
     : more ? `None outside system identities; ${more}` : `No removal candidates${M.within}`;
   cands.update();

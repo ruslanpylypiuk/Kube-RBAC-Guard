@@ -17,7 +17,7 @@ const compact = ms => ms >= 864e5 ? Math.floor(ms / 864e5) + 'd' : ms >= 36e5 ? 
 /* A card's content from an entry of the server's list. removals is set only in the states act and clean. inside is what
    the ring holds: the share unused, or the age of a cluster that proposes nothing. */
 export function rowOf(c) {
-  const { dangerous = 0, critical = 0, removals, idle, covered } = c.summary || {}, r = { name: c.name, dangerous, critical, note: ages(c).slice(0, c.auditLag < 60 ? 1 : 2).join(', ') };
+  const { dangerous = 0, critical = 0, excepted = 0, removals, idle, covered } = c.summary || {}, r = { name: c.name, dangerous, critical, excepted, note: ages(c).slice(0, c.auditLag < 60 ? 1 : 2).join(', ') };
   const as = (state, inside, short, why) => ({ ...r, state, inside, short, why });
   if (!c.rbacCheckedAt) return as('norbac', '?', 'No RBAC is stored', c.held.reasons[0] + '.');
   const rbac = c.rbacAge * 1000;
@@ -53,21 +53,25 @@ export function order(rows, places = new Map()) {
 }
 
 const candidates = r => plural(r.removals.candidates, 'removal candidate');
+// an excepted grant is still dangerous: counted, apart from those to act on
+const keptToo = r => r.excepted ? `, and ${r.excepted} kept by exceptions` : '';
 const spoken = r => `${r.name}: ` + (r.removals ? `${r.removals.unused} of ${r.removals.total} permissions unused, ${candidates(r)}, ${plural(r.dangerous, 'dangerous grant')}`
-  + (r.critical ? `, ${r.critical} critical` : '') + `. ${r.note}` : `${r.short}. ${r.why}` + (r.dangerous ? ` ${plural(r.dangerous, 'dangerous grant')} to review.` : ''));
+  + (r.critical ? `, ${r.critical} critical` : '') + `${keptToo(r)}. ${r.note}` : `${r.short}. ${r.why}` + (r.dangerous || r.excepted ? ` ${plural(r.dangerous, 'dangerous grant')} to review${keptToo(r)}.` : ''));
 
 const SIZE = 92, WIDTH = 8, R = SIZE / 2 - WIDTH / 2 - 1;
 const ringSvg = r => `<svg class="ring" viewBox="${-SIZE / 2} ${-SIZE / 2} ${SIZE} ${SIZE}" aria-hidden="true">`
   + (r.state === 'counting' ? `<circle class="track" r="${f1(R)}" stroke-width="${WIDTH}"/><circle class="arc" r="${f1(R)}" stroke-width="${WIDTH}" pathLength="100" stroke-dasharray="24 100"/>`
     : ring(R, r.share || 0, WIDTH)) + `<text dy=".36em">${esc(r.inside)}</text></svg>`;
+const dangers = (r, text, critical) => number(r.dangerous, r.dangerous || !r.excepted ? 'danger' : 'danger-kept', text,
+  (critical ? `<em>${critical} critical</em>` : '') + (r.excepted ? `<i>+ ${r.excepted} excepted</i>` : ''));
 const number = (n, mark, text, more = '') => `<span class="n${n ? '' : ' zero'}">${markHtml(mark)}<b>${n}</b>${text}${more}</span>`;
 
 /* theme: the one the page's link names, which the card's link keeps. */
 const link = (name, theme) => `#cluster=${encodeURIComponent(name)}${theme ? '&theme=' + theme : ''}`;
 export const cards = rows => rows.map(r => `<li><a class="${r.state}" href="${esc(link(r.name))}" data-name="${esc(r.name)}" aria-label="${esc(spoken(r))}">${ringSvg(r)}<span class="body"><b>${esc(r.name)}</b>`
-  + (r.removals ? number(r.removals.candidates, 'unused', candidates(r).replace(/^\d+ /, '')) + number(r.dangerous, 'danger', 'dangerous', r.critical ? `<em>${r.critical} critical</em>` : '')
+  + (r.removals ? number(r.removals.candidates, 'unused', candidates(r).replace(/^\d+ /, '')) + dangers(r, 'dangerous', r.critical)
     + `<small>${esc(r.note)}</small>`
-    : `<strong>${esc(r.short)}</strong>${r.why ? `<small>${esc(r.why).replace(/--[\w-]+/, '<code>$&</code>')}</small>` : ''}` + (r.dangerous ? number(r.dangerous, 'danger', 'dangerous to review') : ''))
+    : `<strong>${esc(r.short)}</strong>${r.why ? `<small>${esc(r.why).replace(/--[\w-]+/, '<code>$&</code>')}</small>` : ''}` + (r.dangerous || r.excepted ? dangers(r, 'dangerous to review') : ''))
   + '</span></a></li>').join('');
 
 export function mountFleet() {

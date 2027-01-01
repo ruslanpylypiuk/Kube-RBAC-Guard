@@ -15,6 +15,10 @@ func overviewList() []Cluster {
 	counts := func(unused, total, candidates, dangerous, critical int) *Summary {
 		return &Summary{Idle: week, Covered: 14 * 24 * 3600, Removals: &Removals{Unused: unused, Total: total, Candidates: candidates}, Dangerous: dangerous, Critical: critical}
 	}
+	kept := counts(0, 50, 0, 0, 0)
+	kept.Excepted = 1
+	many := counts(36, 100, 14, 2, 0)
+	many.Excepted = 3
 	short := counts(1, 300, 1, 0, 0)
 	short.Idle, short.Covered = "", 5400
 	seconds := counts(0, 24, 0, 0, 0)
@@ -23,12 +27,13 @@ func overviewList() []Cluster {
 		{Name: "clean", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(0), Summary: counts(0, 24, 0, 0, 0)},
 		{Name: "new", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(0), Summary: seconds},
 		{Name: "few", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(0), Summary: short},
-		{Name: "many", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(.1), Summary: counts(36, 100, 14, 2, 0)},
+		{Name: "many", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(.1), Summary: many},
+		{Name: "kept", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(0), Summary: kept},
 		{Name: "critical", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(0), Summary: counts(5, 50, 2, 1, 1)},
 		{Name: "empty", RBACCheckedAt: t0, RBACAge: hours(.1), NoView: "No request is stored yet."},
 		{Name: "<norbac>", Held: held(false, "There is no view: run it with --publish-snapshot")},
 		{Name: "lag", RBACCheckedAt: t0, RBACAge: hours(.1), AuditLag: hours(5.5), Held: held(false, "log"), Summary: &Summary{Idle: week, Dangerous: 4}},
-		{Name: "stale", RBACCheckedAt: t0, RBACAge: hours(54), AuditLag: hours(0), Held: held(true, "old"), Summary: &Summary{Idle: week, Dangerous: 5, Critical: 1}},
+		{Name: "stale", RBACCheckedAt: t0, RBACAge: hours(54), AuditLag: hours(0), Held: held(true, "old"), Summary: &Summary{Idle: week, Dangerous: 5, Critical: 1, Excepted: 2}},
 		{Name: "future", RBACCheckedAt: t0, Held: held(true, "dated later")},
 		{Name: "stopped", RBACCheckedAt: t0, RBACAge: hours(300), AuditLag: hours(0), StoppedAt: t0.Add(3 * time.Hour), Held: held(true, "old"), Summary: &Summary{Idle: week}},
 	}
@@ -36,7 +41,7 @@ func overviewList() []Cluster {
 
 const importFleet = `globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
 const F = await import(%s);
-const text = h => h.replace(/<svg.*?<\/svg>/g, s => '[' + s.replace(/<[^>]*>/g, '') + '] ').replace(/<em>|<\/(b|span|strong|small)>/g, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+const text = h => h.replace(/<svg.*?<\/svg>/g, s => '[' + s.replace(/<[^>]*>/g, '') + '] ').replace(/<(em|i)>|<\/(b|span|strong|small)>/g, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 `
 
 // The clusters come by attention: stopped, held, without RBAC, without a
@@ -49,19 +54,23 @@ const html = rows.map(r => F.cards([r]));
 out({ cards: html.map((h, i) => rows[i].state + ': ' + text(h)), html });`, &got)
 	want := []string{
 		"stopped: [12d] stopped Stopped reporting 12 days 9h ago Neither its audit log nor its RBAC has moved since. Check its collector.",
-		"held: [2d] stale RBAC read 2 days 6h ago Nothing is proposed: the grants may have changed since. [] 5 dangerous to review",
+		"held: [2d] stale RBAC read 2 days 6h ago Nothing is proposed: the grants may have changed since. [] 5 dangerous to review + 2 excepted",
 		"held: [5h] lag Log ends 5h 30m before the RBAC Nothing is proposed: the grants and requests since then are not in the log. [] 4 dangerous to review",
 		"held: [?] future RBAC of unknown age Nothing is proposed: its RBAC is dated after the database&#39;s own time.",
 		"norbac: [?] &lt;norbac&gt; No RBAC is stored There is no view: run it with --publish-snapshot.",
 		"noview: [?] empty There is no view No request is stored yet.",
 		"act: [10%] critical [] 2 removal candidates [] 1 dangerous 1 critical RBAC read 6m ago",
-		"act: [36%] many [] 14 removal candidates [] 2 dangerous RBAC read 6m ago, log 6m behind",
+		"act: [36%] many [] 14 removal candidates [] 2 dangerous + 3 excepted RBAC read 6m ago, log 6m behind",
 		"act: [&lt;1%] few [] 1 removal candidate [] 0 dangerous Only 1h 30m of audit log so far",
 		"clean: [0%] clean [] 0 removal candidates [] 0 dangerous RBAC read 6m ago",
+		"clean: [0%] kept [] 0 removal candidates [] 0 dangerous + 1 excepted RBAC read 6m ago",
 		"clean: [0%] new [] 0 removal candidates [] 0 dangerous Only seconds of audit log so far",
 	}
 	if !slices.Equal(got.Cards, want) {
 		t.Errorf("cards\n%s\nwant\n%s", strings.Join(got.Cards, "\n"), strings.Join(want, "\n"))
+	}
+	if said := `, 2 dangerous grants, and 3 kept by exceptions. RBAC read`; !slices.ContainsFunc(got.HTML, func(h string) bool { return strings.Contains(h, said) }) {
+		t.Errorf("no card's name says %q", said)
 	}
 	for i, h := range got.HTML {
 		if strings.Contains(h, "<norbac>") || strings.Count(h, "<a ") != 1 || !strings.Contains(h, `href="#cluster=`) {

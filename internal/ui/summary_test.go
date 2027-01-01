@@ -43,11 +43,13 @@ func madeUp(rnd *rand.Rand) Inputs {
 		name := fmt.Sprint("r", i)
 		role, binding := metav1.ObjectMeta{Name: name}, metav1.ObjectMeta{Name: name}
 		managed := map[string]string{"rbac.authorization.kubernetes.io/autoupdate": "true"}
-		if rnd.Intn(3) == 0 {
+		switch rnd.Intn(9) {
+		case 0:
 			role.Annotations = managed
-			if rnd.Intn(2) == 0 {
-				binding.Annotations = managed
-			}
+		case 1, 2:
+			role.Annotations, binding.Annotations = managed, managed
+		case 3:
+			binding.Annotations = managed
 		}
 		rules := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: some("pods", "secrets", "pods/exec", "nodes", "configmaps"), Verbs: some("get", "list", "create", "patch", "delete")}}
 		if rnd.Intn(4) == 0 {
@@ -86,8 +88,8 @@ func madeUp(rnd *rand.Rand) Inputs {
 	return in
 }
 
-// A summary has the numbers the page shows when it opens on the cluster: the
-// two in its header and the share its rings add up to, with system identities
+// A summary has the numbers the page shows when it opens on the cluster: those
+// in its header and the share its rings add up to, with system identities
 // hidden and an account that several workloads share counted once.
 func TestSummaryEqualsThePagesCounts(t *testing.T) {
 	views := []View{candidatesView(t), risksView(t)}
@@ -103,19 +105,22 @@ func TestSummaryEqualsThePagesCounts(t *testing.T) {
 	var page []struct {
 		Removals
 		Dangerous, Critical    int
+		Excepted               int
 		Held                   bool
 		Shared, System, Broad  int
 		SystemUnused, SysRisks int
+		HalfManaged            int
 	}
 	runModel(t, views, `out(view.map(v => {
   const m = M.buildModel(v, v.defaultIdle), shown = m.nodes.filter(n => !n.system), d = M.dangerLists(m, true);
   const sum = key => shown.filter(n => n.lead).reduce((n, x) => n + x.stats[key], 0);
   return { unused: sum('unused'), total: sum('total'), candidates: M.rankCandidates(m.nodes).filter(n => !n.system).length,
-    dangerous: d.n, critical: [...d.remove, ...d.narrow, ...d.review].filter(r => r.level === 'Critical').length, held: !!m.held,
+    dangerous: d.n, critical: [...d.remove, ...d.narrow, ...d.review].filter(r => r.level === 'Critical').length, excepted: d.kept.length, held: !!m.held,
+    halfManaged: shown.filter(n => n.lead && n.stats.unused && M.bindingsOf(n.subject).some(b => b.managed && b.managed.binding && !b.managed.role)).length,
     shared: shown.filter(n => n.siblings && n.stats.unused).length, systemUnused: m.nodes.filter(n => n.system && n.stats.unused).length,
     sysRisks: d.hidden, broad: d.remove.filter(r => r.everyone).length };
 }));`, &page)
-	var weeks, held, shared, system, hidden, broad, critical int
+	var weeks, held, shared, system, hidden, broad, critical, excepted, halfManaged int
 	for i, v := range views {
 		for _, s := range v.Report.Subjects {
 			if ours := s.Subject.Namespace == "kube-system" || strings.HasPrefix(s.Subject.Name, "system:"); s.System != ours {
@@ -123,8 +128,8 @@ func TestSummaryEqualsThePagesCounts(t *testing.T) {
 			}
 		}
 		got, want := v.summary(), page[i]
-		if got.Dangerous != want.Dangerous || got.Critical != want.Critical {
-			t.Errorf("view %d: %d dangerous, %d critical, the page shows %d and %d", i, got.Dangerous, got.Critical, want.Dangerous, want.Critical)
+		if got.Dangerous != want.Dangerous || got.Critical != want.Critical || got.Excepted != want.Excepted {
+			t.Errorf("view %d: %d dangerous, %d critical, %d excepted, the page shows %d, %d and %d", i, got.Dangerous, got.Critical, got.Excepted, want.Dangerous, want.Critical, want.Excepted)
 		}
 		switch {
 		case want.Held:
@@ -143,11 +148,13 @@ func TestSummaryEqualsThePagesCounts(t *testing.T) {
 		hidden += want.SysRisks
 		broad += want.Broad
 		critical += want.Critical
+		excepted += want.Excepted
+		halfManaged += want.HalfManaged
 	}
 	// the made-up clusters hold every case the two could tell apart
-	if weeks == 0 || weeks == len(views) || held == 0 || shared == 0 || system == 0 || hidden == 0 || broad == 0 || critical == 0 {
-		t.Errorf("%d of %d at a week, %d held, %d shared accounts, %d system candidates, %d hidden dangers, %d held by everyone, %d critical",
-			weeks, len(views), held, shared, system, hidden, broad, critical)
+	if weeks == 0 || weeks == len(views) || held == 0 || shared == 0 || system == 0 || hidden == 0 || broad == 0 || critical == 0 || excepted == 0 || halfManaged == 0 {
+		t.Errorf("%d of %d at a week, %d held, %d shared accounts, %d system candidates, %d hidden dangers, %d held by everyone, %d critical, %d excepted, %d candidates through a managed binding",
+			weeks, len(views), held, shared, system, hidden, broad, critical, excepted, halfManaged)
 	}
 }
 

@@ -55,9 +55,10 @@ export async function loadIcons() {
 }
 
 /* Verdict marks: filled for used, hollow for never used (amber, or grey when Kubernetes manages it), dashed for unobservable,
-   a small clock for excepted, and a filled triangle for never used and dangerous. */
+   a small clock for excepted, and a triangle for dangerous: filled when never used, hollow (danger-kept) when an exception
+   keeps it. */
 export const markSvg = (cls, cx, cy, r = 3.2) => cls === 'excepted'
   ? `<g class="mark excepted"><circle cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/><path d="M${f1(cx)},${f1(cy - r * .6)}V${f1(cy)}L${f1(cx + r * .45)},${f1(cy + r * .3)}"/></g>`
-  : cls === 'danger' ? `<path class="mark danger" d="M${f1(cx)},${f1(cy - r)}L${f1(cx + r * 1.1)},${f1(cy + r * .85)}H${f1(cx - r * 1.1)}Z"/>`
+  : cls === 'danger' || cls === 'danger-kept' ? `<path class="mark ${cls}" d="M${f1(cx)},${f1(cy - r)}L${f1(cx + r * 1.1)},${f1(cy + r * .85)}H${f1(cx - r * 1.1)}Z"/>`
   : `<circle class="mark ${cls}" cx="${f1(cx)}" cy="${f1(cy)}" r="${r}"/>`;
 export const markHtml = cls => `<svg class="mark-box" viewBox="-5 -5 10 10" aria-hidden="true">${markSvg(cls, 0, 0, 3.6)}</svg>`;
