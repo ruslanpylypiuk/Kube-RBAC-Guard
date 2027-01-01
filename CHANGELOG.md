@@ -2,6 +2,16 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
+## Unreleased
+
+### Fixed
+
+- The page no longer shows "0 unused" for what it could not judge. When RBAC is stale, the audit log lags, or the threshold asks for more log than there is, it says "not judged" and why, and the plan button is off. [Stale data is held, not hidden](docs/internals/report-generate-ui.md#stale-data-is-held-not-hidden)
+- In the chain, a rule limited by `resourceNames` is no longer drawn together with one that is not, and an unused verb is no longer hidden behind a used one, or behind "+N". [What the page may not hide](docs/internals/report-generate-ui.md#what-the-page-may-not-hide)
+- The page says when a plan narrows a cluster-wide grant to the namespaces it was used in, where it said "Nothing to trim". The plan dialog warns about it above the YAML.
+- Dangerous grants that an exception keeps are marked on the map, and counted as "5 + 3 excepted" in the header and on the overview's cards. `GET /api/v1/clusters` has them as `summary.excepted`.
+- Redundant rules are no longer counted as rules to narrow. The panel counts them apart, and says which rule makes them redundant.
+
 ## 0.5.0 (2026-12-31)
 
 ### Upgrade notes, from 0.4.0
