@@ -201,6 +201,27 @@ func TestExceptionKeepsASharedRule(t *testing.T) {
 	}
 }
 
+// A plan keeps an excepted permission cluster-wide, so a binding used in one
+// namespace is then narrowed only in part.
+func TestExceptionConfinesABindingInPart(t *testing.T) {
+	s := rbac.Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{clusterRole("app", rbacv1.PolicyRule{Verbs: []string{"get", "delete"}, APIGroups: []string{""}, Resources: []string{"pods"}})},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("app", "app", saSubject("demo", "app"))},
+	}
+	usage := []rbac.Usage{use(sa("demo", "app"), "get", "", "pods", "demo")}
+	plain := Analyze(s, usage, window(), Options{})
+	deletePods, _ := rbac.PermissionScope(0, "delete", "", "pods", "")
+	opts := Options{Exceptions: []rbac.Exception{exceptionFor("e", findings(plain, "app")[0], deletePods)}}
+	for partly, res := range map[bool]Result{false: plain, true: Analyze(s, usage, window(), opts)} {
+		if len(res.Confined) != 1 || res.Confined[0].Partly != partly || !slices.Equal(res.Confined[0].Namespaces, []string{"demo"}) {
+			t.Errorf("%d exceptions: %+v, want demo alone, in part: %t", len(res.Exceptions), res.Confined, partly)
+		}
+	}
+	if p := Generate(s, usage, window(), opts, []rbac.Subject{sa("demo", "app")})[0]; len(p.Roles) != 2 || p.Roles[0].Namespace != "" || p.Roles[1].Namespace != "demo" {
+		t.Errorf("the plan has %+v, want a ClusterRole and a Role in demo", p.Roles)
+	}
+}
+
 // Following the report shifts the rules after the one it removes. What a
 // person excepted there stays excepted: it must not come up for removal next.
 func TestExceptionOutlivesARemovedRule(t *testing.T) {

@@ -45,7 +45,8 @@ func anyExceptions(rng *rand.Rand, res Result) []rbac.Exception {
 }
 
 // An analysis prepared once gives, for any exceptions and in any order, what
-// Analyze gives when it does everything anew. That holds under a hold, an idle
+// Analyze gives when it does everything anew: no list leaves a trace for the
+// next. That holds under a hold, an idle
 // threshold, a history and idle workloads too.
 func TestPreparedIsAnalyze(t *testing.T) {
 	t.Parallel()

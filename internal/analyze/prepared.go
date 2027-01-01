@@ -59,7 +59,7 @@ func (p *Prepared) With(exceptions []rbac.Exception) Result {
 		if system && !p.opts.IncludeSystem {
 			continue
 		}
-		res.Young += st.young
+		res.Young += len(st.young)
 		f := rbac.Finding{
 			Grant:         st.grant,
 			Verdict:       st.verdict,
@@ -121,12 +121,7 @@ func excepting(states []*grantState, exceptions []rbac.Exception) []*grantState 
 func (st *grantState) keptBy(keepers []*rbac.Exception) *grantState {
 	out := *st
 	out.excepted = except(&out, keepers)
-	for ti := range out.tuples {
-		// a tuple that only its date keeps from Unused, as newPass counts them
-		if out.young > 0 && out.since[ti].By != rbac.ByNone && out.uses[ti].count == 0 && len(out.reasons(ti)) == 1 && out.keeper(ti, keepers) != nil {
-			out.young--
-		}
-	}
+	out.young = slices.DeleteFunc(slices.Clone(st.young), func(ti int) bool { return out.keeper(ti, keepers) != nil })
 	if out.verdict != rbac.Used && out.verdict != rbac.Redundant {
 		out.verdict, out.reason = classify(&out)
 	}
