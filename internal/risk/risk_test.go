@@ -1,6 +1,7 @@
 package risk
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -60,6 +61,31 @@ func levelOf(id string, reached []Match) rbac.RiskLevel {
 		}
 	}
 	return 0
+}
+
+// One Memo asked of every kind of permission and binding mixes up none of them.
+func TestMemoAnswersAsReached(t *testing.T) {
+	m := Memo{}
+	elsewhere := rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: "other", Name: "c"}
+	for range 2 { // the second answers are kept ones
+		for _, binding := range []rbac.ObjectRef{clusterWide, kubeSystem, oneSpace, elsewhere} {
+			for _, named := range []bool{false, true} {
+				for _, verb := range []string{"*", "get", "create", "patch", "impersonate"} {
+					for _, group := range []string{"*", "", "apps", authnGroup} {
+						for _, resource := range []string{"*", "secrets", "pods", "deployments", "userextras/scopes", "userextras/*"} {
+							p := rbac.Permission{Verb: verb, APIGroup: group, Resource: resource}
+							if got, want := m.Reached(p, binding, named), Reached(p, binding, named); !reflect.DeepEqual(got, want) {
+								t.Errorf("%s %s.%s through %s, named %t: %v, want %v", verb, resource, group, binding, named, got, want)
+							}
+						}
+					}
+				}
+				if got := m.Reached(rbac.Permission{Verb: "*", NonResourceURL: "*"}, binding, named); got != nil {
+					t.Errorf("a non-resource URL reaches %v", got)
+				}
+			}
+		}
+	}
 }
 
 func TestCatalogue(t *testing.T) {

@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -343,5 +344,37 @@ func TestWildcardOverConstrainedImpersonationIsUnobservable(t *testing.T) {
 		if len(tupleSpots(tuple{verb: "*", apiGroup: "authentication.k8s.io", resource: resource})) == 0 {
 			t.Errorf("* on %s.authentication.k8s.io has no reason", resource)
 		}
+	}
+}
+
+// Ten times the cluster should take about ten times as long. Every namespace
+// has ten ServiceAccounts with the same five rules, and one more that writes
+// roles and bindings in all of them.
+func BenchmarkAnalyze(b *testing.B) {
+	for _, namespaces := range []int{100, 1000} {
+		deployer := sa("deploy", "deployer")
+		s := rbac.Snapshot{
+			ClusterRoles: []rbacv1.ClusterRole{
+				clusterRole("app", podsRead, rule("get,update", "", "configmaps"), rule("get", "", "secrets"), rule("create,patch", "", "events"), rule("list,watch", "apps", "deployments")),
+				clusterRole("deployer", rule("get,create,update", rbacGroup, "roles,rolebindings")),
+			},
+			ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("deployer", "deployer", saSubject("deploy", "deployer"))},
+		}
+		var usage []rbac.Usage
+		for n := range namespaces {
+			ns := fmt.Sprint("ns-", n)
+			for i := range 10 {
+				name := fmt.Sprint("app-", i)
+				s.RoleBindings = append(s.RoleBindings, roleBinding(ns, name, "app", saSubject(ns, name)))
+				usage = append(usage, use(sa(ns, name), "get", "", "pods", ns, "system:authenticated"))
+			}
+			usage = append(usage, use(deployer, "create", rbacGroup, "roles", ns), use(deployer, "update", rbacGroup, "rolebindings", ns))
+		}
+		b.Run(fmt.Sprintf("%d grants", len(rbac.ExpandGrants(s))), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				Analyze(s, usage, window(), Options{})
+			}
+		})
 	}
 }

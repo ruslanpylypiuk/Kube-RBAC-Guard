@@ -168,6 +168,19 @@ func (s Subject) Covers(requester Subject, groups []string) bool {
 	return false
 }
 
+// BoundAs lists the binding subjects that Covers a requester observed with the
+// given groups.
+func (s Subject) BoundAs(groups []string) []Subject {
+	out := []Subject{{Kind: KindUser, Name: s.Username()}}
+	if s.Kind == KindServiceAccount {
+		out = append(out, s)
+	}
+	for _, g := range groups {
+		out = append(out, Subject{Kind: KindGroup, Name: g})
+	}
+	return out
+}
+
 // InScope reports whether the binding's scope admits the access: a
 // RoleBinding only applies to resource requests in its own namespace.
 func (g Grant) InScope(k AccessKey) bool {

@@ -2,6 +2,7 @@ package rbac
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -202,6 +203,23 @@ func TestExpandGrantsOnlyWhatTheAuthorizerHonours(t *testing.T) {
 
 // Aggregated ClusterRoles that select each other end the trace instead of
 // looping, and a selector the API cannot parse selects nothing.
+// BoundAs answers by lookup what Covers answers one binding subject at a time.
+func TestBoundAsListsWhatCovers(t *testing.T) {
+	group := func(name string) Subject { return Subject{Kind: KindGroup, Name: name} }
+	bound := []Subject{user("alice"), user("bot"), user("devs"), user(""), user("system:serviceaccount:a:bot"),
+		sa("a", "bot"), sa("b", "bot"), sa("a", "alice"), group("devs"), group("ops"), group("alice"), group("")}
+	for _, requester := range []Subject{user("alice"), user("devs"), user("stranger"), sa("a", "bot"), sa("b", "bot"), sa("c", "bot")} {
+		for _, groups := range [][]string{nil, {"devs"}, {"ops", "devs"}, {"alice", ""}} {
+			list := requester.BoundAs(groups)
+			for _, b := range bound {
+				if got, want := slices.Contains(list, b), b.Covers(requester, groups); got != want {
+					t.Errorf("%s in %q: BoundAs has %s: %t, Covers: %t", requester, groups, b, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestTraceAggregationCycleAndBadSelector(t *testing.T) {
 	selector := func(k string) *rbacv1.AggregationRule {
 		return &rbacv1.AggregationRule{ClusterRoleSelectors: []metav1.LabelSelector{{MatchLabels: map[string]string{k: "true"}}}}
