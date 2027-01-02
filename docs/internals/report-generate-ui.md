@@ -193,7 +193,7 @@ The UI never shows removal candidates computed from grants it could not confirm 
 - **Both holds apply.** The RBAC's age is counted from the time its collector last read the API, so a collector that stopped holds its cluster's views once `--max-rbac-age` has passed. The RBAC is read again when it reaches that age, and every 10 seconds while it is past it, so a view recovers soon after the collector does.
 - **A cluster with no stored RBAC has no view.** Its requests answer `503` with the reason.
 
-`GET /api/v1/clusters` lists the clusters with the age of their RBAC and how far their log ends before it, from one query (`Reader.ClusterInfos`). `held` is set by the same rule as in the view, so the list and the view agree. `sources` names the file of a log without its path, which is of the collector's host. So do the view and the MCP tool `list_clusters` (`ui.WithoutPaths`).
+`GET /api/v1/clusters` lists the clusters with the age of their RBAC and how far their log ends before it, from one query (`Reader.ClusterInfos`). `held` is set by the same rule as in the view, so the list and the view agree. `sources` names the file of a log without its path, which is of the collector's host. So do the view and the MCP tool `list_clusters` (`ui.WithoutPaths`). The error of a failed read, in a [gap](window.md#gaps), has that path too. The server and `mcp` cut it from the window they read (`ui.WindowWithoutPaths`), and so from every answer made of it. `report` keeps it.
 
 The server marks `index.html` with `data-all-clusters`. Only then does the page load `clusters.js`, which turns the cluster's name in the header into the switcher, and `fleet.js`, the overview. The cluster shown is in the page's hash as `cluster=`. A hash that names none is the overview.
 

@@ -379,7 +379,6 @@ func (in Inputs) viewOf(a *analysis, held *Held) (v View) {
 	v = View{Workloads: nodes(in.Workloads.Items), WorkloadsRead: in.Workloads.PodsRead(), Coverage: coverage(in.Window), GeneratedAt: in.At,
 		IdlePresets: idleList, DefaultIdle: defaultIdle(in.Window), ExceptionDurations: durationList}
 	defer func() {
-		v.Report.Window.Sources = WithoutPaths(v.Report.Window.Sources)
 		if in.Warning == "" {
 			return
 		}
@@ -1073,6 +1072,7 @@ func (s *Server) read() (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 	defer cancel()
 	in, err := s.Fetch(ctx)
+	in.Window = WindowWithoutPaths(in.Window)
 	now := s.Now()
 	s.mu.Lock()
 	cur := s.cur

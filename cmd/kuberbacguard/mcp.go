@@ -146,6 +146,7 @@ func (s *mcpSource) read(ctx context.Context, cluster string) (*mcpRead, error) 
 	if r.loaded, err = s.of(cluster).load(ctx, "cannot answer"); err != nil {
 		return nil, err
 	}
+	r.window = ui.WindowWithoutPaths(r.window)
 	r.Result, r.Report = r.report(s.includeSystem)
 	if len(r.older) > 0 {
 		r.Earlier = analyze.Analyze(r.snap, r.older, r.whole, analyze.Options{IncludeSystem: s.includeSystem, Dates: r.dates}).Findings

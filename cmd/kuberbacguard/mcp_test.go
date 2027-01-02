@@ -453,8 +453,19 @@ func TestMCPEveryCluster(t *testing.T) {
 func TestMCPLeavesOutThePathOfTheLog(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "kbg.db")
 	seedStored(t, db, time.Now(), time.Now())
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const lost = "audit-1.log.gz cannot be read after offset 9 (read %saudit-1.log.gz: input/output error)"
+	err = errors.Join(st.Flush(t.Context(), nil, rbac.Window{Cluster: "fixture", ClusterUID: "uid-a", EventsSeen: 1, Gaps: []rbac.Gap{
+		{From: time.Now().Add(-time.Minute), To: time.Now(), Msg: fmt.Sprintf(lost, "/var/log/kubernetes/")}}}, rbac.Cursor{Source: "webhook"}), st.Close())
+	if err != nil {
+		t.Fatal(err)
+	}
 	flags := []string{"--db", db, "--cluster", "fixture", "--rbac", "stored"}
-	body, _, err := askMCP(t, flags...).try("list_clusters", nil)
+	a := askMCP(t, flags...)
+	body, _, err := a.try("list_clusters", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,12 +473,15 @@ func TestMCPLeavesOutThePathOfTheLog(t *testing.T) {
 	if len(got) != 1 || !slices.Equal(got[0].Sources, []string{"file:audit.log"}) || strings.Contains(body, "/var/log") {
 		t.Errorf("list_clusters: %s", body)
 	}
+	if body, _, err := a.try("summary", nil); err != nil || !strings.Contains(body, fmt.Sprintf(lost, "")) || strings.Contains(body, "/var/log") {
+		t.Errorf("summary: %s (%v)", body, err)
+	}
 	out, stderr, code := kbg(t, t.TempDir(), append([]string{"report", "--format", "json"}, flags...)...)
 	if code != 0 {
 		t.Fatalf("report: exit %d, stderr %q", code, stderr)
 	}
-	if got := decode[report.Report](t, out).Window.Sources; !slices.Equal(got, []string{"file:/var/log/kubernetes/audit.log"}) {
-		t.Errorf("report: sources %q, want the path", got)
+	if got := decode[report.Report](t, out).Window; !slices.Equal(got.Sources, []string{"file:/var/log/kubernetes/audit.log"}) || len(got.Gaps) != 1 || got.Gaps[0].Msg != fmt.Sprintf(lost, "/var/log/kubernetes/") {
+		t.Errorf("report: sources %q and gaps %+v, want the path", got.Sources, got.Gaps)
 	}
 }
 
