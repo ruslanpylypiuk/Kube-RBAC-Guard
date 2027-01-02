@@ -1,0 +1,14 @@
+{
+  "name": "kuberbacguard-screenshots",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.3",
+    "@fontsource-variable/jetbrains-mono": "6.0.3",
+    "playwright-core": "1.66.1",
+    "sharp": "0.35.6"
+  }
+}

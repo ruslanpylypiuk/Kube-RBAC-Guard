@@ -28,6 +28,8 @@ make image        # builds the container image kuberbacguard:dev
 
 The sample cluster of `kuberbacguard demo` is in `cmd/kuberbacguard/demo`. Its audit log comes from a table in `hack/demo/audit.py`. After a change there, run `python3 hack/demo/audit.py > cmd/kuberbacguard/demo/audit.log`.
 
+The screenshots in `docs/images` show that sample cluster. `make screenshots` takes them again after a change to the web UI, and needs Node.js 24 or later. It downloads a headless Chromium, unless `CHROME` is the path of one you have. It uses ports 19600 and 19601, and `PORT` picks another pair.
+
 ## Run the tests
 
 ```bash

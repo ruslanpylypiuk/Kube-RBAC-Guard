@@ -73,6 +73,14 @@ docs-serve:
 docs-cli:
 	python3 hack/docs/cli.py > docs/reference/cli.md
 
+# Takes the UI screenshots in docs/images from `kuberbacguard demo`. CHROME names
+# a browser to use in place of the one it downloads.
+.PHONY: screenshots
+screenshots: build
+	cd hack/screenshots && npm ci --no-audit --no-fund
+	$(if $(CHROME),,cd hack/screenshots && npx playwright-core install chromium-headless-shell)
+	node hack/screenshots/capture.mjs
+
 .PHONY: cover fuzz
 
 # Counts a line covered by any package's tests. CI fails below the floor set
