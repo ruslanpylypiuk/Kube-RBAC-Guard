@@ -535,6 +535,7 @@ A false "Unused" would tell you to delete a permission that is in use. Each case
 - [x] **Phase 6.** Postgres store that several collectors and clusters share, webhook HA in the Helm chart, `copy` between SQLite and Postgres, RBAC stored per cluster (6.13), one page for every cluster in the database (6.14), a fleet overview as its landing screen (6.15), and the chart for it (6.16), all done ([plan](docs/plan.md#phase-6-postgres-store-and-multi-cluster-view))
 - [ ] **Phase 7.** A date for every rule and every binding subject, so a permission added while a collector reads the cluster's RBAC does not read `Unused`. Done: the collector records when it first read each rule and subject, and one that is new inside the window reads `Unobservable` by itself. `--idle` on `report` and `generate` judges it once it is older than the threshold, and the web UI says from which day it can be judged ([plan](docs/plan.md#phase-7-date-rules-and-binding-subjects), with [what remains after it](docs/plan.md#what-remains-after-phase-7))
 - [x] **Phase 8.** `check`, a gate for pull requests that change RBAC: it replays the recorded requests against the proposed manifests ([plan](docs/plan.md#phase-8-a-gate-for-rbac-changes))
+- [ ] **Phase 9.** Designed, not built: denied requests kept and shown, so a cut that breaks a workload is seen soon after it ships, and Prometheus gauges for how a cluster's RBAC drifts ([plan](docs/plan.md#phase-9-denied-requests-and-drift))
 
 &nbsp;
 
