@@ -2516,7 +2516,7 @@ The tool reads one half of the authorizer's answers. A request that was allowed 
 
 Goal: catch a harmful cut soon after it ships, and show how a cluster's RBAC drifts. Three parts:
 
-- **Denied requests are kept, by shape, and shown** where the operator already looks: `report`, the page, `mcp`, a gate for the time after a change, and two counters on the collector.
+- **Denied requests are kept, by shape, and shown** where the operator already looks: `report`, the page, `mcp`, a gate for the time after a change, and counters on the collector.
 - **A denial counts against `Unused`.** A permission that was asked for and denied is not one that nobody needs.
 - **What the page counts is exported** as Prometheus gauges per cluster, and the tool's rule matching is checked against the API server's own account of every allowed request.
 
@@ -2533,7 +2533,7 @@ Status: designed on 2 Jan 2027. Nothing is built. What an audit event holds was 
 | `report`, `mcp`, the page | Yes, 9.4 and 9.6 | They run one analysis. A section there costs no second reader |
 | A gate for the time after a change: `check --since` | Yes, 9.5 | `check --after` asks before the merge, and nothing asks after the apply. It has the exit codes for "cannot tell" |
 | `--fail-on` of `report` or of `check` for denials | No | Both are about dangerous permissions: unused ones in `report`, new ones in `check`. Two meanings behind one flag would make its exit code unreadable |
-| Notifications, a webhook of the tool's own | No | Alertmanager routes, groups and silences. The tool gives it two counters. Without Prometheus, `check --since` in a CronJob exits with 1 |
+| Notifications, a webhook of the tool's own | No | Alertmanager routes, groups and silences. The tool gives it counters. Without Prometheus, `check --since` in a CronJob exits with 1 |
 | The `reason` annotation to confirm the tool's matching | Yes, 9.7, as a counter | It is an independent account of the same decision, and it agreed on every request measured |
 | The `reason` annotation to correct attribution | No | It names one binding of several, and no rule ([the second opinion](#the-second-opinion)) |
 | Drift as gauges on `serve` | Yes, 9.8 | The fleet overview counts them already. Prometheus keeps the series |
@@ -2902,7 +2902,7 @@ The fleet overview counts, per cluster and at the threshold its card opens on, t
 | `kuberbacguard_dangerous_grants_new` | `level` (3), `within` (2) | 6 |
 | `kuberbacguard_denied_shapes` | `class` (3), `state` (3) | 9 |
 
-That is 39 series for a cluster, and 7,800 for 200 clusters.
+That is 38 series for a cluster, and 7,600 for 200 clusters.
 
 - **No label is a name.** Not a subject, a namespace, a role, a verb or a resource. "Which one" is the page's answer. So the number of series depends on the number of clusters alone.
 - **A scrape computes nothing.** It reads the counts that the last refresh made, for `--all-clusters` the fleet's summaries. `kuberbacguard_view_timestamp_seconds` says how old they are.
@@ -2960,7 +2960,7 @@ The rules for every box are phase 6's: the baseline first, what trunk does in ev
 - [ ] Unit, the guide's logins, by `TestPostgresLoginsOfTheDeploymentGuide`: `krg_collector` writes and evicts, `krg_report` and `krg_ui` read and cannot write, and with 0.6.0's grants the collector keeps none and names the grant. The retired cluster's SQL leaves no row.
 - [ ] Live: `hack/e2e-denied.sh`. After the probes the table holds one row for each that counts, with the counts of the counter. The watch is one row with count 1. Then the cut of the run above: `first_seen_total{was="allowed"}` goes from 0 to 1 within one flush. Two webhook collectors on the Postgres of `hack/pg.sh`: the rows' counts are the requests sent, not twice that. The upgrade, as in 7.4: the chart of 0.6.0 with the guide's logins, then this chart, before and after the grant. Trunk has no table.
 - [ ] Perf: flush p50 into 20,000 usage rows on both stores with no denial in the batch, merge base first. Fails above the baseline plus 5%. The same with 500 denials in the batch, recorded here. A flush that evicts 500 rows of a cluster at its limit, recorded here. Collector `memory.peak` with 5,000 pending shapes: fails above 8 MiB more.
-- [ ] Waits for the operator's review: a new table, three metrics, and on Postgres a grant that includes `DELETE`.
+- [ ] Waits for the operator's review: a new table, two metrics, and on Postgres a grant that includes `DELETE`.
 
 #### 9.3 A denial keeps a permission from Unused
 
@@ -3015,7 +3015,7 @@ The rules for every box are phase 6's: the baseline first, what trunk does in ev
 
 - [ ] Depends on: 9.4, for the denied rows.
 - [ ] The change: `/metrics` on `--health-listen`, the gauges of [drift](#drift), and the count of new permissions in the summary.
-- [ ] Unit: each gauge is the number the fleet card shows for the same store. A held cluster has `kuberbacguard_view_held` 1 and no series of `kuberbacguard_permissions`. A scrape reads no store and lists no RBAC, by counters on both. A permission dated 23 hours before the window's end is new within `1d`, and one dated 25 hours before it is not. With 300 clusters in the database the answer has 39 series for each.
+- [ ] Unit: each gauge is the number the fleet card shows for the same store. A held cluster has `kuberbacguard_view_held` 1 and no series of `kuberbacguard_permissions`. A scrape reads no store and lists no RBAC, by counters on both. A permission dated 23 hours before the window's end is new within `1d`, and one dated 25 hours before it is not. With 300 clusters in the database the answer has 38 series for each.
 - [ ] Live: `ALL_CLUSTERS=1 hack/e2e-ui.sh`, extended: the gauges of each cluster equal `GET /api/v1/clusters`. After a rule is added on one cluster, `kuberbacguard_permissions_new{within="1d"}` grows there and not on the other.
 - [ ] Perf: a scrape with 200 clusters, recorded here. Fails above 50 ms.
 - [ ] Waits for the operator's review: a new endpoint without sign-in on the health port.
