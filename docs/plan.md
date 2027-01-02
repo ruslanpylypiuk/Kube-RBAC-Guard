@@ -2850,7 +2850,7 @@ On an allowed request the API server says which binding its RBAC authorizer matc
 | Allowed events whose reason names a binding, with the RBAC unchanged | 2,326. For all 2,326 a rule of the named role, for the named subject, allows the request as the tool reads it |
 | The same over the whole log, after one cut, a Role that lost `list` | 3,350, of which 4 do not agree: the four `list` requests that the cut rule had allowed before it |
 | Allowed events with an empty reason | 1,322 of 4,672: the Node authorizer, `system:masters`, the loopback. RBAC did not decide them |
-| Of those, events that more than one binding allows, as the tool reads the RBAC | 821 of 3,350 |
+| Events whose reason names a binding, and that more than one binding allows as the tool reads the RBAC | 821 of 3,350 |
 | A ServiceAccount with a ClusterRoleBinding and a RoleBinding that both allow the request | Named the ClusterRoleBinding 20 times of 20 |
 | The subject named | The binding's own: `ServiceAccount "app/demo"`, or `Group "system:serviceaccounts:demo"` for a grant to a group |
 
