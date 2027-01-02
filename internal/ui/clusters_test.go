@@ -409,16 +409,54 @@ func TestClusterList(t *testing.T) {
 	}
 }
 
-// The list tells where a log came from without the path of its file, which is
-// of the collector's host.
-func TestClusterListLeavesOutPaths(t *testing.T) {
-	ft := newFleet(t, "a")
-	stored := `["eks:us-west-2//aws/eks/demo/cluster","file:/var/log/kubernetes/audit/audit.log","file:audit.log","webhook"]`
-	ft.exec(t, `UPDATE windows SET sources = ?`, stored)
+// The list and the view tell where a log came from without the path of its
+// file, which is of the collector's host.
+func TestAnswersLeaveOutPathsOfLogs(t *testing.T) {
+	stored := []string{"eks:us-west-2//aws/eks/demo/cluster", "file:/var/log/kubernetes/audit/audit.log", "file:audit.log", "webhook"}
 	want := []string{"eks:us-west-2//aws/eks/demo/cluster", "file:audit.log", "file:audit.log", "webhook"}
-	if got := ft.list(t)["a"].Sources; !slices.Equal(got, want) {
-		t.Errorf("sources %q, want %q", got, want)
+	check := func(what string, h http.Handler, path string, sources func(body []byte) []string) {
+		t.Helper()
+		w := get(h, path)
+		if got := sources(w.Body.Bytes()); w.Code != http.StatusOK || !slices.Equal(got, want) || strings.Contains(w.Body.String(), "/var/log") {
+			t.Errorf("%s, GET %s: %d, sources %q, want %q and no path", what, path, w.Code, got, want)
+		}
 	}
+	listed := func(body []byte) []string {
+		var l clusterList
+		if err := json.Unmarshal(body, &l); err != nil || len(l.Clusters) != 1 {
+			t.Fatalf("clusters: %s (%v)", body, err)
+		}
+		return l.Clusters[0].Sources
+	}
+	viewed := func(body []byte) []string {
+		var v View
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.Report.Window.Sources
+	}
+
+	in := inputsWith(3)
+	in.Window.Sources = slices.Clone(stored)
+	one, _ := newServer(auth.None{}, static(in))
+	check("one cluster", one.Handler(), "/api/v1/clusters", listed)
+	check("one cluster", one.Handler(), "/api/v1/view", viewed)
+	check("one cluster", one.Handler(), "/api/v1/view?idle=3d", viewed)
+	if !slices.Equal(in.Window.Sources, stored) {
+		t.Errorf("the inputs' own sources became %q", in.Window.Sources)
+	}
+
+	ft := newFleet(t, "a")
+	raw, _ := json.Marshal(stored)
+	ft.exec(t, `UPDATE windows SET sources = ?`, string(raw))
+	check("every cluster", ft.h, "/api/v1/clusters", listed)
+	check("every cluster", ft.h, "/api/v1/view?cluster=a", viewed)
+	ft.wait()
+
+	nothing := newFleet(t, "a")
+	nothing.exec(t, `UPDATE windows SET sources = ?, events_counted = 0`, string(raw))
+	check("no request counted", nothing.h, "/api/v1/view?cluster=a", viewed)
+	nothing.wait()
 }
 
 // Before the collector has created the database there is no cluster to list,

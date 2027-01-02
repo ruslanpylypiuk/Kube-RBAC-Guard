@@ -182,8 +182,8 @@ type grantState struct {
 	implied map[concrete]impliedKind
 	// excepted holds, per tuple, the exception that keeps it, or nil.
 	excepted []*rbac.Exception
-	// young counts the tuples that only their date keeps from Unused.
-	young int
+	// young are the tuples that only their date keeps from Unused.
+	young []int
 	// dangers holds, per tuple, the catalogue entries it reaches.
 	dangers []danger
 	// hold is why a tuple that would read Unused does not, or "".
@@ -487,13 +487,6 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options, s
 		object(rbac.ObjectRef{Kind: rbac.KindRoleBinding, Namespace: b.Namespace, Name: b.Name}, &b.ObjectMeta, "subjects")
 	}
 
-	exceptions := map[exceptionKey][]*rbac.Exception{}
-	for i := range opts.Exceptions {
-		e := &opts.Exceptions[i]
-		k := exceptionKey{e.Subject, e.Binding, e.Role}
-		exceptions[k] = append(exceptions[k], e)
-	}
-
 	byUser := map[string][]int{}
 	byGroup := map[string][]int{}
 	groupsOf := map[string][]string{}
@@ -610,13 +603,11 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options, s
 		for ti := range st.tuples {
 			st.tuples[ti].spots = blind(ti, st.tuples[ti])
 		}
-		// a subject's exceptions are stored under its key with no binding or role
-		keepers := slices.Concat(exceptions[exceptionKey{g.Subject, g.Binding, g.Role}], exceptions[exceptionKey{subject: g.Subject}])
-		st.excepted = except(st, keepers)
+		st.excepted = make([]*rbac.Exception, len(st.tuples))
 		for ti := range st.tuples {
 			if age[ti] != "" && st.since[ti].By != rbac.ByNone && st.hold == "" && st.uses[ti].count == 0 &&
-				slices.Equal(st.reasons(ti), age[ti:ti+1]) && st.keeper(ti, keepers) == nil {
-				st.young++
+				slices.Equal(st.reasons(ti), age[ti:ti+1]) {
+				st.young = append(st.young, ti)
 			}
 		}
 		st.verdict, st.reason = classify(st)
@@ -630,66 +621,12 @@ func newPass(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options, s
 		st.permissions = permissions(st)
 		states[gi] = st
 	}
-	return &pass{usage: usage, states: states, masks: policy.masks(), applying: applying, byUser: byUser, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
+	return &pass{usage: usage, states: excepting(states, opts.Exceptions), masks: policy.masks(), applying: applying, byUser: byUser, groupsOf: groupsOf, aggregated: aggregated, bootstrap: bootstrap,
 		untracked: untracked, rests: dates.rests(), doubts: doubts, unread: unread, idle: opts.Idle, hold: opts.Hold}
 }
 
 func Analyze(s rbac.Snapshot, usage []rbac.Usage, w rbac.Window, opts Options) Result {
-	ps := newPass(s, usage, w, opts)
-	states, groupsOf, bootstrap := ps.states, ps.groupsOf, ps.bootstrap
-	held := len(opts.Hold) > 0
-	coveredBy := map[int][]rbac.GrantRef{}
-	if !held {
-		coveredBy = markRedundant(states, ps.applying, usage)
-	}
-	locations := locate(states, ps.aggregated)
-	suggestions, notes := suggest(states, locations, bootstrap, coveredBy, !held)
-
-	res := Result{Window: w, Managed: bootstrap, Exceptions: opts.Exceptions, Dangling: rbac.DanglingBindings(s), Untracked: ps.untracked, Dating: ps.rests, Workloads: opts.Workloads, Idle: opts.Idle, Held: opts.Hold}
-	unreadNote := unreadNotes(w, usage)
-	for gi, st := range states {
-		system := excluded(st.grant.Subject, groupsOf[st.grant.Subject.Username()])
-		if system && !opts.IncludeSystem {
-			continue
-		}
-		res.Young += st.young
-		f := rbac.Finding{
-			Grant:         st.grant,
-			Verdict:       st.verdict,
-			MatchedCount:  st.count,
-			ObservedVerbs: observedVerbs(usage, st.matched),
-			Observed:      observed(usage, st.matched),
-			Permissions:   st.permissions,
-			Reason:        st.reason,
-			CoveredBy:     coveredBy[gi],
-			Note:          notes[gi].text,
-			StaysInRole:   notes[gi].staysInRole,
-			Suggestion:    suggestions[gi],
-			System:        system,
-		}
-		if slices.ContainsFunc(f.Permissions, func(p rbac.Permission) bool { return p.Verdict == rbac.Unused }) {
-			for _, n := range []string{unreadNote(st.grant.Subject), ps.doubts.note(st.grant.Subject)} {
-				if n != "" {
-					f.Note = strings.TrimPrefix(f.Note+". "+n, ". ")
-				}
-			}
-		}
-		if res.Findings == nil { // stays nil without a finding
-			res.Findings = make([]rbac.Finding, 0, len(states)-gi)
-		}
-		res.Findings = append(res.Findings, f)
-	}
-	for _, s := range ps.masks {
-		if opts.IncludeSystem || !excluded(s, groupsOf[s.Username()]) {
-			res.Masks = append(res.Masks, s)
-		}
-	}
-	res.Unbound = unbound(states, usage, groupsOf)
-	res.Confined = ps.confined(states)
-	res.Removals, res.Excluded, res.ManagedBindings = removals(states, groupsOf, bootstrap, opts)
-	res.Risks = risks(states, locations, groupsOf, bootstrap, opts)
-	res.Risks.Catalogue = describe(res)
-	return res
+	return Prepare(s, usage, w, opts).With(opts.Exceptions)
 }
 
 // unbound returns the subjects of usage that no grant's subject covers.

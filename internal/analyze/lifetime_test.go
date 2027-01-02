@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,50 @@ func TestYoungCountsWhatOnlyTheAgeKeepsFromUnused(t *testing.T) {
 		s := rbac.Snapshot{ClusterRoles: []rbacv1.ClusterRole{r}, ClusterRoleBindings: []rbacv1.ClusterRoleBinding{crb("readers", "reader", tc.who)}}
 		if got := Analyze(s, tc.usage, w, tc.opts).Young; got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An exception takes from Young the permissions it covers and that were in it.
+// One that is Unobservable for another reason never was.
+func TestExceptionsTakeFromYoungOnlyWhatItCounts(t *testing.T) {
+	granting := func(resources ...string) demo {
+		return demo{rules: []rbacv1.PolicyRule{{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: resources}}}
+	}
+	// the collector first read configmaps and secrets two hours before the window's end
+	was, now := granting("nodes/metrics"), granting("nodes/metrics", "configmaps", "secrets")
+	dates := collected(map[time.Duration]demo{-time.Hour: was, 22*time.Hour - 5*time.Minute: was, 22 * time.Hour: now})
+	dates = dates.ReadBy(now.snapshot(), dates.CheckedAt, 0)
+	w, opts := window(), Options{Dates: &dates}
+	prepared, plain := Prepare(now.snapshot(), nil, w, opts), Analyze(now.snapshot(), nil, w, opts)
+	rule, err := rbac.RuleScope(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := func(resource string) rbac.Scope {
+		s, err := rbac.PermissionScope(0, "get", "", resource, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		name   string
+		scopes []rbac.Scope
+		want   int
+	}{
+		{"none", nil, 2},
+		{"the old one", []rbac.Scope{one("nodes/metrics")}, 2},
+		{"a new one", []rbac.Scope{one("secrets")}, 1},
+		{"the old one and a new one", []rbac.Scope{one("nodes/metrics"), one("secrets")}, 1},
+		{"the rule", []rbac.Scope{rule}, 0},
+	} {
+		opts.Exceptions = nil
+		for i, s := range tc.scopes {
+			opts.Exceptions = append(opts.Exceptions, exceptionFor(strconv.Itoa(i), plain.Findings[0], s))
+		}
+		if anew, again := Analyze(now.snapshot(), nil, w, opts).Young, prepared.With(opts.Exceptions).Young; anew != tc.want || again != tc.want {
+			t.Errorf("%s: %d, and %d from the kept analysis, want %d", tc.name, anew, again, tc.want)
 		}
 	}
 }

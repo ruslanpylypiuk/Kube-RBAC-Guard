@@ -448,6 +448,29 @@ func TestMCPEveryCluster(t *testing.T) {
 	})
 }
 
+// A client is told the name of an audit log file and not its path, which is of
+// the collector's host. The report, which its operator runs, has the path.
+func TestMCPLeavesOutThePathOfTheLog(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "kbg.db")
+	seedStored(t, db, time.Now(), time.Now())
+	flags := []string{"--db", db, "--cluster", "fixture", "--rbac", "stored"}
+	body, _, err := askMCP(t, flags...).try("list_clusters", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decode[struct{ Clusters []mcpserver.Cluster }](t, body).Clusters
+	if len(got) != 1 || !slices.Equal(got[0].Sources, []string{"file:audit.log"}) || strings.Contains(body, "/var/log") {
+		t.Errorf("list_clusters: %s", body)
+	}
+	out, stderr, code := kbg(t, t.TempDir(), append([]string{"report", "--format", "json"}, flags...)...)
+	if code != 0 {
+		t.Fatalf("report: exit %d, stderr %q", code, stderr)
+	}
+	if got := decode[report.Report](t, out).Window.Sources; !slices.Equal(got, []string{"file:/var/log/kubernetes/audit.log"}) {
+		t.Errorf("report: sources %q, want the path", got)
+	}
+}
+
 // What --all-clusters says of a cluster it cannot report on names no flag that
 // it refuses, and says how to serve that cluster from its API instead.
 func TestMCPEveryClusterSuggestsFlagsThatApply(t *testing.T) {

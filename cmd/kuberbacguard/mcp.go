@@ -205,7 +205,7 @@ func (s *mcpSource) Clusters(ctx context.Context) ([]mcpserver.Cluster, error) {
 // describe says how old what the store holds of a cluster is, and why load
 // would hold or refuse its report.
 func (in inputs) describe(i store.ClusterInfo) mcpserver.Cluster {
-	c := mcpserver.Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: i.Sources, RBAC: *in.rbac}
+	c := mcpserver.Cluster{Name: i.Name, UID: i.UID, Start: i.Start, End: i.End, Sources: ui.WithoutPaths(i.Sources), RBAC: *in.rbac}
 	if i.End.IsZero() {
 		c.Held = append(c.Held, "no events recorded yet")
 	}

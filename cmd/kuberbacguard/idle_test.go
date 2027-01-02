@@ -129,8 +129,8 @@ func youngLines(r report.Report) []string {
 	return out
 }
 
-// At one threshold report gives the page's view and generate the page's plan,
-// to the byte.
+// At one threshold report gives the page's view, the path of the log aside, and
+// generate the page's plan, to the byte.
 func TestIdleReadsAsThePage(t *testing.T) {
 	unused := map[int]bool{}
 	for _, r := range readsAsThePage(t, idleArgs(t, 30*day)) {
@@ -207,6 +207,8 @@ func readsAsThePage(t *testing.T, args []string) map[string]report.Report {
 		got := idleReport(t, args, "--include-system", "--idle", idle)
 		want := decode[ui.View](t, get("/api/v1/view?idle="+preset)).Report
 		reports[preset] = want
+		// the page is not told the path of the log
+		got.Window.Sources = ui.WithoutPaths(got.Window.Sources)
 		// the page also marks users and groups it hides until asked
 		for _, r := range []report.Report{got, want} {
 			for i := range r.Subjects {
