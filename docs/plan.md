@@ -2747,8 +2747,8 @@ A denial is a request, not a use. It credits no grant, moves no `lastSeen`, and 
 | A denial inside the judged window, of a request that a permission the subject holds now would allow | The permission reads |
 |---|---|
 | It was used | `Used`, as before |
-| It would read `Unused` | `Unobservable`: `list secrets was asked for and denied 38 times until 2027-01-02T11:18:12Z, before it was granted` |
-| The same, when the grant is older than the last denial, as for the state `unexplained` | `Unobservable`: `list secrets was denied 3 times, last at ..., although RBAC as read now allows it: another authorizer denied it, or the permission was gone meanwhile` |
+| It would read `Unused`, and its grant is older than the last denial, as for the state `unexplained` | `Unobservable`: `list secrets was denied 3 times, last at 2027-01-02T11:18:12Z, although RBAC as read now allows it: the permission was gone meanwhile, or another authorizer denied it` |
+| It would read `Unused`, and its grant is as young as the denial. Phase 7 doubts such a grant by its date, where it has one | `Unobservable`: `list secrets was asked for and denied 38 times until 2027-01-02T11:18:12Z, before it was granted` |
 | It would read `Excepted` | `Unobservable`. A reason comes before an exception, as everywhere |
 | It is `Unobservable` already | The same, with one more reason |
 | Its grant would be `Redundant` | Not marked. A grant with a reason never is |
