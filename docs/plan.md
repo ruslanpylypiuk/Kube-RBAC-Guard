@@ -2529,7 +2529,7 @@ Status: designed on 2 Jan 2027. Nothing is built. What an audit event holds was 
 | Part | Decision | Why |
 |---|---|---|
 | Keep denied requests by shape, as usage is kept | Yes, 9.1 and 9.2 | The log has them, the normalizer already builds their key and throws it away |
-| A denial keeps a permission from `Unused` | Yes, 9.3 | Without it a cut that was reverted is proposed again one threshold later |
+| A denial keeps a permission from `Unused` | Yes, 9.3 | Without it a cut that was reverted within minutes is proposed again the same day |
 | `report`, `mcp`, the page | Yes, 9.4 and 9.6 | They run one analysis. A section there costs no second reader |
 | A gate for the time after a change: `check --since` | Yes, 9.5 | `check --after` asks before the merge, and nothing asks after the apply. It has the exit codes for "cannot tell" |
 | `--fail-on` of `report` or of `check` for denials | No | Both are about dangerous permissions: unused ones in `report`, new ones in `check`. Two meanings behind one flag would make its exit code unreadable |
@@ -2650,17 +2650,19 @@ analyze.Options += Denials
 impliedKind     += denied           a denial implies the request, as a watch implies a list
 
 DeniedRow     a Denial as a reader shows it
-              lastAllowed   lastSeen of the usage row with the equal key, when there is one
+              allowed       firstSeen and lastSeen of the usage row with the equal key, when there is one
               allowedNow    a grant of the RBAC just read allows it, asked as check asks: with every group
                             it was seen in, any name where none was recorded, and any namespace for a denied
                             impersonation of a ServiceAccount
-              class         lost       lastAllowed is set: the same request was allowed in the stored window
-                            new        it is not, and the first denial is inside the judged window, and after
+              class         lost       the same request was allowed before its last denial
+                            new        it was not, and the first denial is inside the judged window, and after
                                        the first event a collector of this phase read
-                            standing   it is not, and the first denial is older: nothing recent caused it
-              state         open         allowedNow is false
-                            granted      allowedNow, and the grant is dated after the last denial
-                            unexplained  allowedNow, and the grant is older than the last denial
+                            standing   it was not, and the first denial is older: nothing recent caused it
+              state         granted      the same request was allowed after its last denial. Or allowedNow, by
+                                         a grant dated no more than 10 s before the last denial: the
+                                         authorizer reads RBAC from a cache
+                            unexplained  allowedNow, by a grant older than that, and not allowed since
+                            open         neither: not allowed since, and no grant allows it now
               fix           the rule that would allow it, for an open row: text, as a suggestion is
 report.Report   += denied {since, rows[], standing, past, hidden, other, dropped}
 View            += denied, the same
@@ -2746,12 +2748,14 @@ A denial is a request, not a use. It credits no grant, moves no `lastSeen`, and 
 |---|---|
 | It was used | `Used`, as before |
 | It would read `Unused` | `Unobservable`: `list secrets was asked for and denied 38 times until 2027-01-02T11:18:12Z, before it was granted` |
-| The same, when the grant is older than the denial | `Unobservable`: `list secrets was denied 3 times, last at ..., although RBAC as read now allows it: another authorizer denied it, or the permission was gone meanwhile` |
+| The same, when the grant is older than the last denial, as for the state `unexplained` | `Unobservable`: `list secrets was denied 3 times, last at ..., although RBAC as read now allows it: another authorizer denied it, or the permission was gone meanwhile` |
 | It would read `Excepted` | `Unobservable`. A reason comes before an exception, as everywhere |
 | It is `Unobservable` already | The same, with one more reason |
 | Its grant would be `Redundant` | Not marked. A grant with a reason never is |
 
-The loop this closes: a permission reads `Unused` and is cut. The workload is denied. The operator puts the permission back. Phase 7 dates it as new, so it reads `Unobservable` for one threshold. Then it reads `Unused` again, unless the workload happened to run, and the tool proposes the cut that broke it.
+The loop this closes: a permission reads `Unused` and is cut. The workload is denied. The operator puts the permission back within minutes. A rule that is gone and back between two reads of the RBAC keeps its old date, which is a limit [phase 7 states](#what-remains-after-phase-7). So nothing in the store says that anything happened, the permission reads `Unused` the same day, and the tool proposes the cut that broke the workload. The denial is the only trace of it.
+
+A revert slower than that is dated as new by phase 7 and doubted for one threshold by its date. There the denial adds its reason and no time.
 
 - **The mechanism is the implied request.** A watch implies a list. A denial implies the request itself. `impliedReasons` gives the reason, and `narrow` keeps the shape, so a wildcard that was used for pods and asked for Secrets is narrowed to both. `generate` carries the shape into the new role with the reason as its comment.
 - **It lasts as long as a use would.** A denial older than the judged window changes no verdict, as a use older than it does not. The pass over the older usage shows it as "last asked for". What is rarer than the threshold needs an exception, or a CronJob that [8.2](#82-workload-aware-verdicts) knows.
@@ -2778,7 +2782,7 @@ The observability table gains one row:
 | An access review that answers "no" | A question, not a request. Pages ask them to grey out buttons | No event has the answer at `Metadata` level, so nothing is counted. Bodies are not read |
 | The kubelet, by the Node authorizer | Denied for the Secret of a pod that is gone. Common and harmless | `why: other`, and `system:node:*` is hidden as in `report` |
 | A webhook authorizer | It may deny what RBAC allows | `why: other` when it gives a reason. Not tested ([unproven](#unproven-in-phase-9)) |
-| A denial before the binding existed: a start, a rollout, a Helm install | Denied for seconds, then allowed for good | State `granted`: the grant is dated after the last denial. Listed last, and no gate fails on it |
+| A denial before the binding existed: a start, a rollout, a Helm install | Denied for seconds, then allowed for good | State `granted`: the request was allowed after its last denial, or its grant is as young as the denial. Listed last, and no gate fails on it |
 | The control plane at the cluster's start | 64 events on kind | The same, and hidden with the other control-plane identities |
 | A controller that tries an optional API and goes on without it | Denied at every restart, for years | Class `standing`. Counted, not listed first, no alert after the first day |
 | A scanner, or a person who mistypes | Many shapes, once each | The limits per subject. Users are listed after ServiceAccounts. `lost` still comes first for anyone |
@@ -2873,7 +2877,7 @@ kuberbacguard_authorizer_checks_total{result}
 - **The check waits for the next read.** The four requests above are why: against RBAC read after a cut, a request from before it looks like a disagreement. A shape that does not agree is held, 256 at most, until the next read says whether the objects changed.
 - **A disagreement is logged once per shape,** with the request and the binding, and asks to be reported. It changes no verdict in this phase.
 - **`doctor`** runs the same check on its sample of the log's end, against the RBAC it reads.
-- **The other direction comes with the denials.** State `unexplained` is a request that RBAC denied although, as the tool reads RBAC, a grant older than the denial allows it. That is the tool matching more than the API server does, which is what makes a grant `Redundant` that is not, or a `check` that misses a refusal.
+- **The other direction comes with the denials.** State `unexplained` is a request that RBAC denied although, as the tool reads RBAC, a grant older than the denial allows it. One cause is a permission that was gone between two reads. The other is the tool matching more than the API server does, which is what makes a grant `Redundant` that is not, or a `check` that misses a refusal. The row names both, and the store cannot tell them apart.
 - **Limits.** A rule that was there only between two reads, and allowed a request, counts as a disagreement. A collector with `--no-snapshot` checks nothing.
 
 ### Drift
@@ -2968,10 +2972,10 @@ The rules for every box are phase 6's: the baseline first, what trunk does in ev
 
 - [ ] Depends on: 9.2. Ships in the release of 9.2, so that Postgres needs its grants once.
 - [ ] The change: `UsageAfter` reads the denials, and every reader passes them as `Options.Denials`: `report`, `generate`, `check`, `mcp`, both loaders of `serve`. The implied kind `denied`, its two reasons, and the row of the observability table. A reader whose login may not read the table stops with the grant in the error.
-- [ ] You see: a permission that was cut, denied and put back reads `Unobservable` with the count and the time, where the merge base reads `Unused` once it is a threshold old.
+- [ ] You see: a permission that was cut, denied and put back within minutes reads `Unobservable` with the count and the time, where the merge base reads `Unused`.
 - [ ] Property (`TestDenialsOnlyAddDoubt`), on generated clusters whose requests, allowed and denied, went through the collector and a store: with the denials every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, `Used` or `Redundant`. No removal is new. Following the report, or a plan of `generate`, still allows each recorded request, and now each request that was denied in the window and that the RBAC grants today. Taking the rule out fails it. The safety test of phase 1 and the five properties of phase 5 hold with denials given, the fourth with one more way for a request to be needed: it was asked for and denied in the window.
 - [ ] Unit: each row of [verdicts and denials](#verdicts-and-denials) in the report, the plan and the check at once. A denial older than the judged window changes nothing. A grant to a group, with the requester in it on one denial of two. A wildcard used for pods and denied for Secrets is narrowed to both. A denied impersonation of a ServiceAccount doubts a grant of `impersonate` in its namespace. `escalation` changes no verdict. With no denials every report has the merge base's bytes.
-- [ ] Live: `hack/e2e-denied.sh`, the loop. A ServiceAccount has `get` and `list` on ConfigMaps and only ever gets. `list` is cut, asked for and denied three times, and put back. With `--idle` set so that the window starts after the read that found it back: the merge base reads `list` `Unused` and `generate` drops it. This PR reads it `Unobservable` and keeps it in the plan.
+- [ ] Live: `hack/e2e-denied.sh`, the loop. A ServiceAccount has `get` and `list` on ConfigMaps and only ever gets. `list` is cut, asked for and denied three times, and put back before the collector reads the RBAC again, so the history dates nothing. The merge base reads `list` `Unused` and `generate` drops it. This PR reads it `Unobservable` and keeps it in the plan. The same with the collector's read between the cut and the revert: both builds read `Unobservable`, and this one gives the denial as a second reason.
 - [ ] Perf: `report` wall time on the store of the live check, and on 15,400 objects with 20,000 usage rows and 20,000 denials, merge base first. Fails above the baseline plus 10%.
 - [ ] Waits for the operator's review: it changes verdicts and reasons, and on Postgres a reader needs its grant.
 
@@ -2980,7 +2984,7 @@ The rules for every box are phase 6's: the baseline first, what trunk does in ev
 - [ ] Depends on: 9.3.
 - [ ] The change: `DeniedRow`, its classes and states, the section in Markdown and JSON, the lines under it, the tool `denied`, and the rows in `summary` and `explain_subject`.
 - [ ] You see: the section of [what the operator sees](#what-the-operator-sees-in-phase-9).
-- [ ] Unit: each class and each state from a store built for it, with the database's clock replaced. `lost` needs the equal key in usage, and for `impersonate` the key without its namespace. A grant dated one second after the last denial is `granted`, one second before it `unexplained`. A row of a hidden identity is in `hidden` alone, and shown with `--include-system`. A store without the table says that denials are not kept. Golden files of both formats. `mcp` answers with the report's rows, in pages.
+- [ ] Unit: each class and each state from a store built for it, with the database's clock replaced. `lost` needs a use of the equal key before the last denial, and for `impersonate` the key without its namespace. A request allowed after its last denial is `granted`, whatever RBAC holds now. A grant dated 5 seconds before the last denial is `granted`, one dated 15 seconds before it `unexplained`. A row of a hidden identity is in `hidden` alone, and shown with `--include-system`. A store without the table says that denials are not kept. Golden files of both formats. `mcp` answers with the report's rows, in pages.
 - [ ] Live: `hack/e2e-denied.sh`. After the cut the report's first section names the ServiceAccount, the request, the time it was last allowed, and a rule that allows it. Applying that rule makes the next request pass, and the row `granted`. The scheduler's denials of the cluster's start are `granted` and hidden.
 - [ ] Perf: `report` wall time, merge base first. Fails above the baseline plus 10%.
 - [ ] Waits for the operator's review: a new section, and new fields in the JSON of `report` and `mcp`.
@@ -3061,7 +3065,8 @@ Each has a recommendation, and the plan above assumes it.
 - Constrained impersonation, whose denial may name another kind in `details`, was not tried.
 - The sentence of the escalation check was read on 1.35.0 only.
 - How many denied shapes a real cluster has, and how many are standing. The test cluster had none but its own start and the probes. The limits and the order of the list rest on that guess.
-- Whether `first_seen_total{was="allowed"}` is quiet enough to page on. Every shape is new at the first flush after the upgrade.
+- Whether `first_seen_total{was="allowed"}` is quiet enough to page on. Every shape is new at the first flush after the upgrade. A role that a Helm upgrade deletes and creates again can deny a request for a moment, and the counter cannot wait for the next request as the list does.
+- How far the authorizer's cache lags behind a new binding. The cut was denied 0.36 s after its patch. The 10 s of the state `granted` are a guess.
 - The savepoint inside the flush, on both stores and with both drivers, and what a flush with denials costs.
 - The memory of the rules the collector keeps for 9.7, at 15,400 objects in the chart's limits.
 - The agreement of 2,326 of 2,326 is the built-in roles of kind and six roles of the probe. No aggregated role with a custom child, no `resourceNames` rule with a subresource and no non-ASCII name was in it.
