@@ -151,7 +151,7 @@ kuberbacguard generate --cluster prod --db rbac.db \
 
 The web UI shows how a ServiceAccount gets each permission, which verbs it used and how often, and what to do about the dangerous ones.
 
-[![A ServiceAccount is selected. The map shows its RoleBinding and Role with the used verbs in green and the unused ones in amber, and the panel lists its dangerous permissions with the action for each.](images/ui-finding.png){ width="1440" height="900" loading=lazy }](images/ui-finding.png){ title="Open the full-size screenshot" }
+[![A StatefulSet is selected. The map shows its ServiceAccount, the ClusterRole it is bound to, and the verbs on each resource, with unused ones in amber and excepted ones in grey. The panel lists its dangerous permissions with the action for each.](images/ui-finding.png){ width="1440" height="900" loading=lazy }](images/ui-finding.png){ title="Open the full-size screenshot" }
 
 ## Find your way
 

@@ -41,9 +41,9 @@
 
 <sub>Every workload of a cluster. The amber part of a ring is the share of its permissions that went unused, and a triangle marks dangerous access.</sub>
 
-<img src="docs/images/ui-finding.png" width="100%" alt="A ServiceAccount is selected. The map shows its RoleBinding and Role with the used verbs in green and the unused ones in amber, and the panel lists its dangerous permissions with the action for each.">
+<img src="docs/images/ui-finding.png" width="100%" alt="A StatefulSet is selected. The map shows its ServiceAccount, the ClusterRole it is bound to, and the verbs on each resource, with unused ones in amber and excepted ones in grey. The panel lists its dangerous permissions with the action for each.">
 
-<sub>One ServiceAccount: how it gets each permission, what it used, and which dangerous ones to remove.</sub>
+<sub>One workload: how it gets each permission, what it used, and which dangerous ones to remove.</sub>
 
 &nbsp;
 

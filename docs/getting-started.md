@@ -175,7 +175,7 @@ Open <http://127.0.0.1:8080>. The map shows every workload by namespace. The amb
 
 Click a workload to see how it gets each permission, which ones it used, and what to remove.
 
-![A ServiceAccount is selected: the map shows its RoleBinding and Role with used verbs in green and unused ones in amber, and the panel lists its dangerous permissions with the action for each.](images/ui-finding.png)
+![A StatefulSet is selected: the map shows its ServiceAccount, the ClusterRole it is bound to, and the verbs on each resource, with unused ones in amber and excepted ones in grey, and the panel lists its dangerous permissions with the action for each.](images/ui-finding.png)
 
 If several clusters share one database, `serve --all-clusters` serves them all. Each cluster's collector must run with `--publish-snapshot`. The page opens on a card per cluster, with the ones that need attention first: clusters that have stopped reporting, then clusters whose data is too old to propose anything, then clusters with something to review. A card opens the cluster's map, and the "All clusters" button on it returns. On the map, the cluster's name in the header is a switcher, which says how old each cluster's data is.
 
