@@ -2,28 +2,57 @@
 
 What changed for the people who run KubeRBACGuard, newest release first. Each release publishes a container image, a Helm chart, and a [GitHub release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
-## Unreleased
+## 0.6.0 (2027-01-02)
+
+This release is about the web UI and about large clusters. No verdict and no generated role changes: `report` and `generate` write what 0.5.0 wrote for the same data.
+
+### Upgrade notes, from 0.5.0
+
+- **There is no new table, column, grant, chart value or flag.** `helm upgrade --reuse-values --version 0.6.0` works, and the chart renders the same objects as before. On Postgres no login needs anything first. From 0.4.0 or earlier, follow the [0.5.0 notes](#050-2026-12-31) as well.
+- **On a very large cluster `serve` needs more memory.** It keeps what its last view was made from until 10 minutes after its last use, so that the page is quick after a saved exception. That is about 260 MiB with 100,000 granted permissions, where the peak of the server rose by about 300 MiB, to between 1.4 and 1.6 GiB. With 10,000 no clear change was measured. If the UI's memory limit is tight, raise `ui.resources.limits.memory` and `ui.goMemLimit`. With `ui.readOnly` nothing is kept. [UI memory](docs/deploy.md#ui-memory)
+- **The web UI and `mcp` no longer say where the audit log lies on the collector's host.** `GET /api/v1/clusters`, `GET /api/v1/view` and the MCP tool `list_clusters` name the file alone, and so does the error of a rotated log that could not be read, also one that an earlier version stored. A client that took the path from `sources` gets the name. `report` still prints the path.
+- **Escape no longer leaves a cluster for the overview.** It closes what is open and unpins. The "All clusters" button on the map leads back.
+
+### Added
+
+- `GET /api/v1/view?idle=auto` answers with the threshold that the page opens on: a week, or the whole window while the log is shorter. The page needs one request for its first view then, where it needed two.
+- `GET /api/v1/clusters?summaries=false` lists the clusters without counting anything. The switcher uses it, and asks only when you open it.
+- `GET /api/v1/view` has `confined`, the cluster-wide grants that a plan narrows to some namespaces. `GET /api/v1/clusters` has `summary.excepted`, the dangerous grants that an exception keeps.
+- In the web UI the arrow keys move the map, an item that gets the keyboard focus slides into view, and a "More below" button shows when the map goes on under the footer.
 
 ### Changed
 
-- The web UI does less work on a large cluster. The view after a saved or removed exception reuses what the exception does not change, an exception is checked against the bindings of its own subject alone, and the overview counts an open cluster from the view it already has. What a view says is as before. [One read, several views](docs/internals/report-generate-ui.md#one-read-several-views)
-- The page needs one request for its first view where the log is shorter than a week, and the cluster switcher reads the list only when you open it. `GET /api/v1/view?idle=auto` and `GET /api/v1/clusters?summaries=false` are new.
-- In the web UI, Escape closes what is open and unpins, and no longer leaves the cluster for the overview. The arrow keys move the map, an item that gets the keyboard focus slides into view, and a "More below" button shows when the map goes on under the footer.
-- `GET /api/v1/clusters`, `GET /api/v1/view` and the MCP tool `list_clusters` name an audit log file without its path, which is of the collector's host. `report` still prints the path.
-- `report`, `check`, `mcp` and the web UI analyze a large cluster in less processor time, and say the same. With 100,000 granted permissions a Markdown report takes less than half of what it did. The difference is larger where thousands of bindings share one ClusterRole, or where a controller writes roles and bindings in every namespace.
-- The web UI stays responsive on a large cluster. With 100,000 granted permissions the Dangerous list and its filter answer in a fraction of a second where they took several, and the page takes half the memory. The Dangerous list and the removal candidates show 200 rows, and a button under them shows more. Their counts and the filter cover every row, as before.
+Large clusters take less time and memory. These numbers are of one cluster with 100,000 granted permissions, on a busy machine with 4 cores:
+
+| | 0.5.0 | 0.6.0 |
+|---|---|---|
+| `report --format json`, peak memory | 2.2 GiB | 0.8 GiB |
+| `report --format markdown`, processor time | 20 s | 9 s |
+| `generate --all` as YAML, processor time | 224 s | 10 s |
+| `generate --subject`, processor time | 5.4 s | 2 s |
+| Web UI: the view after a saved exception | 14 s | 4 s |
+| Web UI: how long the page freezes when the Dangerous list opens | 5.7 s | 0.1 s |
+| Web UI: 7 letters typed in that list's filter, until the result | 33 s | 0.7 s |
+| Web UI: memory of the page in the browser | 420 MiB | 209 MiB |
+
+- `report`, `check`, `mcp` and the web UI gain more where thousands of bindings share one ClusterRole, or where a controller writes roles and bindings in every namespace. Two such reports took 78 s and 67 s of processor time, and now take 5 s and 9 s.
+- The Dangerous list and the removal candidates show 200 rows, and a button under them shows more. Their counts and the filter cover every row, as before.
+- The web UI keeps a generated plan until an exception or the cluster's data changes, and analyzes only the bindings that reach the identity.
+- The view after a saved or removed exception reuses what the exception does not change, an exception is checked against the bindings of its own subject alone, and the overview counts an open cluster from the view it already has. [One read, several views](docs/internals/report-generate-ui.md#one-read-several-views)
 
 ### Fixed
 
-- In the web UI, a namespace drawn as a bubble counts its ServiceAccounts without pods, in its dots and its text. Its ring and its danger mark already counted them.
-- In the web UI, a click on a node under a hovered access chain reaches the node, and closing the panel opens no chain. In a narrow window the footer no longer covers the names of the last bubbles.
-- In the web UI, the reasons in the Dangerous list and the panel write times and lengths as the rest of the page does, "13 days" in place of `312h57m`.
-- The page no longer shows "0 unused" for what it could not judge. When RBAC is stale, the audit log lags, or the threshold asks for more log than there is, it says "not judged" and why, and the plan button is off. [Stale data is held, not hidden](docs/internals/report-generate-ui.md#stale-data-is-held-not-hidden)
-- In the chain, a rule limited by `resourceNames` is no longer drawn together with one that is not, and an unused verb is no longer hidden behind a used one, or behind "+N". [What the page may not hide](docs/internals/report-generate-ui.md#what-the-page-may-not-hide)
+The first five are places where the page showed less than there is. [What the page may not hide](docs/internals/report-generate-ui.md#what-the-page-may-not-hide)
+
+- The page no longer shows "0 unused" for what it could not judge. When RBAC is stale, the audit log lags, or the threshold asks for more log than there is, it says "not judged" and why, and "Generate roles" is off. [Stale data is held, not hidden](docs/internals/report-generate-ui.md#stale-data-is-held-not-hidden)
+- In the chain, a rule limited by `resourceNames` is no longer drawn together with one that is not, and an unused verb is no longer hidden behind a used one, or behind "+N".
 - The page says when a plan narrows a cluster-wide grant to the namespaces it was used in, where it said "Nothing to trim". The plan dialog warns about it above the YAML.
-- Dangerous grants that an exception keeps are marked on the map, and counted as "5 + 3 excepted" in the header and on the overview's cards. `GET /api/v1/clusters` has them as `summary.excepted`.
-- Redundant rules are no longer counted as rules to narrow. The panel counts them apart, and says which rule makes them redundant.
-- `generate --all` on a large cluster took minutes of CPU, because every plan searched all of the cluster's bindings again. With 100,000 grants and 10,000 ServiceAccounts it now takes seconds. `generate --subject` and the plan in the web UI analyze only the bindings that reach the identity, and the UI keeps a plan until an exception or the cluster's data changes. The plans are the same, byte for byte.
+- Dangerous grants that an exception keeps are marked on the map, and counted as "5 + 3 excepted" in the header and on the overview's cards.
+- A namespace drawn as a bubble counts its ServiceAccounts without pods, in its dots and its text. Its ring and its danger mark already counted them.
+- Redundant rules are no longer counted as rules to narrow. The panel counts them apart, and the YAML of a narrowed role names them in a comment.
+- A click on a node under a hovered access chain reaches the node, and closing the panel opens no chain. In a narrow window the footer no longer covers the names of the last bubbles.
+- The reasons in the Dangerous list and the panel write times and lengths as the rest of the page does, "13 days" in place of `312h57m`.
+- A changed audit policy reaches the views of a running `serve` at its next read.
 
 ## 0.5.0 (2026-12-31)
 

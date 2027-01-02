@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,6 +88,29 @@ func WithoutPaths(sources []string) []string {
 		out[i] = source
 	}
 	return out
+}
+
+// WindowWithoutPaths is w as a client may read it: its sources WithoutPaths,
+// and its gaps without the directories of those files, which the error of a
+// failed read names.
+func WindowWithoutPaths(w rbac.Window) rbac.Window {
+	var dirs []string
+	for _, source := range w.Sources {
+		if file, ok := strings.CutPrefix(source, "file:"); ok {
+			if dir := path.Dir(file); dir != "/" && dir != "." {
+				dirs = append(dirs, dir+"/")
+			}
+		}
+	}
+	// A directory comes before the one it lies in, which is part of its path.
+	slices.SortFunc(dirs, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	w.Sources, w.Gaps = WithoutPaths(w.Sources), slices.Clone(w.Gaps)
+	for i := range w.Gaps {
+		for _, dir := range dirs {
+			w.Gaps[i].Msg = strings.ReplaceAll(w.Gaps[i].Msg, dir, "")
+		}
+	}
+	return w
 }
 
 func (c *Config) listing(i store.ClusterInfo, held *Held) Cluster {

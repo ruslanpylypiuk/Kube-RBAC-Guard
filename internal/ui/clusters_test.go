@@ -410,7 +410,8 @@ func TestClusterList(t *testing.T) {
 }
 
 // The list and the view tell where a log came from without the path of its
-// file, which is of the collector's host.
+// file, which is of the collector's host. Nor does a part of the log that could
+// not be read tell it, in the error of the read.
 func TestAnswersLeaveOutPathsOfLogs(t *testing.T) {
 	stored := []string{"eks:us-west-2//aws/eks/demo/cluster", "file:/var/log/kubernetes/audit/audit.log", "file:audit.log", "webhook"}
 	want := []string{"eks:us-west-2//aws/eks/demo/cluster", "file:audit.log", "file:audit.log", "webhook"}
@@ -436,27 +437,70 @@ func TestAnswersLeaveOutPathsOfLogs(t *testing.T) {
 		return v.Report.Window.Sources
 	}
 
+	// as the file source records a backup on a bad disk
+	lost := func(dir string) string {
+		return "audit-2026-12-14T09-10-00.000.log.gz cannot be read after offset 4096 (read " + dir + "audit-2026-12-14T09-10-00.000.log.gz: input/output error); the rest of its lines were not read"
+	}
+	unread := func(h http.Handler, path string) {
+		t.Helper()
+		var v View
+		if err := json.Unmarshal(get(h, path).Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		if g := v.Report.Window.Gaps; len(g) != 1 || g[0].Msg != lost("") {
+			t.Errorf("GET %s: gaps %+v, want %q", path, g, lost(""))
+		}
+		if said := strings.Join(v.DataLoss, "\n"); !strings.Contains(said, lost("")) {
+			t.Errorf("GET %s: data loss %q, want it to name the file", path, said)
+		}
+	}
+	gaps := func(from, to time.Time) []rbac.Gap {
+		return []rbac.Gap{{From: from, To: to, Msg: lost("/var/log/kubernetes/audit/")}}
+	}
+
 	in := inputsWith(3)
 	in.Window.Sources = slices.Clone(stored)
+	in.Window.Gaps = gaps(t0.Add(-30*time.Minute), t0.Add(-20*time.Minute))
 	one, _ := newServer(auth.None{}, static(in))
 	check("one cluster", one.Handler(), "/api/v1/clusters", listed)
 	check("one cluster", one.Handler(), "/api/v1/view", viewed)
 	check("one cluster", one.Handler(), "/api/v1/view?idle=3d", viewed)
-	if !slices.Equal(in.Window.Sources, stored) {
-		t.Errorf("the inputs' own sources became %q", in.Window.Sources)
+	unread(one.Handler(), "/api/v1/view")
+	if !slices.Equal(in.Window.Sources, stored) || in.Window.Gaps[0].Msg != lost("/var/log/kubernetes/audit/") {
+		t.Errorf("the inputs' own window became %q, %+v", in.Window.Sources, in.Window.Gaps)
 	}
 
 	ft := newFleet(t, "a")
 	raw, _ := json.Marshal(stored)
-	ft.exec(t, `UPDATE windows SET sources = ?`, string(raw))
+	rawGaps, _ := json.Marshal(gaps(time.Now().Add(-time.Minute), time.Now()))
+	ft.exec(t, `UPDATE windows SET sources = ?, gaps = ?`, string(raw), string(rawGaps))
 	check("every cluster", ft.h, "/api/v1/clusters", listed)
 	check("every cluster", ft.h, "/api/v1/view?cluster=a", viewed)
+	unread(ft.h, "/api/v1/view?cluster=a")
 	ft.wait()
 
 	nothing := newFleet(t, "a")
-	nothing.exec(t, `UPDATE windows SET sources = ?, events_counted = 0`, string(raw))
+	nothing.exec(t, `UPDATE windows SET sources = ?, gaps = ?, events_counted = 0`, string(raw), string(rawGaps))
 	check("no request counted", nothing.h, "/api/v1/view?cluster=a", viewed)
 	nothing.wait()
+}
+
+// Of two logs, one in a directory below the other's, no part of a path is left,
+// and a log in the root or the working directory takes nothing out.
+func TestWindowWithoutPaths(t *testing.T) {
+	for _, tc := range []struct {
+		sources   []string
+		msg, want string
+	}{
+		{[]string{"file:/var/log/audit.log", "file:/var/log/k8s/audit.log"}, "(read /var/log/k8s/audit-1.log.gz: bad), (read /var/log/audit-1.log.gz: bad)", "(read audit-1.log.gz: bad), (read audit-1.log.gz: bad)"},
+		{[]string{"file:logs/audit.log"}, "read logs/audit-1.log.gz: bad", "read audit-1.log.gz: bad"},
+		{[]string{"file:/audit.log", "file:audit.log", "webhook"}, "lost 1/2 of ../x and /y", "lost 1/2 of ../x and /y"},
+	} {
+		w := WindowWithoutPaths(rbac.Window{Sources: tc.sources, Gaps: []rbac.Gap{{Msg: tc.msg}}})
+		if got := w.Gaps[0].Msg; got != tc.want {
+			t.Errorf("%q: %q, want %q", tc.sources, got, tc.want)
+		}
+	}
 }
 
 // Before the collector has created the database there is no cluster to list,
