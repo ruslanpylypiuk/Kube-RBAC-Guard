@@ -2639,7 +2639,7 @@ impersonated  how many of count came with an impersonatedUser
 
 audit.Denied(cluster, event, keepName, named) (Denial, bool)    pure, beside Born. The only code that says what a denial is
 table denials   the columns of usage without common_groups, and why in the key, and impersonated
-                the row with an empty subject is the cluster's total: every flush of a collector of this phase
+                the row with an empty subject and an empty why is the cluster's total: every flush of a collector of this phase
                 moves its last_seen, so its first_seen is since when denials are kept
 store.Writer    Flush carries the batch's denials, and answers how many shapes it stored for the first time,
                 and how many of those usage holds
@@ -2652,7 +2652,8 @@ impliedKind     += denied           a denial implies the request, as a watch imp
 DeniedRow     a Denial as a reader shows it
               lastAllowed   lastSeen of the usage row with the equal key, when there is one
               allowedNow    a grant of the RBAC just read allows it, asked as check asks: with every group
-                            it was seen in, and any name where none was recorded
+                            it was seen in, any name where none was recorded, and any namespace for a denied
+                            impersonation of a ServiceAccount
               class         lost       lastAllowed is set: the same request was allowed in the stored window
                             new        it is not, and the first denial is inside the judged window, and after
                                        the first event a collector of this phase read
@@ -2687,7 +2688,7 @@ The judged window is the one the verdicts use: the last `--idle` of covered log,
 
 The key, and what bounds it:
 
-- **The object's name** is kept as for usage: only for a resource that some `resourceNames` rule names, and never on a `create`.
+- **The object's name** is kept as for usage: only for a resource that some `resourceNames` rule names, and not on a `create` of the resource itself.
 - **A resource that no rule of the cluster's RBAC names** is kept as `*` in `*`, and a path that no rule names as `*`. The collector has the rules from its last read of the RBAC. So what a denied request can add to the table is what RBAC already spells, plus a namespace.
 - **A value the API would not accept as a name** drops the shape. It is still counted in the total. This also keeps a forged webhook event out, as for births.
 - **A subject holds 500 shapes at most, a cluster 20,000.** Past either, the shapes denied longest ago go first, the subject's own before anyone else's. So a scanner churns its own rows. The total row keeps counting, and `dropped` is the total less the rows' counts.
@@ -2755,6 +2756,7 @@ The loop this closes: a permission reads `Unused` and is cut. The workload is de
 - **The mechanism is the implied request.** A watch implies a list. A denial implies the request itself. `impliedReasons` gives the reason, and `narrow` keeps the shape, so a wildcard that was used for pods and asked for Secrets is narrowed to both. `generate` carries the shape into the new role with the reason as its comment.
 - **It lasts as long as a use would.** A denial older than the judged window changes no verdict, as a use older than it does not. The pass over the older usage shows it as "last asked for". What is rarer than the threshold needs an exception, or a CronJob that [8.2](#82-workload-aware-verdicts) knows.
 - **Groups.** A grant to a group gets the reason when the denied requester was in the group on any of the denials. That is weaker than what a use must show, and the weaker test is the safe one for a doubt.
+- **A denied impersonation of a ServiceAccount has no namespace** in its event, so it counts for a grant of `impersonate` on that name in any namespace. The wider doubt is the safe one.
 - **`why`.** `rbac`, `other` and `impersonate` count. After the Node authorizer's "no opinion" an RBAC rule would have allowed the request, and the log cannot tell that from a webhook that denied outright. `escalation` does not count: the write was allowed and is a use, and [granting what one holds](internals/verdicts.md#granting-what-one-holds) already doubts what the writer holds.
 - **An impersonated denial counts.** The authorizer judged the impersonated user. Behind Rancher, Teleport or Argo CD's impersonation every request of a user looks like that.
 - **`check --after`** needs no change. A permission that a denial keeps from `Unused` is one the log cannot vouch for, and `--strict` fails on taking it away.
@@ -2968,7 +2970,7 @@ The rules for every box are phase 6's: the baseline first, what trunk does in ev
 - [ ] The change: `UsageAfter` reads the denials, and every reader passes them as `Options.Denials`: `report`, `generate`, `check`, `mcp`, both loaders of `serve`. The implied kind `denied`, its two reasons, and the row of the observability table. A reader whose login may not read the table stops with the grant in the error.
 - [ ] You see: a permission that was cut, denied and put back reads `Unobservable` with the count and the time, where the merge base reads `Unused` once it is a threshold old.
 - [ ] Property (`TestDenialsOnlyAddDoubt`), on generated clusters whose requests, allowed and denied, went through the collector and a store: with the denials every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, `Used` or `Redundant`. No removal is new. Following the report, or a plan of `generate`, still allows each recorded request, and now each request that was denied in the window and that the RBAC grants today. Taking the rule out fails it. The safety test of phase 1 and the five properties of phase 5 hold with denials given, the fourth with one more way for a request to be needed: it was asked for and denied in the window.
-- [ ] Unit: each row of [verdicts and denials](#verdicts-and-denials) in the report, the plan and the check at once. A denial older than the judged window changes nothing. A grant to a group, with the requester in it on one denial of two. A wildcard used for pods and denied for Secrets is narrowed to both. `escalation` changes no verdict. With no denials every report has the merge base's bytes.
+- [ ] Unit: each row of [verdicts and denials](#verdicts-and-denials) in the report, the plan and the check at once. A denial older than the judged window changes nothing. A grant to a group, with the requester in it on one denial of two. A wildcard used for pods and denied for Secrets is narrowed to both. A denied impersonation of a ServiceAccount doubts a grant of `impersonate` in its namespace. `escalation` changes no verdict. With no denials every report has the merge base's bytes.
 - [ ] Live: `hack/e2e-denied.sh`, the loop. A ServiceAccount has `get` and `list` on ConfigMaps and only ever gets. `list` is cut, asked for and denied three times, and put back. With `--idle` set so that the window starts after the read that found it back: the merge base reads `list` `Unused` and `generate` drops it. This PR reads it `Unobservable` and keeps it in the plan.
 - [ ] Perf: `report` wall time on the store of the live check, and on 15,400 objects with 20,000 usage rows and 20,000 denials, merge base first. Fails above the baseline plus 10%.
 - [ ] Waits for the operator's review: it changes verdicts and reasons, and on Postgres a reader needs its grant.
