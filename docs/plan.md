@@ -2,7 +2,7 @@
 
 ## Goal
 
-Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)), a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)), a date for every rule and binding subject ([phase 7](#phase-7-date-rules-and-binding-subjects)) and a check of RBAC changes before they are merged ([phase 8](#phase-8-a-gate-for-rbac-changes)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
+Record what each Kubernetes RBAC subject actually does over an observation window, then report which granted permissions were never exercised and are candidates for removal. Later phases add dangerous-permission scoring, more log sources, generated least-privilege roles ([phase 5](#phase-5-generated-least-privilege-roles)), a Postgres store with a multi-cluster view ([phase 6](#phase-6-postgres-store-and-multi-cluster-view)), a date for every rule and binding subject ([phase 7](#phase-7-date-rules-and-binding-subjects)), a check of RBAC changes before they are merged ([phase 8](#phase-8-a-gate-for-rbac-changes)) and, designed and not built, a record of denied requests with numbers for how a cluster's RBAC drifts ([phase 9](#phase-9-denied-requests-and-drift)). Phase 1 builds the smallest foundation those later phases plug into without a rewrite.
 
 The worst failure is a false `Unused`: it tells someone to delete a permission that is in use. Every design choice below prefers `Unobservable` over a guess.
 
@@ -46,7 +46,7 @@ Verdict     = Used | Unused | Unobservable | Redundant
 One audit event becomes zero or more `AccessKey`s. Each rule below comes from a run during review.
 
 1. **Count each request once.** Watch, exec, log and proxy emit `ResponseStarted` and `ResponseComplete` with the same `auditID`. Open watches emit only `ResponseStarted`. Count `ResponseStarted` and `Panic`, plus a `ResponseComplete` whose `auditID` was not seen as `ResponseStarted` (bounded LRU of recent IDs).
-2. **Count only `decision=allow`.** A denied request did not use a grant. Denied events go into `Window.eventsDenied`. A `403` with `decision=allow` (admission rejected it later) still counts, because the authorizer needed the grant.
+2. **Count only `decision=allow`.** A denied request did not use a grant. Denied events go into `Window.eventsDenied`, and [phase 9](#phase-9-denied-requests-and-drift) plans to keep them by shape, apart from usage. A `403` with `decision=allow` (admission rejected it later) still counts, because the authorizer needed the grant.
 3. **Impersonation.** When `impersonatedUser` is present, the request was authorized as that user, so it is the subject, with its groups. The impersonator gets one extra access per impersonated attribute: `impersonate` on `users`, `groups`, `serviceaccounts` (with namespace and name) or `userextras/<key>`.
 4. **Implied checks.** Some requests pass a second authorization that is never logged when it succeeds. A data table adds the implied access:
 
@@ -127,7 +127,7 @@ The API server's matcher, `RuleAllows` and its helpers in `k8s.io/kubernetes/pkg
 
 A subject's grants come from bindings that name it directly, by any of its observed groups (`system:authenticated`, `system:serviceaccounts`, `system:serviceaccounts:<ns>` included), or both. A RoleBinding to a ClusterRole scopes the rules to the binding's namespace.
 
-The `reason` annotation names only the first binding the authorizer matched, so it is not used for attribution.
+The `reason` annotation names only the first binding the authorizer matched, so it is not used for attribution. Phase 9 measured that, and plans to check the matcher against it ([the second opinion](#the-second-opinion)).
 
 ## Aggregated ClusterRoles
 
@@ -2509,6 +2509,581 @@ View.Hides(permission, scope) []Hidden   which requests of it may be missing, ea
 - [x] Live (`hack/e2e-policy.sh`): the policy leaves out `get secrets` of one ServiceAccount, which reads a Secret three times. Of the cluster's 994 permissions one changes, from `Unused` to `Unobservable`, whether `collect` or `report` was given the policy. The same permission of another ServiceAccount stays `Unused`. Without the policy `generate` leaves the permission out of the new role, and with it keeps it.
 
 **Not covered.** A policy that nobody gave is not found out, and neither is one that is not the API server's: `doctor` compares the two. A webhook backend can drop events that the policy logs, which the gaps and the batch counters are for.
+
+## Phase 9: denied requests, and drift
+
+The tool reads one half of the authorizer's answers. A request that was allowed is counted. One that was denied adds 1 to `eventsDenied`, and nothing says who was denied what. So the tool's two worst mistakes, a false `Unused` and a generated role that grants less than needed, are found by the team whose workload breaks, and the tool is the last to know. Nothing gives a number over time either: how many permissions a cluster gained this week, and how much of what it grants goes unused.
+
+Goal: catch a harmful cut soon after it ships, and show how a cluster's RBAC drifts. Three parts:
+
+- **Denied requests are kept, by shape, and shown** where the operator already looks: `report`, the page, `mcp`, a gate for the time after a change, and counters on the collector.
+- **A denial counts against `Unused`.** A permission that was asked for and denied is not one that nobody needs.
+- **What the page counts is exported** as Prometheus gauges per cluster, and the tool's rule matching is checked against the API server's own account of every allowed request.
+
+Words: a *denial* here is a request the log shows denied. A *refusal* stays what [`check`](#81-check) predicts from a change that is not applied yet.
+
+Status: designed on 2 Jan 2027. Nothing is built. What an audit event holds was checked on kind with Kubernetes 1.35.0, authorization modes `Node,RBAC`, on a cluster made for it and deleted ([what the log holds](#what-the-log-holds-of-a-denied-request)). The store, the verdict rule, the gate and the metrics are designed, not prototyped. The probe scripts are throwaway and are not in the tree.
+
+### What earns its place
+
+| Part | Decision | Why |
+|---|---|---|
+| Keep denied requests by shape, as usage is kept | Yes, 9.1 and 9.2 | The log has them, the normalizer already builds their key and throws it away |
+| A denial keeps a permission from `Unused` | Yes, 9.3 | Without it a cut that was reverted within minutes is proposed again the same day |
+| `report`, `mcp`, the page | Yes, 9.4 and 9.6 | They run one analysis. A section there costs no second reader |
+| A gate for the time after a change: `check --since` | Yes, 9.5 | `check --after` asks before the merge, and nothing asks after the apply. It has the exit codes for "cannot tell" |
+| `--fail-on` of `report` or of `check` for denials | No | Both are about dangerous permissions: unused ones in `report`, new ones in `check`. Two meanings behind one flag would make its exit code unreadable |
+| Notifications, a webhook of the tool's own | No | Alertmanager routes, groups and silences. The tool gives it counters. Without Prometheus, `check --since` in a CronJob exits with 1 |
+| The `reason` annotation to confirm the tool's matching | Yes, 9.7, as a counter | It is an independent account of the same decision, and it agreed on every request measured |
+| The `reason` annotation to correct attribution | No | It names one binding of several, and no rule ([the second opinion](#the-second-opinion)) |
+| Drift as gauges on `serve` | Yes, 9.8 | The fleet overview counts them already. Prometheus keeps the series |
+| A table of daily counts, for a trend without Prometheus | No | A second store of time series that grows, and needs a grant on Postgres |
+| ServiceMonitor in the chart, off by default | Yes, 9.9 | The chart has a metrics Service and nothing that scrapes it |
+| Alert rules as a chart template | No | Thresholds are the operator's. The guide gets the expressions |
+| A memory of what was removed, to tell "denied after a cut" from "never granted" | Not in this phase | It changes the fold of phase 7. Decide with a real cluster's list in hand ([open questions](#open-questions-of-phase-9)) |
+| Denied checks from the bodies of SubjectAccessReviews | No | A page that asks "may I?" to grey out a button would read as a denial |
+| Who wrote the change, GitOps ownership | No | Out of scope |
+
+### What trunk does
+
+The log of the test cluster, 13 minutes from the API server's first second, read by the build of 0.6.0:
+
+```
+4763 events seen: 4499 counted, 65 denied, 199 ignored (1 without an authorizer decision
+(annotation authorization.k8s.io/decision), 1 that failed authentication (code 401), so no
+authorizer saw them, 197 later stages of requests already counted); 0 malformed, 0 truncated
+```
+
+The report's JSON has `"eventsDenied": 65`, and the word appears nowhere else in it. No subject and no request is named. The denied impersonation is the "1 without an authorizer decision". The write of a Role that the API server refused counts as a use of `create roles`, which is right, and nothing says that it failed.
+
+### What the log holds of a denied request
+
+A ServiceAccount lists Secrets without a grant, at `level: Metadata`. The event as the API server wrote it, with `sourceIPs`, `userAgent`, `uid` and `extra` left out:
+
+```json
+{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"Metadata","auditID":"p9-plain-list","stage":"ResponseComplete",
+ "requestURI":"/api/v1/namespaces/demo/secrets","verb":"list",
+ "user":{"username":"system:serviceaccount:demo:app","groups":["system:serviceaccounts","system:serviceaccounts:demo","system:authenticated"]},
+ "objectRef":{"resource":"secrets","namespace":"demo","apiVersion":"v1"},
+ "responseStatus":{"metadata":{},"status":"Failure","reason":"Forbidden","details":{"kind":"secrets"},"code":403,
+   "message":"secrets is forbidden: User \"system:serviceaccount:demo:app\" cannot list resource \"secrets\" in API group \"\" in the namespace \"demo\""},
+ "requestReceivedTimestamp":"2027-01-02T11:07:32.596953Z","stageTimestamp":"2027-01-02T11:07:32.598423Z",
+ "annotations":{"authorization.k8s.io/decision":"forbid","authorization.k8s.io/reason":""}}
+```
+
+The reason annotation is there and empty: RBAC gives no reason for "no rule matched". Two denials have no `forbid` at all. An impersonation that is itself denied has no annotation, and the verb and the object of the request that never ran:
+
+```json
+{"stage":"ResponseComplete","requestURI":"/api/v1/namespaces/demo/configmaps","verb":"list",
+ "user":{"username":"system:serviceaccount:demo:noimp"},"objectRef":{"resource":"configmaps","namespace":"demo","apiVersion":"v1"},
+ "responseStatus":{"status":"Failure","reason":"Forbidden","details":{"name":"app","kind":"serviceaccounts"},"code":403,
+   "message":"serviceaccounts \"app\" is forbidden: User \"system:serviceaccount:demo:noimp\" cannot impersonate resource \"serviceaccounts\" in API group \"\" in the namespace \"demo\""}}
+```
+
+And a write of a Role by someone who does not hold what the role grants is allowed by the authorizer and refused after it:
+
+```json
+{"stage":"ResponseComplete","requestURI":"/apis/rbac.authorization.k8s.io/v1/namespaces/demo/roles","verb":"create",
+ "user":{"username":"system:serviceaccount:demo:op"},
+ "objectRef":{"resource":"roles","namespace":"demo","name":"p9-grant","apiGroup":"rbac.authorization.k8s.io","apiVersion":"v1"},
+ "responseStatus":{"status":"Failure","reason":"Forbidden","code":403,
+   "message":"roles.rbac.authorization.k8s.io \"p9-grant\" is forbidden: user \"system:serviceaccount:demo:op\" (groups=[...]) is attempting to grant RBAC permissions not currently held:\n{APIGroups:[\"\"], Resources:[\"secrets\"], Verbs:[\"get\"]}"},
+ "annotations":{"authorization.k8s.io/decision":"allow","authorization.k8s.io/reason":"RBAC: allowed by RoleBinding \"op/demo\" of Role \"op\" to ServiceAccount \"op/demo\""}}
+```
+
+Every probe was sent with an `Audit-ID` header of its own and looked up in the log.
+
+| Probe | What the log holds |
+|---|---|
+| `list` and `get` of Secrets without a grant | One event, `ResponseComplete`, code 403, decision `forbid`, reason `""`. `responseStatus` has the message, the reason `Forbidden` and the details at `Metadata` level |
+| The same as a `watch`, and `create` on `pods/exec` | Two events, `ResponseStarted` and `ResponseComplete`, each with the code and both annotations. 24 of the 65 requests with `forbid` were logged twice |
+| A `create` with `?dryRun=All` | As a real one. Only `requestURI` says that it was a dry run |
+| `/metrics` by the ServiceAccount, and with no credentials | `forbid`, reason `""`, no `objectRef`. The second is `system:anonymous` |
+| A `list` in an API group that does not exist | `forbid`, with the `objectRef` of the resource that does not exist. The authorizer runs before the API server looks the resource up, so any token can mint shapes without end |
+| A request by someone who may impersonate the ServiceAccount, as it | `user` is the impersonator, `impersonatedUser` the ServiceAccount, `forbid`, and the message names the ServiceAccount |
+| A request with an impersonation header by someone who may not impersonate | Code 403 and **no annotation**, so trunk counts it as undecided. No `impersonatedUser`. The verb and `objectRef` are those of the inner request. Only `responseStatus.details` (`kind: serviceaccounts`, `name: app`) and the message say what was denied |
+| A binding to a ClusterRole that does not exist | `forbid`, reason `RBAC: clusterrole.rbac.authorization.k8s.io "p9-does-not-exist" not found` |
+| The kubelet's certificate reads a Secret of no pod of its node | `forbid`, reason `no relationship found between node 'krg-p9-control-plane' and this object`. A `list`: `No Object name found` |
+| A Role that grants what its writer does not hold, and a RoleBinding to such a role | Decision **`allow`**, code 403, and the message above with the rules that are missing |
+| A privileged pod in a namespace with Pod Security `restricted` | Decision `allow`, code 403, `violates PodSecurity`. The same at the cluster's start: `no PriorityClass with name system-node-critical was found`, five times |
+| A token that is not one | Code 401 at `ResponseStarted`, no annotation, as trunk knows |
+| A SelfSubjectAccessReview and a SubjectAccessReview about a request that RBAC denies | Code 201, decision `allow`. At `Metadata` level nothing holds the answer. At `RequestResponse` the response body has `"status":{"allowed":false}` |
+| The same `list` under rules of each level | `None`: no event. `Request` and `RequestResponse`: as `Metadata`. A rule that omits `ResponseComplete`: no event, since a denied `list` has no other stage |
+| Allowed requests | The reason names one binding: `RBAC: allowed by RoleBinding "app/demo" of Role "app" to ServiceAccount "app/demo"`, or `... to Group "system:serviceaccounts:demo"`. The Node authorizer, `system:masters` and the API server's own loopback allow with reason `""` |
+| The first seconds of the cluster | 64 denied events in 2.2 s: the scheduler 57 of 38 shapes, the controller manager 1, kubeadm's admin 6. The first ClusterRoleBinding was created 1.5 s after the first of them |
+| A cut: a Role loses `list`, and its ServiceAccount lists again | Denied 0.36 s after the patch was logged |
+
+What the run decides:
+
+- **`forbid` is not the whole set.** A denied impersonation has no decision, and a refused write of a role has `allow`. Both are what a cut of `impersonate`, or of a permission an operator only hands on, looks like.
+- **The key of a denied request is the key of the same request allowed.** Verb, `objectRef` and the impersonated user are filled alike, so `requestKey` serves both and the two can be compared by equality.
+- **Stages pair as for allowed requests.** The normalizer's pending set already gives one `Denied` per request.
+- **The audit policy cannot tell a denial from a use.** It decides before the authorizer does. A rule that hides a subject's requests hides its denials, and the evaluator of [8.3](#phase-83-prove-the-log-is-complete) says which.
+- **A 403 alone says nothing.** Admission answers 403 for a request the authorizer allowed.
+- **Shapes are unbounded.** Allowed usage is bounded by what is granted. A denial needs only a token, or none.
+- **A cluster denies its own control plane at start.** A denial before a binding existed is the normal case of a start, a rollout and a Helm install.
+- **The delay is the reader's.** The event is in the log within a second of the cut.
+
+### Data shapes of phase 9
+
+```
+Denial        AccessKey + {why, count, impersonated, firstSeen, lastSeen, groups[]}
+              the key is made by requestKey, which makes a usage key, so a denied request and the same
+              request allowed have equal keys. No type and no function turns a Denial into a Usage
+why           rbac          decision forbid, and the reason is empty or RBAC's own
+              other         decision forbid, and another authorizer gave its reason: the Node authorizer, a webhook
+              impersonate   the impersonation was denied, before any authorizer saw the request
+              escalation    the authorizer allowed a write of a role or a binding, and the API server refused it,
+                            because the writer does not hold what it grants
+impersonated  how many of count came with an impersonatedUser
+
+audit.Denied(cluster, event, keepName, named) (Denial, bool)    pure, beside Born. The only code that says what a denial is
+table denials   the columns of usage without common_groups, and why in the key, and impersonated
+                the row with an empty subject and an empty why is the cluster's total: every flush of a collector of this phase
+                moves its last_seen, so its first_seen is since when denials are kept
+store.Writer    Flush carries the batch's denials, and answers how many shapes it stored for the first time,
+                and how many of those usage holds
+store.Reader    += Denials(cluster) ([]Denial, total, found)
+store.Dated     += Denials          read after the usage, with the births
+store.Export    += denials
+analyze.Options += Denials
+impliedKind     += denied           a denial implies the request, as a watch implies a list
+
+DeniedRow     a Denial as a reader shows it
+              allowed       firstSeen and lastSeen of the usage row with the equal key, when there is one
+              allowedNow    a grant of the RBAC just read allows it, asked as check asks: with every group
+                            it was seen in, any name where none was recorded, and any namespace for a denied
+                            impersonation of a ServiceAccount
+              class         lost       the same request was allowed before its last denial
+                            new        it was not, and the first denial is inside the judged window, and after
+                                       the first event a collector of this phase read
+                            standing   it was not, and the first denial is older: nothing recent caused it
+              state         granted      the same request was allowed after its last denial. Or allowedNow, by
+                                         a grant dated no more than 10 s before the last denial: the
+                                         authorizer reads RBAC from a cache
+                            unexplained  allowedNow, by a grant older than that, and not allowed since
+                            open         neither: not allowed since, and no grant allows it now
+              fix           the rule that would allow it, for an open row: text, as a suggestion is
+report.Report   += denied {since, rows[], standing, past, hidden, other, dropped}
+View            += denied, the same
+Summary         += denied {open, lost}        the fleet card
+```
+
+The judged window is the one the verdicts use: the last `--idle` of covered log, or the whole stored window without the flag. A row is listed when its last denial is inside it. An older one is counted under `past`.
+
+### What counts as a denial
+
+`audit.Denied` is a table, as `Born` is. It runs after the normalizer has paired the stages.
+
+| Event | Counts | As |
+|---|---|---|
+| Decision `forbid` | Yes | `rbac` when the reason is empty or begins with `RBAC:`, `other` with any other reason |
+| The same with an `impersonatedUser` | Yes, for the impersonated user, as a use is credited | Its `why`, and 1 more in `impersonated` |
+| No decision, code 403, `responseStatus.reason` `Forbidden`, and `details.kind` one of `users`, `groups`, `serviceaccounts`, `userextras`, `uids` | Yes, for the authenticated user | `impersonate`: verb `impersonate` on that kind and `details.name`. No namespace, since only the message text has it. The inner request is not counted: no authorizer saw it |
+| Decision `allow`, code 403, a `create`, `update` or `patch` of `roles`, `clusterroles`, `rolebindings` or `clusterrolebindings`, and a message that holds `attempting to grant RBAC permissions not currently held` | Yes, and as a use of the write, as today | `escalation` |
+| Decision `allow` and any other 403 | No | Admission or the registry refused it: Pod Security, a quota, a validating policy, NodeRestriction |
+| Code 401, or no decision in any other form | No | Nobody was authorized. It stays in `eventsUnauthenticated` or `eventsUndecided` |
+| Stage `RequestReceived`, or the second stage of a request already seen | No | The normalizer's rule |
+| `dryRun` in `requestURI` | Yes, as any | The authorizer does not know a dry run, and an allowed one counts as a use today. `kubectl diff` and Argo CD's diff break on such a denial |
+| A line cut short by the log service | No | `Decode` marks it allowed. A denied request has no body that could be cut |
+| An access review whose answer is "no" | No | There is no event to count |
+
+The key, and what bounds it:
+
+- **The object's name** is kept as for usage: only for a resource that some `resourceNames` rule names, and not on a `create` of the resource itself.
+- **A resource that no rule names** in any read of the RBAC since the collector started is kept as `*` in `*`, and such a path as `*`, unless the cluster's usage holds the equal key, which the flush looks up. So a request that was allowed before keeps its name, and so does one whose rule was cut while this collector ran. What a denied request can add to the table is what the cluster already spelled, plus a namespace. A collector with `--no-snapshot` has no rules, and folds every shape that usage does not hold.
+- **A folded shape names no request.** It is counted and listed. It is never `lost`, and it doubts no permission: as a request it would match only a wildcard, and keep it from being narrowed.
+- **A value the API would not accept as a name** drops the shape. It is still counted in the total. This also keeps a forged webhook event out, as for births.
+- **A subject holds 500 shapes at most, a cluster 20,000.** Past either, the shapes denied longest ago go first, the subject's own before anyone else's. So a scanner churns its own rows. The total row keeps counting, and `dropped` is the total less the rows' counts.
+- **Between two flushes a collector keeps 5,000 new shapes**, and counts the rest in the total alone.
+
+### The store of the denials
+
+One table in both stores. `usage` does not change, so no reader of any version can take a denial for a use.
+
+```sql
+CREATE TABLE IF NOT EXISTS denials (
+	cluster           TEXT   NOT NULL,
+	why               TEXT   NOT NULL,
+	subject_kind      TEXT   NOT NULL,
+	subject_namespace TEXT   NOT NULL,
+	subject_name      TEXT   NOT NULL,
+	verb              TEXT   NOT NULL,
+	api_group         TEXT   NOT NULL,
+	resource          TEXT   NOT NULL,
+	subresource       TEXT   NOT NULL,
+	namespace         TEXT   NOT NULL,
+	name              TEXT   NOT NULL,
+	non_resource_url  TEXT   NOT NULL,
+	count             BIGINT NOT NULL,
+	impersonated      BIGINT NOT NULL,
+	first_seen        BIGINT NOT NULL,
+	last_seen         BIGINT NOT NULL,
+	groups            TEXT   NOT NULL,
+	PRIMARY KEY (cluster, why, subject_kind, subject_namespace, subject_name, verb, api_group,
+	             resource, subresource, namespace, name, non_resource_url)
+);
+```
+
+On Postgres it is keyed by `key_hash`, as `usage` is, with `COLLATE "C"` text.
+
+- **Rejected: a `decision` column on `usage`.** It changes the primary key of the largest table, and a binary of 0.6.0 that reads the new rows counts every denial as a use.
+- **Rejected: a column of JSON on `windows`.** Only the owner adds a column on Postgres, every other collector stops until it has, and 20,000 shapes would be rewritten at each flush.
+- **The merge** is that of usage: counts add, `first_seen` is the minimum, `last_seen` the maximum, groups the union. Any number of collectors in any order give one row. `why` is in the key because a last writer's value would depend on the order.
+- **One transaction with the flush, inside a savepoint.** Counts are exact, as for usage: a crash reads the events again and stores neither half. If the database refuses the table, the savepoint is rolled back and the flush commits without denials. Births use a transaction of their own, which is right for a maximum and wrong for a sum: the events read again would be added twice.
+- **Migration.** The table is one of `ownersTables`, so on Postgres only the login that owns `windows` creates it. Nothing is backfilled: a log the store already holds is not read again. `meta.min_version` does not move.
+- **Grants on Postgres.** `SELECT, INSERT, UPDATE, DELETE` for `krg_collector`, and `SELECT` for `krg_report` and `krg_ui`. `DELETE` is new for a collector. It is what the two limits cost, and it reaches this table alone. The upgrade note carries them once, with the SQL of a retired cluster.
+- **A collector without the table or its grant** goes on counting, keeps no denial, says so once in its log with the grant, and tries again once a minute.
+- **A reader without its grant gets an error** that names it. From 9.3 on a denial changes verdicts, so a reader that fell back in silence would call `Unused` what was asked for.
+- **An old store** has no table and no total row. Verdicts are those of 0.6.0, and the report says that denials are not kept.
+- **Collectors of two versions on one cluster.** The total row's `last_seen` then trails the window's end. Readers say so, and the gate gives no answer.
+- **`copy`** carries the rows with the usage, in the export's transaction. `holds` counts them. A source whose login may not read the table fails the copy.
+- **Retention is by count.** A shape stays until 20,000 later ones push it out. No verdict reads a row older than the judged window.
+- **Read order.** `UsageAfter` reads the denials after the usage, with the births. Read before it, the list could lack a denial that the window already covers, and the doubt of 9.3 with it.
+
+### Verdicts and denials
+
+A denial is a request, not a use. It credits no grant, moves no `lastSeen`, and is in no `[]Usage`: the analysis gets it as `Options.Denials`, and the one function that reads it can only add a reason. That is the whole guarantee that a denial never makes anything `Unused`, and a property test holds it.
+
+| A denial inside the judged window, of a request that a permission the subject holds now would allow | The permission reads |
+|---|---|
+| It was used | `Used`, as before |
+| It would read `Unused`, and its grant is older than the last denial, as for the state `unexplained` | `Unobservable`: `list secrets was denied 3 times, last at 2027-01-02T11:18:12Z, although RBAC as read now allows it: the permission was gone meanwhile, or another authorizer denied it` |
+| It would read `Unused`, and its grant is as young as the denial. Phase 7 doubts such a grant by its date, where it has one | `Unobservable`: `list secrets was asked for and denied 38 times until 2027-01-02T11:18:12Z, before it was granted` |
+| It would read `Excepted` | `Unobservable`. A reason comes before an exception, as everywhere |
+| It is `Unobservable` already | The same, with one more reason |
+| Its grant would be `Redundant` | Not marked. A grant with a reason never is |
+
+The loop this closes: a permission reads `Unused` and is cut. The workload is denied. The operator puts the permission back within minutes. A rule that is gone and back between two reads of the RBAC keeps its old date, which is a limit [phase 7 states](#what-remains-after-phase-7). So nothing in the store says that anything happened, the permission reads `Unused` the same day, and the tool proposes the cut that broke the workload. The denial is the only trace of it.
+
+A revert slower than that is dated as new by phase 7 and doubted for one threshold by its date. There the denial adds its reason and no time.
+
+- **The mechanism is the implied request.** A watch implies a list. A denial implies the request itself. `impliedReasons` gives the reason, and `narrow` keeps the shape, so a wildcard that was used for pods and asked for Secrets is narrowed to both. `generate` carries the shape into the new role with the reason as its comment.
+- **It lasts as long as a use would.** A denial older than the judged window changes no verdict, as a use older than it does not. The pass over the older usage shows it as "last asked for". What is rarer than the threshold needs an exception, or a CronJob that [8.2](#82-workload-aware-verdicts) knows.
+- **Groups.** A grant to a group gets the reason when the denied requester was in the group on any of the denials. That is weaker than what a use must show, and the weaker test is the safe one for a doubt.
+- **A denied impersonation of a ServiceAccount has no namespace** in its event, so it counts for a grant of `impersonate` on that name in any namespace. The wider doubt is the safe one.
+- **`why`.** `rbac`, `other` and `impersonate` count. After the Node authorizer's "no opinion" an RBAC rule would have allowed the request, and the log cannot tell that from a webhook that denied outright. `escalation` does not count: the write was allowed and is a use, and [granting what one holds](internals/verdicts.md#granting-what-one-holds) already doubts what the writer holds.
+- **An impersonated denial counts.** The authorizer judged the impersonated user. Behind Rancher, Teleport or Argo CD's impersonation every request of a user looks like that.
+- **`check --after`** needs no change. A permission that a denial keeps from `Unused` is one the log cannot vouch for, and `--strict` fails on taking it away.
+- **A denial is no proof that a class of request is logged,** and is not needed for one: `Window.Seen` counts events of any decision today, and the policy cannot log a denied watch and drop an allowed one.
+
+The observability table gains one row:
+
+| Match | Why |
+|---|---|
+| a permission that would allow a request the subject was denied inside the window | It was asked for while it was not granted, so the log can show no use of it. The reason says how often and until when |
+
+### False positives, and what is not seen
+
+| Source | What it does | How it is handled |
+|---|---|---|
+| A dry run | Nothing would have changed | Counted. The same grant is needed, and the tools that send dry runs break |
+| An administrator tries a request as someone else (`kubectl --as`) | A denial of the ServiceAccount that its workload never made | Counted for the verdict, where it adds doubt. The row says how many of its denials were impersonated, so one made only by hand is told apart |
+| An impersonation that is denied | The inner request never ran | The inner request is not counted. The impersonator gets a row of `impersonate` |
+| An access review that answers "no" | A question, not a request. Pages ask them to grey out buttons | No event has the answer at `Metadata` level, so nothing is counted. Bodies are not read |
+| The kubelet, by the Node authorizer | Denied for the Secret of a pod that is gone. Common and harmless | `why: other`, and `system:node:*` is hidden as in `report` |
+| A webhook authorizer | It may deny what RBAC allows | `why: other` when it gives a reason. Not tested ([unproven](#unproven-in-phase-9)) |
+| A denial before the binding existed: a start, a rollout, a Helm install | Denied for seconds, then allowed for good | State `granted`: the request was allowed after its last denial, or its grant is as young as the denial. Listed last, and no gate fails on it |
+| The control plane at the cluster's start | 64 events on kind | The same, and hidden with the other control-plane identities |
+| A controller that tries an optional API and goes on without it | Denied at every restart, for years | Class `standing`. Counted, not listed first, no alert after the first day |
+| A scanner, or a person who mistypes | Many shapes, once each | The limits per subject. Users are listed after ServiceAccounts. `lost` still comes first for anyone |
+| Admission: Pod Security, a quota, a policy | A 403 that RBAC did not cause | Not counted |
+| A workload that needs a permission its chart never granted | A true denial that no cut caused | Class `new`. The tool cannot tell it from a cut of a permission that was never used, because nothing remembers what was removed. The row says so |
+
+What no list shows:
+
+- A request the audit policy keeps out of the log, and one whose only stage is omitted. With the policy given, the section names the identities whose requests it may hide, by `View.Hides`.
+- A check that another server makes by a SubjectAccessReview: the kubelet's API, kube-rbac-proxy, a controller's metrics endpoint. The answer is in a body.
+- What admission or a webhook refuses, and a stretch of the log that was not read.
+- What was denied before a collector of this phase read the log.
+- **What was removed.** The history of phase 7 holds what is granted, and an atom that leaves the cluster leaves the history. So "denied after a cut" rests on two signs: the same request was allowed before (`lost`), or an identity with a past is denied something for the first time (`new`).
+
+### What the operator sees in phase 9
+
+**`report`.** A section "Denied requests", first in the report while it has an open row of class `lost`, and after the dangerous permissions otherwise. Rows come `lost` before `new`, open before granted, ServiceAccounts before users.
+
+```
+ServiceAccount demo/app is denied list configmaps in demo since 2027-01-02T11:18:12Z (3 times).
+  It was last allowed at 11:17:58Z. No grant allows it now.
+  This would allow it: a Role in demo with verbs [list], resources [configmaps], bound to the ServiceAccount.
+ServiceAccount demo/monthly is denied list secrets in demo since 2027-02-01T00:00:04Z (3 times).
+  No request of this shape was allowed in the 41d window. If a permission for it was removed as unused,
+  this is the use that the log had not shown.
+```
+
+Under them, one line each: how many shapes are standing, past, of hidden identities, of another authorizer, and dropped for room. Since when denials are kept. Which identities the audit policy may hide. JSON has `denied`.
+
+**`check --since <duration>`**, the gate for the time after a change, where `--after` is the gate before it:
+
+```bash
+kubectl apply -f rbac/ && sleep 600 && kuberbacguard check --since 10m
+```
+
+| Finding | Exit code 1 |
+|---|---|
+| An open row of class `lost`, denied in the period | Always |
+| An open row first denied in the period, of an identity that was seen before it | Always |
+| An open row first denied in the period, of an identity first seen in it | With `--strict` |
+
+Exit code 2 is "no answer", as for `--after`, in every case in which the list may lack a row: the log ends more than `--max-audit-lag` ago, a stretch of the period was not read, denials are not kept or have been kept for less than the period, a collector of another version writes the cluster, or the login lacks its grant. The output never says that nothing was denied. It says that no denial is recorded from when to when. `--since` does not go with `--after` or `--deleted`.
+
+**The page.** A strip while a row is open and `lost` or `new`: "ServiceAccount demo/app is denied list configmaps since 11:18 (3 times). It was allowed until 11:17." It leads to the identity's panel, which lists its denied requests with the rule that would allow each, to copy. A permission that a denial keeps from `Unused` says so on its chip: "Asked for and denied 38 times, last 2h ago." The fleet card counts the open rows. The page is as old as `--refresh`, 5 minutes by default, so the counters below are the fast path.
+
+**`mcp`.** `summary` and `explain_subject` carry the rows of their scope, and a tool `denied` lists them in pages. The tools hand on the report's section, as every tool does. The instructions gain two sentences: a denial is not a use, and an open one comes first in an answer. [Untrusted names](mcp.md#untrusted-names) gains that the namespace of a denied request is chosen by whoever sent it, with no more than a token.
+
+**The collector's counters**, on the `/metrics` it has:
+
+| Metric | Labels | Counts |
+|---|---|---|
+| `kuberbacguard_denied_requests_total` | `why` (4), `subject`: `serviceaccount`, `user` or `system` | Denied requests read. From 9.1, with no store |
+| `kuberbacguard_denied_shapes_first_seen_total` | `subject` (3), `was`: `allowed` or `never` | Shapes a flush stored for the first time. `allowed`: usage holds the equal key |
+| `kuberbacguard_denied_shapes_dropped_total` | `reason`: `subject_limit`, `cluster_limit`, `memory`, `not_a_name` | Shapes not kept |
+
+`increase(kuberbacguard_denied_shapes_first_seen_total{was="allowed"}[15m]) > 0` says within one flush, 10 seconds, that a request which used to be allowed is denied. No label names a subject or a resource: the page and `check` do.
+
+### The second opinion
+
+On an allowed request the API server says which binding its RBAC authorizer matched. The plan has so far left that annotation alone, because it names the first match only. Checked on the test cluster, by replaying the log through `rbac.Grant.Allows` against the RBAC read afterwards:
+
+| Measured | Result |
+|---|---|
+| Allowed events whose reason names a binding, with the RBAC unchanged | 2,326. For all 2,326 a rule of the named role, for the named subject, allows the request as the tool reads it |
+| The same over the whole log, after one cut, a Role that lost `list` | 3,350, of which 4 do not agree: the four `list` requests that the cut rule had allowed before it |
+| Allowed events with an empty reason | 1,322 of 4,672: the Node authorizer, `system:masters`, the loopback. RBAC did not decide them |
+| Events whose reason names a binding, and that more than one binding allows as the tool reads the RBAC | 821 of 3,350 |
+| A ServiceAccount with a ClusterRoleBinding and a RoleBinding that both allow the request | Named the ClusterRoleBinding 20 times of 20 |
+| The subject named | The binding's own: `ServiceAccount "app/demo"`, or `Group "system:serviceaccounts:demo"` for a grant to a group |
+
+| Can the reason | Answer |
+|---|---|
+| Confirm that the tool matches as the API server does | Yes. A request that the API server allowed by a binding, and that no rule of that binding allows as the tool reads it, is a false `Unused` in the making: the grant goes uncredited |
+| Say which of several bindings a request needs | No. One in four requests has more than one, and the one named is the first in the authorizer's order |
+| Say which rule | No. It names the binding, the role and the subject |
+| Show that a binding is not needed | No. Not named is not the same as not allowing |
+| Correct a verdict | Only if it were kept per request shape, which is a second usage table. Not in this phase |
+
+So it confirms, and it does not correct.
+
+```
+audit.Granter(reason) (binding, role, subject, ok)      pure. RBAC's sentence, and nothing else
+the collector keeps the rules and subjects of its last two reads of the RBAC, without managedFields
+for each counted request whose reason names a binding, once per shape and read:
+    agreed      a rule of the named role, for the named subject, allows it
+    changed     none does, and the binding or its role is not the same in the reads before and after the request
+    disagreed   none does, and both are the same in both reads
+    not_rbac    the reason is empty, or another authorizer's
+kuberbacguard_authorizer_checks_total{result}
+```
+
+- **The check waits for the next read.** The four requests above are why: against RBAC read after a cut, a request from before it looks like a disagreement. A shape that does not agree is held, 256 at most, until the next read says whether the objects changed.
+- **A disagreement is logged once per shape,** with the request and the binding, and asks to be reported. It changes no verdict in this phase.
+- **`doctor`** runs the same check on its sample of the log's end, against the RBAC it reads.
+- **The other direction comes with the denials.** State `unexplained` is a request that RBAC denied although, as the tool reads RBAC, a grant older than the denial allows it. One cause is a permission that was gone between two reads. The other is the tool matching more than the API server does, which is what makes a grant `Redundant` that is not, or a `check` that misses a refusal. The row names both, and the store cannot tell them apart.
+- **Limits.** A rule that was there only between two reads, and allowed a request, counts as a disagreement. A collector with `--no-snapshot` checks nothing.
+
+### Drift
+
+The fleet overview counts, per cluster and at the threshold its card opens on, the permissions that can be removed, the identities that hold one, and the dangerous grants. Drift is those numbers over time. `serve` exports them, and Prometheus keeps them. The tool stores no series.
+
+**Definitions**, each from what the store holds:
+
+| Number | From |
+|---|---|
+| Permissions by verdict | The findings of the card's view: the identities `report` shows, at the card's threshold |
+| The unused share | `Unused` over all four verdicts. Not exported as a ratio |
+| A new permission | Its date is inside the last day, or the last 7 days, of the window. The date is [phase 7's](#what-gets-a-date): the latest of the role's creation, the binding's, since when the role holds the permission, since when the binding holds the subject, and the ServiceAccount's creation in the log. A date with no time counts as new |
+| A new dangerous grant | A row of the dangerous lists whose permission is new |
+| Denied shapes | The rows of the report's section, by class and state |
+
+**Gauges** on `serve`, at `/metrics` beside `/healthz` on `--health-listen`. Every one has the label `cluster`.
+
+| Metric | Other labels | Series per cluster |
+|---|---|---|
+| `kuberbacguard_view_timestamp_seconds` | | 1 |
+| `kuberbacguard_view_held` | | 1 |
+| `kuberbacguard_view_idle_seconds`, `kuberbacguard_view_covered_seconds` | | 2 |
+| `kuberbacguard_permissions` | `verdict`: `Used`, `Unused`, `Unobservable`, `Excepted` | 4 |
+| `kuberbacguard_removal_candidates` | | 1 |
+| `kuberbacguard_permissions_new` | `within`: `1d`, `7d` | 2 |
+| `kuberbacguard_dangerous_grants` | `level` (3), `list`: `remove`, `narrow`, `review`, `kept` | 12 |
+| `kuberbacguard_dangerous_grants_new` | `level` (3), `within` (2) | 6 |
+| `kuberbacguard_denied_shapes` | `class` (3), `state` (3) | 9 |
+
+That is 38 series for a cluster, and 7,600 for 200 clusters.
+
+- **No label is a name.** Not a subject, a namespace, a role, a verb or a resource. "Which one" is the page's answer. So the number of series depends on the number of clusters alone.
+- **A scrape computes nothing.** It reads the counts that the last refresh made, for `--all-clusters` the fleet's summaries. `kuberbacguard_view_timestamp_seconds` says how old they are.
+- **A held cluster has no verdict series.** A view that proposes nothing has no number of unused permissions, so the series is absent, and a graph shows a gap where a zero would read as "nothing left to remove". `kuberbacguard_view_held` is 1 meanwhile.
+- **The share moves for reasons that are not drift:** a hold, a window that became long enough for its threshold, a Helm upgrade that creates its roles again and makes them new. The guide says so beside each expression.
+- **With RBAC from a file without `managedFields`** nothing is dated, and the two `_new` metrics are absent.
+- **No dates from the fold.** A counter of what each fold added would be a second definition of "new" beside the dates, and would count an object dated again after an unread stretch.
+- **Removals show as the net change** of `kuberbacguard_permissions` summed over verdicts. How many were removed and how many added in the same week is not known, for the reason the denied list cannot say "after a cut".
+- **The endpoint** has no sign-in, as `/healthz` beside it. It gives cluster names and counts. The chart's NetworkPolicy opens it to `metricsFrom`.
+
+**The chart.** `metrics.serviceMonitor.enabled`, off by default, adds a ServiceMonitor for the collector's port, and with the UI or the central page for the health port. The default rendering does not change.
+
+### PRs of phase 9
+
+Landing order: 9.1 to 9.9, by number. 9.1 gives a counter with no store. 9.2 builds the table and changes no report. 9.3 changes verdicts. 9.4 to 9.6 show the list. 9.7 and 9.8 each stand alone. 9.9 is the chart.
+
+```mermaid
+flowchart LR
+  trunk --> r1[9.1] --> r2[9.2] --> r3[9.3] --> r4[9.4] --> r5[9.5]
+  r4 --> r6[9.6]
+  r1 --> r7[9.7]
+  r4 --> r8[9.8] --> r9[9.9]
+```
+
+| PR | Change | Needs | Files it may touch |
+|---|---|---|---|
+| 9.1 | What a denial is, pure, and the collector counts it | none | `internal/audit/{denied.go,denied_test.go,testdata/}`, `internal/rbac/types.go`, `internal/collect/collect.go`, `internal/metrics/`, `hack/e2e-denied.sh`, `docs/` |
+| 9.2 | The denials in both stores | 9.1 | `internal/store/` (`denials.go` new, the schema, `flush.go`, both stores, `copy.go`, `store.go`, the suite, `postgres_test.go`), `internal/collect/collect.go`, `internal/metrics/`, `internal/doctor/database.go`, `charts/` (the upgrade note), `hack/e2e-denied.sh`, `hack/e2e-copy.sh`, `docs/deploy.md`, `docs/internals/{store,security}.md` |
+| 9.3 | A denial keeps a permission from `Unused` | 9.2 | `internal/store/store.go`, `internal/analyze/{analyze,tables,generate,prepared}.go` and `denied.go` new, `internal/report/`, `cmd/kuberbacguard/`, `hack/e2e-denied.sh`, `docs/internals/verdicts.md`, `docs/plan.md` (the observability table) |
+| 9.4 | `report` and `mcp` list the denied requests | 9.3 | `internal/analyze/denied.go`, `internal/report/`, `internal/mcpserver/`, `docs/guides/`, `docs/mcp.md` |
+| 9.5 | `check --since` | 9.4 | `cmd/kuberbacguard/check.go`, `internal/report/check.go`, `hack/e2e-denied.sh`, `docs/guides/ci-gate.md`, `docs/reference/cli.md` by `make docs-cli` |
+| 9.6 | The page and the fleet card | 9.4 | `internal/ui/`, `hack/e2e-ui.sh` |
+| 9.7 | The second opinion | 9.1 | `internal/audit/granter.go` new, `internal/collect/`, `internal/metrics/`, `internal/doctor/log.go`, `docs/` |
+| 9.8 | Drift gauges on `serve` | 9.4 | `internal/ui/{summary,clusters,ui}.go`, `internal/metrics/`, `cmd/kuberbacguard/serve.go`, `docs/` |
+| 9.9 | The chart: ServiceMonitor, the UI's metrics port, the guide's expressions | 9.8 | `charts/`, `hack/chart-check.sh`, `hack/chart-diff.expected`, `docs/guides/`, `docs/reference/helm-values.md` |
+
+The rules for every box are phase 6's: the baseline first, what trunk does in every live box, one cluster at a time, and the owner ticks the boxes after the merge.
+
+#### 9.1 What a denial is, and a counter
+
+- [ ] Depends on: nothing. Branches from trunk.
+- [ ] The change: `rbac.Denial`, `audit.Denied` and its table, with the bounds of the key. The collector calls it for every request the normalizer does not drop and counts `kuberbacguard_denied_requests_total`. Nothing is stored. `eventsDenied` and `kuberbacguard_events_total` keep their meaning.
+- [ ] You see: the counter on `/metrics`, split by `why` and by who was denied.
+- [ ] Unit: every row of [what counts](#what-counts-as-a-denial), each from an event of the run above kept as a fixture. A denied request and the same request allowed give equal keys, for a resource, a subresource, a path and an impersonated user. A resource that no rule names is marked as such, for the flush of 9.2 to fold, and a value that is no name drops the shape. Property, over generated events: `Denied` gives no denial of `why` other than `escalation` for an event that credits its request, and the accesses `Normalize` returns are the merge base's for every event.
+- [ ] Fuzz: `FuzzEventFlush` passes with `Denied` called on every event, and no returned key holds a byte that `audit.Text` would escape.
+- [ ] Live, on kind: `hack/e2e-denied.sh`, new, with a cluster of its own. It sends the probes of the table above and reads the counter: 1 more for each row that counts, and 0 more for admission, the 401, both access reviews and the second stage of the watch. Trunk has no such metric.
+- [ ] Perf: collecting a log of 200,000 events, one in ten denied, merge base measured first. Fails above the baseline plus 5% in time, or 2 MiB in peak memory.
+
+#### 9.2 The denials in both stores
+
+- [ ] Depends on: 9.1.
+- [ ] The change: the table, the flush that carries denials inside a savepoint, the two limits, the total row, `Reader.Denials`, `copy`, the grants of the guide, and `kuberbacguard_denied_shapes_first_seen_total` and `_dropped_total`. A shape that no rule names is stored under its own key when usage holds that key, and folded when not. `doctor` names a missing grant. No command reads the rows yet, and `UsageAfter` does not change.
+- [ ] You see: the two counters. Every report is the merge base's. On Postgres with the guide's logins, until the grant: `the denied requests of cluster "prod" are not kept: permission denied for table denials: GRANT SELECT, INSERT, UPDATE, DELETE ON denials TO krg_collector (docs/deploy.md)`, once, while the collector counts as before.
+- [ ] Unit, the suite, on both stores: rows round-trip. Deltas from two writers merge to one row in any order. `FlushIsOneTransaction` holds with denials in the batch: a flush that fails stores no denial, and one read again adds nothing twice. A database that refuses `denials` commits the flush without them. A denial of a resource that no rule names keeps its key when usage holds it, and is stored as `*` when not. A subject past 500 shapes loses its own oldest, and a cluster past 20,000 the oldest of all. The total counts what was dropped. A flush answers how many shapes were new, and how many of those usage holds, with the use in the same batch too. Another cluster's identity is refused. A store of 0.6.0 opens, a reader finds no denials in it, and the owner's start adds the table. `StoresAgree` compares the rows. A copy carries them either way, and is refused by a target that holds one.
+- [ ] Unit, the guide's logins, by `TestPostgresLoginsOfTheDeploymentGuide`: `krg_collector` writes and evicts, `krg_report` and `krg_ui` read and cannot write, and with 0.6.0's grants the collector keeps none and names the grant. The retired cluster's SQL leaves no row.
+- [ ] Live: `hack/e2e-denied.sh`. After the probes the table holds one row for each that counts, with the counts of the counter. The watch is one row with count 1. Then the cut of the run above: `first_seen_total{was="allowed"}` goes from 0 to 1 within one flush. Two webhook collectors on the Postgres of `hack/pg.sh`: the rows' counts are the requests sent, not twice that. The upgrade, as in 7.4: the chart of 0.6.0 with the guide's logins, then this chart, before and after the grant. Trunk has no table.
+- [ ] Perf: flush p50 into 20,000 usage rows on both stores with no denial in the batch, merge base first. Fails above the baseline plus 5%. The same with 500 denials in the batch, recorded here. A flush that evicts 500 rows of a cluster at its limit, recorded here. Collector `memory.peak` with 5,000 pending shapes: fails above 8 MiB more.
+- [ ] Waits for the operator's review: a new table, two metrics, and on Postgres a grant that includes `DELETE`.
+
+#### 9.3 A denial keeps a permission from Unused
+
+- [ ] Depends on: 9.2. Ships in the release of 9.2, so that Postgres needs its grants once.
+- [ ] The change: `UsageAfter` reads the denials, and every reader passes them as `Options.Denials`: `report`, `generate`, `check`, `mcp`, both loaders of `serve`. The implied kind `denied`, its two reasons, and the row of the observability table. A reader whose login may not read the table stops with the grant in the error.
+- [ ] You see: a permission that was cut, denied and put back within minutes reads `Unobservable` with the count and the time, where the merge base reads `Unused`.
+- [ ] Property (`TestDenialsOnlyAddDoubt`), on generated clusters whose requests, allowed and denied, went through the collector and a store: with the denials every permission has the verdict it has without them, or went from `Unused` or `Excepted` to `Unobservable`. Nothing becomes `Unused`, `Used` or `Redundant`. No removal is new. Following the report, or a plan of `generate`, still allows each recorded request, and now each request that was denied in the window and that the RBAC grants today. Taking the rule out fails it. The safety test of phase 1 and the five properties of phase 5 hold with denials given, the fourth with one more way for a request to be needed: it was asked for and denied in the window.
+- [ ] Unit: each row of [verdicts and denials](#verdicts-and-denials) in the report, the plan and the check at once. A denial older than the judged window changes nothing. A grant to a group, with the requester in it on one denial of two. A wildcard used for pods and denied for Secrets is narrowed to both. A denied impersonation of a ServiceAccount doubts a grant of `impersonate` in its namespace. `escalation` changes no verdict, and neither does a folded shape. With no denials every report has the merge base's bytes.
+- [ ] Live: `hack/e2e-denied.sh`, the loop. A ServiceAccount has `get` and `list` on ConfigMaps and only ever gets. `list` is cut, asked for and denied three times, and put back before the collector reads the RBAC again, so the history dates nothing. The merge base reads `list` `Unused` and `generate` drops it. This PR reads it `Unobservable` and keeps it in the plan. The same with the collector's read between the cut and the revert: both builds read `Unobservable`, and this one gives the denial as a second reason.
+- [ ] Perf: `report` wall time on the store of the live check, and on 15,400 objects with 20,000 usage rows and 20,000 denials, merge base first. Fails above the baseline plus 10%.
+- [ ] Waits for the operator's review: it changes verdicts and reasons, and on Postgres a reader needs its grant.
+
+#### 9.4 `report` and `mcp` list the denied requests
+
+- [ ] Depends on: 9.3.
+- [ ] The change: `DeniedRow`, its classes and states, the section in Markdown and JSON, the lines under it, the tool `denied`, and the rows in `summary` and `explain_subject`.
+- [ ] You see: the section of [what the operator sees](#what-the-operator-sees-in-phase-9).
+- [ ] Unit: each class and each state from a store built for it, with the database's clock replaced. `lost` needs a use of the equal key before the last denial, and for `impersonate` the key without its namespace. A request allowed after its last denial is `granted`, whatever RBAC holds now. A grant dated 5 seconds before the last denial is `granted`, one dated 15 seconds before it `unexplained`. A row of a hidden identity is in `hidden` alone, and shown with `--include-system`. A store without the table says that denials are not kept. Golden files of both formats. `mcp` answers with the report's rows, in pages.
+- [ ] Live: `hack/e2e-denied.sh`. After the cut the report's first section names the ServiceAccount, the request, the time it was last allowed, and a rule that allows it. Applying that rule makes the next request pass, and the row `granted`. The scheduler's denials of the cluster's start are `granted` and hidden.
+- [ ] Perf: `report` wall time, merge base first. Fails above the baseline plus 10%.
+- [ ] Waits for the operator's review: a new section, and new fields in the JSON of `report` and `mcp`.
+
+#### 9.5 `check --since`
+
+- [ ] Depends on: 9.4.
+- [ ] The change: the flag, its findings, and each reason for exit code 2.
+- [ ] You see: `check --since 10m` exits with 1 and names the request after a cut that breaks a workload, with 0 after one that breaks nothing, and with 2 while the log is behind.
+- [ ] Unit: each row of the table of findings, with and without `--strict`. Each reason for exit code 2, among them a period longer than denials have been kept, and a total row that trails the window. `--since` with `--after` is a usage error. Golden files of the three formats.
+- [ ] Live: `hack/e2e-denied.sh`. Of the six changes of `hack/e2e-check.sh`, applied one after the other while the demo workload runs: `check --since` fails on the changes that `check --after` failed on before they were applied, and on no other.
+- [ ] Waits for the operator's review: a new flag and its exit codes.
+
+#### 9.6 The page and the fleet card
+
+- [ ] Depends on: 9.4.
+- [ ] The change: `View.denied`, the strip, the list in the panel with the rule to copy, the chip, and `Summary.denied` on the card. No new control.
+- [ ] Unit: a view with no denied row has the merge base's bytes. The front-end model, run with node: the strip follows the open rows of class `lost` and `new`, a permission that a denial keeps offers no Except action, and the card's count is the report's. A namespace with markup in it is shown as text.
+- [ ] Live, in headless Chrome on the store of 9.4's live check: the strip, the panel and the chip, in both themes, and `ALL_CLUSTERS=1 hack/e2e-ui.sh`.
+- [ ] Perf: page weight, fails above 2 KB gzipped more than the merge base. First request for a preset: the step of 6.5.
+- [ ] Waits for the operator's review: new text on the page.
+
+#### 9.7 The second opinion
+
+- [ ] Depends on: 9.1. Needs no store.
+- [ ] The change: `audit.Granter`, the rules the collector keeps of its last two reads, the check once per shape and read, the counter, the log line, and the line of `doctor`.
+- [ ] You see: `kuberbacguard_authorizer_checks_total{result="agreed"}` grows, and `disagreed` stays at 0.
+- [ ] Unit: the reason's sentence for each kind of binding and subject, names with a slash or a quote in them, and a reason that is not RBAC's. Each result from two reads built for it: a rule cut between the reads is `changed`, and a matcher with one line of `RuleAllows` taken out is `disagreed`.
+- [ ] Differential, on the generated clusters of the phase 1 safety test: the reference authorizer names a binding for each request, and the check agrees on every one.
+- [ ] Live: `hack/e2e.sh` and `hack/e2e-names.sh` end with `disagreed` at 0 and `agreed` above 1,000. After a cut in `hack/e2e-denied.sh`, `changed` grows and `disagreed` does not.
+- [ ] Perf: collector `memory.peak` against a fake API that serves 15,400 objects, in the chart's limits, merge base first. Fails above 16 MiB more. Collecting 200,000 events: fails above the baseline plus 5%.
+
+#### 9.8 Drift gauges on `serve`
+
+- [ ] Depends on: 9.4, for the denied rows.
+- [ ] The change: `/metrics` on `--health-listen`, the gauges of [drift](#drift), and the count of new permissions in the summary.
+- [ ] Unit: each gauge is the number the fleet card shows for the same store. A held cluster has `kuberbacguard_view_held` 1 and no series of `kuberbacguard_permissions`. A scrape reads no store and lists no RBAC, by counters on both. A permission dated 23 hours before the window's end is new within `1d`, and one dated 25 hours before it is not. With 300 clusters in the database the answer has 38 series for each.
+- [ ] Live: `ALL_CLUSTERS=1 hack/e2e-ui.sh`, extended: the gauges of each cluster equal `GET /api/v1/clusters`. After a rule is added on one cluster, `kuberbacguard_permissions_new{within="1d"}` grows there and not on the other.
+- [ ] Perf: a scrape with 200 clusters, recorded here. Fails above 50 ms.
+- [ ] Waits for the operator's review: a new endpoint without sign-in on the health port.
+
+#### 9.9 The chart
+
+- [ ] Depends on: 9.8.
+- [ ] The change: `metrics.serviceMonitor`, the health port in the metrics Service and in the NetworkPolicy's `metricsFrom`, and a guide page with the expressions: a request that used to be allowed is denied, a ServiceAccount is denied something new, the unused share, new critical grants in 7 days, a collector that stopped, and `disagreed` above 0.
+- [ ] Live: `make chart-check` and `make chart-diff` with Helm 4. The default rendering has the merge base's bytes, and the lines that `serviceMonitor.enabled` adds are in `hack/chart-diff.expected`. On kind with the Prometheus operator's CRD alone, both targets are rendered and accepted.
+
+### Review gates of phase 9
+
+9.2, 9.3, 9.4, 9.5, 9.6 and 9.8 change what the operator sees or needs, and wait for review before merge. 9.1 and 9.7 add counters. 9.9 renders nothing new by default.
+
+Releases. 9.1 may ship alone. 9.2 and 9.3 ship in one release, with one upgrade note that holds the grants. 9.2 carries `copy`, so no release has verdicts that read denials which `copy` drops. 9.4 to 9.6 may follow, and 9.7 to 9.9 at any time.
+
+### Open questions of phase 9
+
+Each has a recommendation, and the plan above assumes it.
+
+| Question | Recommendation |
+|---|---|
+| A denial makes a permission `Unobservable`, not a new verdict and not `Used` | `Unobservable`. The enum stays closed. `Used` would say that a grant was exercised, and none was |
+| The doubt lasts for the judged window, as a use does | Yes. A permission asked for once a quarter needs an exception, as one used once a quarter does |
+| `check --since` as the gate after a change, under that name | Yes. The alternative is a command of its own, with the same inputs and exit codes |
+| An impersonated denial counts for the verdict, and the list says how many were | Yes. Dropping them blinds every cluster behind an impersonating proxy |
+| The limits of 500 shapes for a subject and 20,000 for a cluster, and `DELETE` on `denials` for the collector's login | Yes. Without eviction a scanner fills the table once and new shapes are never kept |
+| A resource or a path that no rule names is kept as `*` | Yes. It bounds the text that a requester with a bare token can put into a report and into an assistant's context. The cost: a denial for a resource that no role has named since the collector started, and that was never allowed, loses its name. That includes a permission that was never used, cut, and asked for after the collector restarted |
+| Control-plane identities are hidden in the list, as in `report` | Yes, with their count in one line. A fresh kind cluster has 64 such events |
+| `escalation` rests on a sentence of the API server's message | Accept, with the real event as the test's fixture. If the sentence changes, the row is lost and nothing else is |
+| The second opinion: a counter and a log line, or a doubt on the binding as well | The counter first. It was 0 of 2,326. Decide on a doubt when a real cluster shows one |
+| Remember what was removed, so that `new` can say "after a cut at 10:35" | Not in this phase. The fold sees every removal, so it is one list in the history's body when it is wanted. It would also give gross removals to the drift numbers. Decide after 9.4 has run on a real cluster: if `new` rows are few and plain, it is not needed |
+| A trend on the page without Prometheus | No. It needs a table of daily counts |
+| A ServiceMonitor in the chart, and alert rules as text in the guide | Yes to both, and no PrometheusRule template |
+| `/metrics` of `serve` on the health port, without sign-in | Yes. Counts and cluster names, behind the NetworkPolicy's `metricsFrom` |
+| The strip on the page | Dismissible per row, and back when the count grows. Decide its words in 9.6's review |
+
+### Unproven in phase 9
+
+- One cluster: kind, Kubernetes 1.35.0, `Node,RBAC`, 13 minutes, 4,763 events. No webhook authorizer was run, so `why: other` for one is reasoned from the union authorizer's code. No EKS, GKE or AKS log was read: what an access entry's denial carries, and whether CloudWatch keeps `responseStatus`, is not known. Kubernetes 1.31 was not run.
+- Constrained impersonation, whose denial may name another kind in `details`, was not tried.
+- The sentence of the escalation check was read on 1.35.0 only.
+- How many denied shapes a real cluster has, and how many are standing. The test cluster had none but its own start and the probes. The limits and the order of the list rest on that guess.
+- Whether `first_seen_total{was="allowed"}` is quiet enough to page on. Every shape is new at the first flush after the upgrade. A role that a Helm upgrade deletes and creates again can deny a request for a moment, and the counter cannot wait for the next request as the list does.
+- How far the authorizer's cache lags behind a new binding. The cut was denied 0.36 s after its patch. The 10 s of the state `granted` are a guess.
+- The savepoint inside the flush, on both stores and with both drivers, and what a flush with denials costs.
+- The memory of the rules the collector keeps for 9.7, at 15,400 objects in the chart's limits.
+- The agreement of 2,326 of 2,326 is the built-in roles of kind and six roles of the probe. No aggregated role with a custom child, no `resourceNames` rule with a subresource and no non-ASCII name was in it.
+- No box of 9.1 to 9.9 was run.
+
+### Out of scope for phase 9
+
+- Routing, grouping and silencing of alerts.
+- Denied checks from the bodies of SubjectAccessReviews, which the [later phases](#later-phases) credit the kubelet's checks from.
+- What admission, a webhook or Pod Security refuses.
+- A memory of removed permissions, and with it the cause of a denial and gross removals.
+- Who wrote a change, and whether git owns the object.
+- Parsing the rules out of the escalation message.
+- Reading again a log the store already holds.
+- A verdict that the `reason` annotation corrects.
+- Crediting a Google Group on GKE from the group the reason names. It stays with the GKE source in the [later phases](#later-phases).
 
 ## Later phases
 
