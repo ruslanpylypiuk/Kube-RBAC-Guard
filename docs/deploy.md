@@ -40,7 +40,7 @@ Everything a release signs is tied to the release workflow running at the releas
 Releases from 0.3.0 on push three things to GHCR next to the image: a keyless cosign signature, a GitHub artifact attestation of its build provenance, and one of its SPDX SBOM.
 
 ```bash
-VERSION=0.5.0 # 0.3.0 or later
+VERSION=0.6.0 # 0.3.0 or later
 IMAGE=ghcr.io/ruslanpylypiuk/kuberbacguard:$VERSION
 WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
 
@@ -66,7 +66,7 @@ All three name the multi-arch image index, the digest the tag points to. The SBO
 Releases from 0.4.0 on attach an archive for each of Linux and macOS on amd64 and arm64 and for Windows on amd64, and `checksums.txt` with their SHA-256 sums. A keyless cosign signature, `checksums.txt.sigstore.json`, covers that file and so every archive in it. Each file has a build provenance attestation as well.
 
 ```bash
-VERSION=0.5.0 # 0.4.0 or later
+VERSION=0.6.0 # 0.4.0 or later
 FILE=kuberbacguard_${VERSION}_linux_amd64.tar.gz
 WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
 gh release download "v$VERSION" --repo ruslanpylypiuk/Kube-RBAC-Guard --pattern "$FILE" --pattern 'checksums.txt*'
@@ -89,7 +89,7 @@ gh attestation verify "$FILE" --repo ruslanpylypiuk/Kube-RBAC-Guard \
 Releases from 0.5.0 on list the chart in `checksums.txt` too, and it has a build provenance attestation. The file in the GitHub release and the one Helm pulls from GHCR are the same.
 
 ```bash
-VERSION=0.5.0 # 0.5.0 or later
+VERSION=0.6.0 # 0.5.0 or later
 FILE=kuberbacguard-$VERSION.tgz
 WORKFLOW=ruslanpylypiuk/Kube-RBAC-Guard/.github/workflows/release.yaml
 helm pull oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version "$VERSION"
@@ -122,7 +122,7 @@ On EKS there is no file to give. The tool has the rules of the EKS policy built 
 ## File mode
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard --create-namespace \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard --create-namespace \
   --set mode=file --set cluster=prod
 ```
 
@@ -147,7 +147,7 @@ The API server posts `audit.k8s.io/v1` EventLists to the collector. The collecto
 2. Install the chart:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls
    ```
 
@@ -296,7 +296,7 @@ Then give the policy to the chart's ServiceAccount (`<release>-kuberbacguard`, o
 ### 3. Install
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard --create-namespace \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard --create-namespace \
   --set mode=eks --set cluster=demo --set eks.clusterName=demo --set eks.region=us-west-2
 ```
 
@@ -433,7 +433,7 @@ Without the check the second cluster's requests merged into the first cluster's 
 3. Install with the URL, without a password in it:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -488,7 +488,7 @@ GRANT SELECT, INSERT ON meta TO krg_collector;
 
 It can still write every cluster's counts, but it can neither write nor read an exception. `report` and the UI read them, so with this login both fail with `permission denied for table exceptions`. [Report as `krg_report`](#report), and in place of `ui.enabled` run the [central page](#central-page) as `krg_ui`.
 
-Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`. Version 0.4.0 added none, and 0.5.0 adds one to `windows`. The tables `history` and `births` are created only by the login that owns `windows`, so that one login owns every table.
+Every collector runs `CREATE TABLE IF NOT EXISTS` at its start, which Postgres refuses without `CREATE` on the schema even when the tables exist. Only the owner can add a column, so after an upgrade that adds one, start a collector with the owner's login first. Until then the others stop with `must be owner of table`. Version 0.5.0 added one to `windows`. 0.4.0 and 0.6.0 add none. The tables `history` and `births` are created only by the login that owns `windows`, so that one login owns every table.
 
 CI runs this SQL on Postgres 18 and checks what each login can and cannot do. [One role per command](internals/security.md#one-role-per-command) says why the logins are split.
 
@@ -593,7 +593,7 @@ The steps are for webhook and eks mode, whose collector is a Deployment, with re
 3. Upgrade the release to the database, which deletes the volume, and remove the copy's pod:
 
    ```bash
-   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard --reuse-values \
+   helm upgrade kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard --reuse-values \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
    kubectl -n kuberbacguard delete pod kbg-copy
@@ -606,7 +606,7 @@ Verified on 24 Dec 2026 by `hack/pg.sh hack/e2e-copy.sh` on Postgres 18.7, outsi
 ### Webhook HA
 
 ```bash
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard \
   --set mode=webhook --set cluster=prod --set webhook.tls.secretName=kbg-webhook-tls --set webhook.replicas=2 \
   --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
   --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -629,7 +629,7 @@ One page can show every cluster whose collector writes to one Postgres database.
 1. In each cluster, run a collector on [Postgres](#postgres), in webhook or eks mode, with a [cluster name of its own](#one-cluster-per-name) and `publishSnapshot=true`:
 
    ```bash
-   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard \
+   helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard \
      --set mode=webhook --set cluster=prod-eu --set webhook.tls.secretName=kbg-webhook-tls --set publishSnapshot=true \
      --set database.url=postgres://kuberbacguard@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=kbg-db --set database.caSecret.name=kbg-db-ca
@@ -648,7 +648,7 @@ One page can show every cluster whose collector writes to one Postgres database.
 3. Install the page, and open it:
 
    ```bash
-   helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard-central \
+   helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard-central \
      --set central.enabled=true --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
      --set database.passwordSecret.name=central-db --set database.caSecret.name=kbg-db-ca
    kubectl -n kuberbacguard-central port-forward deployment/central-kuberbacguard-ui 8080:8080
@@ -729,11 +729,11 @@ DELETE /api/v1/exceptions?id=A&id=B   up to 500: 204, or 404 that lists the ids 
 
 A list is checked whole before any of it is kept: an item that would be refused alone refuses the list, named by its position (`exception 3: ...`), and so does a target listed twice. The writes are one transaction, so a list the database fails to take is not kept in part. Removing several is one transaction too: they all go, or all stay.
 
-Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). An exception must name access the cluster grants now: a subject with no binding, a binding and role that do not bind it, or a rule or permission the role does not have answers `400`, so nobody can except access before someone grants it. One for every finding of a subject must lapse, after `7d` or `30d`. Dangerous permissions an exception keeps stay in the Dangerous list, under Excepted, with who excepted them and until when. Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB per exception. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
+Any signed-in user can add and remove exceptions, and each one records who made it (`local` with auth `none`). An exception must name access the cluster grants now: a subject with no binding, a binding and role that do not bind it, or a rule or permission the role does not have answers `400`, so nobody can except access before someone grants it. One for every finding of a subject must lapse, after `7d` or `30d`. Dangerous permissions an exception keeps stay in the Dangerous list, under Excepted, with who excepted them and until when, and the header counts them apart, as in "9 + 3 excepted". Writes must come from the page's own origin (`Origin` checked, missing refused) as JSON under 8 KiB per exception. `ui.readOnly: true` refuses them (`405`) and hides the actions. Exceptions live in the collector's database, in a table the collector creates, so until a collector of this version has started, writes answer `503`. `report --ignore-exceptions` shows the verdicts without them.
 
 ### Generated roles
 
-"Generate roles" in the panel of a User or ServiceAccount shows the plan `kuberbacguard generate --subject` writes for it: roles of its own that grant what it used, and what the log cannot show it does not need, as YAML to apply, with the diff and the steps as comments. Copy it, or download it as `<plan name>.yaml`, the file its steps read. Nothing changes in the cluster until you apply it. It is a read, so `ui.readOnly` keeps it.
+"Generate roles" in the panel of a User or ServiceAccount shows the plan `kuberbacguard generate --subject` writes for it: roles of its own that grant what it used, and what the log cannot show it does not need, as YAML to apply, with the diff and the steps as comments. What the plan changes beyond dropping unused permissions, such as a cluster-wide grant narrowed to the namespaces it was used in, stands as a warning above the YAML. Copy it, or download it as `<plan name>.yaml`, the file its steps read. Nothing changes in the cluster until you apply it. It is a read, so `ui.readOnly` keeps it.
 
 The plan follows the page's idle threshold: a permission last used before it is dropped, as the page calls it unused. A threshold longer than the time the log covers gives no plan, as nothing reads unused then. Without `idle` it reads the whole window, as `generate` does without `--idle`.
 
@@ -751,7 +751,7 @@ Every refusal is JSON, `{"error": "..."}`.
 ### Port-forward (auth none)
 
 ```bash
-helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard --reuse-values --set ui.enabled=true
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard --reuse-values --set ui.enabled=true
 POD=$(kubectl -n kuberbacguard get pod -l app.kubernetes.io/instance=kbg -o name | head -1)
 kubectl -n kuberbacguard port-forward "$POD" 8080:8080
 open http://localhost:8080/
@@ -823,7 +823,7 @@ Other issuers: Keycloak and Okta work the same way. Google sends no groups claim
 ```bash
 htpasswd -nbB alice '<password>' > htpasswd      # bcrypt only; other hash types are refused at start
 kubectl -n kuberbacguard create secret generic kbg-ui --from-file=htpasswd
-helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 -n kuberbacguard --reuse-values \
+helm upgrade --install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 -n kuberbacguard --reuse-values \
   --set ui.enabled=true --set ui.auth.mode=basic --set ui.auth.secretName=kbg-ui
 ```
 
@@ -863,7 +863,7 @@ For a proxy outside the pod (Pomerium, Envoy ext-authz), set `ui.auth.proxy.trus
 
 ### UI memory
 
-Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes. Each idle threshold the page asks for is one more view, built on its first request and cached until the same refresh, so at most four are held (16 KB gzipped each here); two thresholds asked for at the same moment are built at the same time, which can double the peak (inferred). Where exceptions can be saved, what the last view was made from also stays in memory until 10 minutes after its last use, so that the view after a saved exception is quick. One is kept, whatever the number of thresholds: about 260 MiB on a cluster with 100,000 grants, where the highest peak of several runs rose from 1.3 to 1.6 GiB (measured on 1 Jan 2027). With `ui.readOnly` none is kept.
+Measured on 14 Dec 2026 with `make e2e-k3s-incluster` (file mode, k3d v5.9.0, k3s v1.35.5+k3s1), reading the UI container cgroup's `memory.current` and `memory.peak` after it built one view of 64 subjects, 298 grants and 7 workloads (297 KB of JSON, 16 KB gzipped): 16 MiB now, 16 MiB peak, no restarts. The defaults (`ui.resources.limits.memory: 128Mi`, `ui.goMemLimit: 100MiB`) leave room for larger clusters. The view holds the whole RBAC snapshot and report in memory while it is built, so memory grows with the number of RBAC objects and grants (inferred); pods are read 500 at a time and reduced to names and owners, so their count matters less. The view is built at most once per `ui.refresh` (default 5m), and requests in between are served from the cached gzipped bytes. Each idle threshold the page asks for is one more view, built on its first request and cached until the same refresh, so at most four are held (16 KB gzipped each here); two thresholds asked for at the same moment are built at the same time, which can double the peak (inferred). Where exceptions can be saved, what the last view was made from also stays in memory until 10 minutes after its last use, so that the view after a saved exception is quick. One is kept, whatever the number of thresholds: about 260 MiB on a cluster with 100,000 grants, where the highest peak of several runs rose from 1.3 to 1.6 GiB (measured on 1 Jan 2027). With `ui.readOnly` none is kept. On a cluster of that size raise `ui.resources.limits.memory` and `ui.goMemLimit`, as the defaults are far below what one view needs.
 
 The [central page](#central-page) keeps the views of the three clusters opened last. Measured on 22 Dec 2026 on kind with two clusters of 62 subjects and 279 grants, every view opened: a `memory.peak` of 19 and 20 MiB, against 16 MiB for the one-cluster UI measured the same day. The kernel charges a file's pages to the container that reads them first. A central pod that was the first on its node to read the 37 MiB binary peaked at 45 MiB, 28 MiB of them the binary's pages, which the kernel can drop. The one-cluster UI on Postgres reached 43 MiB once and 15 to 16 MiB in two other runs.
 
@@ -941,7 +941,7 @@ groups:
 ## Releasing
 
 1. Set `version` and `appVersion` in `charts/kuberbacguard/Chart.yaml` to the new version, and the `--version` in the README and this guide. Set `VERSION` in the install commands of the README, [Quick start](getting-started.md#install), the site's home page and [The binaries](#the-binaries). Add the release to [`CHANGELOG.md`](../CHANGELOG.md).
-2. After that is merged, tag the commit on `main`: `git tag -a v0.5.0 -m v0.5.0 && git push origin v0.5.0`.
+2. After that is merged, tag the commit on `main`: `git tag -a v0.6.0 -m v0.6.0 && git push origin v0.6.0`.
 
 The [release workflow](../.github/workflows/release.yaml) refuses a tag that does not match the chart or is not on `main`, runs the tests, and then publishes the image with its [signature and attestations](#verify-a-release), the chart and a GitHub release. The release holds the chart, the [binaries](#the-binaries), and `rbac-guard.yaml`, the manifest of the krew plugin with the checksums of that release filled in from [`plugins/rbac-guard.yaml`](../plugins/rbac-guard.yaml).
 

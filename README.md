@@ -67,7 +67,7 @@ Roles accumulate permissions. Nobody removes them, because nobody can prove whic
 Install the CLI on Linux or macOS from a [release](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases):
 
 ```bash
-VERSION=0.5.0
+VERSION=0.6.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz
@@ -361,7 +361,7 @@ The Helm chart runs the collector in one of three modes:
 
 ```bash
 # 1) Install in file mode
-helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 \
+helm install kbg oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 \
   -n kuberbacguard --create-namespace \
   --set mode=file --set cluster=prod
 
@@ -375,14 +375,14 @@ Webhook mode needs a serving certificate and a webhook kubeconfig on each API se
 
 `--set ui.enabled=true` adds a web UI next to the collector, reached with `kubectl port-forward` by default, or through an Ingress with basic auth, OIDC (Dex, Keycloak, Google, Entra ID, Okta) or an authenticating proxy. [Set up the web UI](docs/deploy.md#web-ui)
 
-The page proposes nothing from RBAC it could not read lately. When RBAC was last read with success longer ago than `serve --max-rbac-age` (default 15m), a request waits for a read. If that read fails as well, the map stays as last read, every permission that would read `Unused` reads `Unobservable`, the page says first why nothing is proposed, and `/api/v1/plan` answers `409`. `serve` refuses a `--refresh` longer than `--max-rbac-age`. RBAC read from `--snapshot-file` has no age.
+The page proposes nothing from RBAC it could not read lately. When RBAC was last read with success longer ago than `serve --max-rbac-age` (default 15m), a request waits for a read. If that read fails as well, the map stays as last read, every permission that would read `Unused` reads `Unobservable`, the page says first why nothing is proposed and "not judged" in place of each count, and `/api/v1/plan` answers `409`. `serve` refuses a `--refresh` longer than `--max-rbac-age`. RBAC read from `--snapshot-file` has no age.
 
 ### Several clusters, one page
 
 `serve --all-clusters` shows every cluster in one database. The page opens on a card per cluster, the ones that need attention first, and each opens that cluster's map. It asks no Kubernetes API: each cluster's collector stores its RBAC beside its counts (`collect --publish-snapshot`). In the chart, `publishSnapshot=true` turns that on for a collector that writes Postgres, and `central.enabled=true` installs the page as a release of its own:
 
 ```bash
-helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.5.0 \
+helm install central oci://ghcr.io/ruslanpylypiuk/charts/kuberbacguard --version 0.6.0 \
   -n kuberbacguard-central --create-namespace --set central.enabled=true \
   --set database.url=postgres://krg_ui@db.example.com:5432/kuberbacguard \
   --set database.passwordSecret.name=central-db

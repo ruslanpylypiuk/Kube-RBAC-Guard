@@ -11,7 +11,7 @@ This page takes you from an install to a list of permissions you can remove. You
 Linux and macOS, on amd64 and arm64. Set `VERSION` to one from the [releases page](https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases).
 
 ```bash
-VERSION=0.5.0
+VERSION=0.6.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 FILE=kuberbacguard_${VERSION}_${OS}_${ARCH}.tar.gz
@@ -177,7 +177,7 @@ Click a workload to see how it gets each permission, which ones it used, and wha
 
 ![A ServiceAccount is selected: the map shows its RoleBinding and Role with used verbs in green and unused ones in amber, and the panel lists its dangerous permissions with the action for each.](images/ui-finding.png)
 
-If several clusters share one database, `serve --all-clusters` serves them all. Each cluster's collector must run with `--publish-snapshot`. The page opens on a card per cluster, with the ones that need attention first: clusters that have stopped reporting, then clusters whose data is too old to propose anything, then clusters with something to review. A card opens the cluster's map, and Escape returns. On the map, the cluster's name in the header is a switcher, which says how old each cluster's data is.
+If several clusters share one database, `serve --all-clusters` serves them all. Each cluster's collector must run with `--publish-snapshot`. The page opens on a card per cluster, with the ones that need attention first: clusters that have stopped reporting, then clusters whose data is too old to propose anything, then clusters with something to review. A card opens the cluster's map, and the "All clusters" button on it returns. On the map, the cluster's name in the header is a switcher, which says how old each cluster's data is.
 
 ![The cluster switcher is open: each cluster in the database with the age of its RBAC and audit log, and a mark on the ones where nothing is proposed.](images/ui-clusters.png)
 

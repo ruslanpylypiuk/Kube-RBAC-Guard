@@ -108,7 +108,7 @@ jobs:
 
       - name: Install kuberbacguard
         env:
-          VERSION: 0.5.0 # or later
+          VERSION: 0.6.0 # 0.5.0 or later
         run: |
           file=kuberbacguard_${VERSION}_linux_amd64.tar.gz
           url=https://github.com/ruslanpylypiuk/Kube-RBAC-Guard/releases/download/v$VERSION
